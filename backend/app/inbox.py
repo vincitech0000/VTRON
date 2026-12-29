@@ -6,7 +6,7 @@ from pydantic import BaseModel, Field
 from .auth import current_user
 
 router = APIRouter()
-BUCKET_RE = re.compile(r"^\\d{4}-(0[1-9]|1[0-2])$")
+BUCKET_RE = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
 
 def session(request):
     return request.app.state.cassandra_session
@@ -92,6 +92,10 @@ def create_conversation(body: ConversationCreate, request: Request, user=Depends
     s.execute(
         "INSERT INTO conversations_by_status (tenant_id,status,inbox_bucket,updated_at,conversation_id,channel,priority,contact_id,external_contact_id,subject,last_message_preview,created_at) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
         (tid, status, bucket, now, cid, body.channel, priority, contact_id, body.external_contact_id, body.subject, None, now),
+    )
+    s.execute(
+        "INSERT INTO conversations_by_id (tenant_id,conversation_id,inbox_bucket,updated_at,channel,status,priority,contact_id,external_contact_id,subject,last_message_preview,assignee_id,created_at) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+        (tid, cid, bucket, now, body.channel, status, priority, contact_id, body.external_contact_id, body.subject, None, None, now),
     )
     if body.initial_message:
         mid = uuid1()
