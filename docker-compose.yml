@@ -48,7 +48,8 @@ services:
     container_name: vytron-api-dev
     restart: unless-stopped
     env_file:
-      - .env
+      - path: .env
+        required: false
     environment:
       CASSANDRA_HOSTS: cassandra
       CASSANDRA_PORT: 9042
