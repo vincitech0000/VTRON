@@ -1,0 +1,115 @@
+import base64, hashlib, hmac, json, os, secrets, smtplib, time
+from datetime import datetime, timedelta, timezone
+from email.message import EmailMessage
+from uuid import uuid4, UUID
+from fastapi import APIRouter, Depends, Header, HTTPException, Request
+from pydantic import BaseModel, EmailStr, Field
+
+router = APIRouter()
+def db(request): return request.app.state.cassandra_session
+def _b64(data): return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
+def _token(payload):
+    secret=os.getenv("VYTRON_TOKEN_SECRET","")
+    if len(secret)<32: raise RuntimeError("Set VYTRON_TOKEN_SECRET to a random value of at least 32 characters")
+    body=_b64(json.dumps(payload,separators=(",",":")).encode())
+    return body+"."+_b64(hmac.new(secret.encode(),body.encode(),hashlib.sha256).digest())
+def _decode(token):
+    try:
+        body,sig=token.split(".",1); secret=os.environ["VYTRON_TOKEN_SECRET"]
+        expected=_b64(hmac.new(secret.encode(),body.encode(),hashlib.sha256).digest())
+        if not hmac.compare_digest(sig,expected): raise ValueError()
+        data=json.loads(base64.urlsafe_b64decode(body+"="*((4-len(body)%4)%4)))
+        if data["exp"]<int(time.time()): raise ValueError()
+        return data
+    except Exception: raise HTTPException(401,"Invalid or expired bearer token")
+def current_user(request: Request, authorization: str|None=Header(default=None)):
+    if not authorization or not authorization.startswith("Bearer "): raise HTTPException(401,"Bearer token required")
+    data=_decode(authorization[7:])
+    return {"tenant_id":data["tid"],"user_id":data["uid"],"role":data["role"],"email":data["email"]}
+def owner(user=Depends(current_user)):
+    if user["role"]!="owner": raise HTTPException(403,"Owner role required")
+    return user
+
+class Bootstrap(BaseModel):
+    tenant_name: str=Field(min_length=2,max_length=120)
+    email: EmailStr
+    display_name: str=Field(min_length=1,max_length=120)
+    password: str=Field(min_length=12,max_length=200)
+    bootstrap_key: str
+class Login(BaseModel):
+    email: EmailStr
+    password: str
+class OtpVerify(BaseModel):
+    email: EmailStr
+    challenge_id: str
+    code: str=Field(min_length=6,max_length=6)
+class PasswordChange(BaseModel):
+    current_password: str
+    new_password: str=Field(min_length=12,max_length=200)
+
+def _hash(password, salt=None):
+    salt=salt or secrets.token_bytes(16)
+    return _b64(salt)+":"+_b64(hashlib.pbkdf2_hmac("sha256",password.encode(),salt,310000))
+def _check(password, stored):
+    try:
+        salt, expected=stored.split(":")
+        salt=base64.urlsafe_b64decode(salt+"="*((4-len(salt)%4)%4))
+        return hmac.compare_digest(_hash(password,salt).split(":")[1],expected)
+    except Exception: return False
+def _issue(user):
+    return {"access_token":_token({"tid":str(user["tenant_id"]),"uid":str(user["user_id"]),"email":user["email"],"role":user["role"],"exp":int(time.time())+3600}),"token_type":"bearer","expires_in":3600}
+def _send_otp(email, code):
+    host=os.getenv("SMTP_HOST")
+    if not host: raise HTTPException(503,"Email delivery is not configured (SMTP_HOST)")
+    msg=EmailMessage(); msg["Subject"]="Your VYTRON verification code"; msg["From"]=os.getenv("SMTP_FROM","no-reply@localhost"); msg["To"]=email
+    msg.set_content(f"Your VYTRON verification code is {code}. It expires in 10 minutes. Do not share it.")
+    with smtplib.SMTP(host,int(os.getenv("SMTP_PORT","587")),timeout=10) as smtp:
+        if os.getenv("SMTP_STARTTLS","true").lower()=="true": smtp.starttls()
+        if os.getenv("SMTP_USERNAME"): smtp.login(os.getenv("SMTP_USERNAME"),os.getenv("SMTP_PASSWORD",""))
+        smtp.send_message(msg)
+
+@router.post("/auth/bootstrap",status_code=201)
+def bootstrap(body: Bootstrap, request: Request):
+    expected=os.getenv("VYTRON_BOOTSTRAP_KEY","")
+    if not expected or not hmac.compare_digest(body.bootstrap_key,expected): raise HTTPException(403,"Invalid bootstrap key")
+    s=db(request); email=str(body.email).lower()
+    if s.execute("SELECT email FROM users_by_email WHERE email=%s",(email,)).one(): raise HTTPException(409,"Email already registered")
+    tid,uid=uuid4(),uuid4(); now=datetime.now(timezone.utc)
+    s.execute("INSERT INTO tenants_by_id (tenant_id,name,status,created_at) VALUES (%s,%s,%s,%s)",(tid,body.tenant_name,"active",now))
+    s.execute("INSERT INTO users_by_tenant (tenant_id,user_id,email,display_name,role,password_hash,status,created_at) VALUES (%s,%s,%s,%s,%s,%s,%s,%s)",(tid,uid,email,body.display_name,"owner",_hash(body.password),"active",now))
+    s.execute("INSERT INTO users_by_email (email,tenant_id,user_id,status) VALUES (%s,%s,%s,%s)",(email,tid,uid,"active"))
+    return {"tenant_id":str(tid),"user_id":str(uid),"email":email,"role":"owner","message":"Owner created; sign in to receive an email OTP."}
+
+@router.post("/auth/login")
+def login(body: Login, request: Request):
+    email=str(body.email).lower(); row=db(request).execute("SELECT tenant_id,user_id,status FROM users_by_email WHERE email=%s",(email,)).one()
+    if not row or row.status!="active": raise HTTPException(401,"Invalid credentials")
+    user=db(request).execute("SELECT email,display_name,role,password_hash,status FROM users_by_tenant WHERE tenant_id=%s AND user_id=%s",(row.tenant_id,row.user_id)).one()
+    if not user or user.status!="active" or not _check(body.password,user.password_hash): raise HTTPException(401,"Invalid credentials")
+    challenge_id=uuid4(); code=f"{secrets.randbelow(1000000):06d}"
+    db(request).execute("INSERT INTO otp_challenges_by_email (email,challenge_id,tenant_id,user_id,code_hash,expires_at,attempts,consumed) VALUES (%s,%s,%s,%s,%s,%s,%s,%s)",(email,challenge_id,row.tenant_id,row.user_id,_hash(code),datetime.now(timezone.utc)+timedelta(minutes=10),0,False))
+    _send_otp(email,code)
+    return {"challenge_id":str(challenge_id),"expires_in":600,"message":"Verification code sent"}
+
+@router.post("/auth/verify-otp")
+def verify_otp(body: OtpVerify, request: Request):
+    email=str(body.email).lower()
+    try: cid=UUID(body.challenge_id)
+    except ValueError: raise HTTPException(400,"Invalid challenge id")
+    s=db(request); row=s.execute("SELECT tenant_id,user_id,code_hash,expires_at,attempts,consumed FROM otp_challenges_by_email WHERE email=%s AND challenge_id=%s",(email,cid)).one()
+    if not row or row.consumed or row.expires_at.replace(tzinfo=timezone.utc)<datetime.now(timezone.utc) or row.attempts>=5: raise HTTPException(401,"OTP expired or unavailable")
+    s.execute("UPDATE otp_challenges_by_email SET attempts=%s WHERE email=%s AND challenge_id=%s",(row.attempts+1,email,cid))
+    if not _check(body.code,row.code_hash): raise HTTPException(401,"Incorrect OTP")
+    s.execute("UPDATE otp_challenges_by_email SET consumed=true WHERE email=%s AND challenge_id=%s",(email,cid))
+    user=s.execute("SELECT role FROM users_by_tenant WHERE tenant_id=%s AND user_id=%s",(row.tenant_id,row.user_id)).one()
+    return _issue({"tenant_id":row.tenant_id,"user_id":row.user_id,"email":email,"role":user.role})
+
+@router.get("/auth/me")
+def me(user=Depends(current_user)): return user
+
+@router.post("/auth/password")
+def change_password(body: PasswordChange, request: Request, user=Depends(current_user)):
+    s=db(request); row=s.execute("SELECT password_hash FROM users_by_tenant WHERE tenant_id=%s AND user_id=%s",(UUID(user["tenant_id"]),UUID(user["user_id"]))).one()
+    if not row or not _check(body.current_password,row.password_hash): raise HTTPException(401,"Current password is incorrect")
+    s.execute("UPDATE users_by_tenant SET password_hash=%s WHERE tenant_id=%s AND user_id=%s",(_hash(body.new_password),UUID(user["tenant_id"]),UUID(user["user_id"])))
+    return {"status":"updated"}
