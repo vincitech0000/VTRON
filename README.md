@@ -1,35 +1,31 @@
 # VYTRON
 
-VYTRON is a multi-tenant customer engagement and AI operations platform.
+Multi-tenant customer engagement platform. Cassandra is the operational source of truth; no relational SQL database is used for application records.
 
-## Architecture principles
-
-- Apache Cassandra is the primary operational database; no SQL database is used for application records.
-- FastAPI provides the backend API.
-- Kafka is the event backbone for asynchronous workflows.
-- Redis is used for cache and short-lived state only.
-- MinIO stores files and attachments.
-- OpenSearch is an optional search index, not the source of truth.
-- Existing WA@Inbox functionality must be preserved during integration.
-
-## Repository status
-
-This repository is being initialized from an empty repository. The first milestone is a local development foundation: FastAPI, Cassandra connectivity, Docker Compose, and a health endpoint.
+## Implemented in this milestone
+- FastAPI service and Cassandra 5 development environment.
+- Tenant-scoped Cassandra tables for users, contacts, deals, tasks, campaigns, templates, tags, OTP challenges and audit events.
+- First-owner bootstrap protected by an operator secret.
+- PBKDF2-HMAC-SHA256 password hashing; short-lived HMAC-signed bearer tokens.
+- Email OTP login with 10-minute expiry and a five-attempt limit. OTPs are stored as salted hashes; SMTP must be configured.
+- Tenant-scoped CRUD API for contacts, deals, tasks, campaigns, templates and tags.
+- Owner-only audit feed and role checks on privileged operations.
+- Existing frontend remains an initial dashboard shell and is not yet fully connected to these APIs.
 
 ## Local development
+1. Copy `.env.example` to `.env`; generate two independent random secrets (at least 32 characters each).
+2. Configure SMTP to enable email OTP.
+3. Run `docker compose up --build`.
+4. API docs: http://localhost:8000/docs
+5. Health: `/health/live` and `/health/ready`.
 
-Requirements: Docker Desktop with Docker Compose.
-
-```powershell
-docker compose up --build
+Bootstrap first owner with POST `/v1/auth/bootstrap`:
+```json
+{"tenant_name":"Your workspace","email":"owner@example.com","display_name":"Workspace Owner","password":"a-long-unique-password","bootstrap_key":"the-VYTRON_BOOTSTRAP_KEY"}
 ```
+Then POST `/v1/auth/login`, read the email OTP and POST `/v1/auth/verify-otp`. Use returned bearer token in `Authorization: Bearer <token>`.
 
-API health: http://localhost:8000/health
+CRUD resources: `/v1/contacts`, `/v1/deals`, `/v1/tasks`, `/v1/campaigns`, `/v1/templates`, `/v1/tags`. JSON bodies use `{"data":{...}}`.
 
-Cassandra CQL port: localhost:9042
-
-**Development warning:** the Compose Cassandra node uses a single-node development configuration without production authentication or replication. Do not expose it to the internet or use it for production data.
-
-## Planned modules
-
-Owner dashboard, Inbox, Contacts, Deals, Tasks, Campaigns, Templates, Automations, Settings, channel account onboarding, and developer APIs.
+## Not production-certified / remaining
+Frontend integration, inbox and message persistence, channel provider callbacks, campaign dispatch/workers, rate limiting, refresh/revocation, invitations and full RBAC, schema migrations, Kafka, Redis, MinIO, observability, backups/restore drills, TLS and production Cassandra NetworkTopologyStrategy remain. Meta/Telegram/email provider credentials and approvals are external prerequisites. Dev Compose uses SimpleStrategy/RF=1; never expose it publicly or use it for production records.
