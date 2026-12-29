@@ -1,0 +1,107 @@
+import json
+from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
+from uuid import UUID, uuid4
+from fastapi import APIRouter, Depends, HTTPException, Request, Query
+from pydantic import BaseModel, Field
+from .auth import current_user, owner
+
+router=APIRouter()
+RESOURCE={
+ "contacts":("contacts_by_tenant","contact_id",{"full_name","email","phone","status","tags","custom_fields"}),
+ "deals":("deals_by_tenant","deal_id",{"title","contact_id","pipeline","stage","value","currency","status"}),
+ "tasks":("tasks_by_tenant","task_id",{"title","description","assignee_id","due_at","priority","status"}),
+ "campaigns":("campaigns_by_tenant","campaign_id",{"name","channel","status","audience_json","content_json","scheduled_at"}),
+ "templates":("templates_by_tenant","template_id",{"name","channel","category","body","status"}),
+ "tags":("tags_by_tenant","tag_id",{"name","color"}),
+}
+class ResourceInput(BaseModel): data: dict=Field(default_factory=dict)
+def _serialize(row):
+    result={}
+    for k in row._fields:
+        v=getattr(row,k)
+        if isinstance(v,(UUID,datetime,Decimal)): v=str(v)
+        elif isinstance(v,set): v=sorted(v)
+        result[k]=v
+    for k in ("custom_fields","audience_json","content_json"):
+        if result.get(k):
+            try: result[k]=json.loads(result[k])
+            except Exception: pass
+    return result
+def _audit(s,tid,uid,action,kind,rid):
+    now=datetime.now(timezone.utc)
+    s.execute("INSERT INTO audit_by_tenant (tenant_id,event_day,occurred_at,actor_id,action,resource_type,resource_id,details) VALUES (%s,%s,%s,%s,%s,%s,%s,%s)",(UUID(tid),now.date(),now,UUID(uid),action,kind,UUID(rid),"{}"))
+@router.get("/{resource}")
+def list_resources(resource:str,request:Request,user=Depends(current_user),limit:int=Query(50,ge=1,le=200)):
+    if resource not in RESOURCE: raise HTTPException(404,"Unknown resource")
+    table,_,_=RESOURCE[resource]
+    rows=request.app.state.cassandra_session.execute(f"SELECT * FROM {table} WHERE tenant_id=%s LIMIT %s",(UUID(user["tenant_id"]),limit))
+    return {"items":[_serialize(r) for r in rows]}
+@router.post("/{resource}",status_code=201)
+def create_resource(resource:str,body:ResourceInput,request:Request,user=Depends(current_user)):
+    if resource not in RESOURCE: raise HTTPException(404,"Unknown resource")
+    table,idcol,allowed=RESOURCE[resource]; data=body.data
+    if set(data)-allowed: raise HTTPException(422,{"unknown_fields":sorted(set(data)-allowed)})
+    rid,tid,uid=uuid4(),UUID(user["tenant_id"]),UUID(user["user_id"]); now=datetime.now(timezone.utc)
+    columns=["tenant_id",idcol]; values=[tid,rid]
+    for key,value in data.items():
+        if key in ("custom_fields","audience_json","content_json") and isinstance(value,(dict,list)): value=json.dumps(value)
+        if key=="tags" and isinstance(value,list): value=set(value)
+        if key in ("contact_id","assignee_id") and value: value=UUID(str(value))
+        if key=="value" and value is not None:
+            try: value=Decimal(str(value))
+            except InvalidOperation: raise HTTPException(422,"value must be numeric")
+        columns.append(key); values.append(value)
+    columns.append("created_at"); values.append(now)
+    if resource!="tags": columns.append("updated_at"); values.append(now)
+    placeholders=",".join(["%s"]*len(values))
+    request.app.state.cassandra_session.execute(f"INSERT INTO {table} ({','.join(columns)}) VALUES ({placeholders})",tuple(values))
+    _audit(request.app.state.cassandra_session,str(tid),str(uid),"create",resource,str(rid))
+    return {"id":str(rid),"resource":resource,"data":data}
+@router.get("/{resource}/{resource_id}")
+def get_resource(resource:str,resource_id:str,request:Request,user=Depends(current_user)):
+    if resource not in RESOURCE: raise HTTPException(404,"Unknown resource")
+    try: rid=UUID(resource_id)
+    except ValueError: raise HTTPException(400,"Invalid resource id")
+    table,idcol,_=RESOURCE[resource]
+    row=request.app.state.cassandra_session.execute(f"SELECT * FROM {table} WHERE tenant_id=%s AND {idcol}=%s",(UUID(user["tenant_id"]),rid)).one()
+    if not row: raise HTTPException(404,"Not found")
+    return _serialize(row)
+@router.patch("/{resource}/{resource_id}")
+def update_resource(resource:str,resource_id:str,body:ResourceInput,request:Request,user=Depends(current_user)):
+    if resource not in RESOURCE: raise HTTPException(404,"Unknown resource")
+    try: rid=UUID(resource_id)
+    except ValueError: raise HTTPException(400,"Invalid resource id")
+    table,idcol,allowed=RESOURCE[resource]; data=body.data
+    if not data or set(data)-allowed: raise HTTPException(422,"Empty or invalid update fields")
+    assignments=[]; values=[]
+    for key,value in data.items():
+        if key in ("custom_fields","audience_json","content_json") and isinstance(value,(dict,list)): value=json.dumps(value)
+        if key=="tags" and isinstance(value,list): value=set(value)
+        if key in ("contact_id","assignee_id") and value: value=UUID(str(value))
+        if key=="value" and value is not None: value=Decimal(str(value))
+        assignments.append(f"{key}=%s"); values.append(value)
+    if resource!="tags": assignments.append("updated_at=%s"); values.append(datetime.now(timezone.utc))
+    values.extend([UUID(user["tenant_id"]),rid]); s=request.app.state.cassandra_session
+    found=s.execute(f"SELECT {idcol} FROM {table} WHERE tenant_id=%s AND {idcol}=%s",(UUID(user["tenant_id"]),rid)).one()
+    if not found: raise HTTPException(404,"Not found")
+    s.execute(f"UPDATE {table} SET {','.join(assignments)} WHERE tenant_id=%s AND {idcol}=%s",tuple(values))
+    _audit(s,user["tenant_id"],user["user_id"],"update",resource,resource_id)
+    return {"id":resource_id,"status":"updated"}
+@router.delete("/{resource}/{resource_id}")
+def delete_resource(resource:str,resource_id:str,request:Request,user=Depends(current_user)):
+    if user["role"] not in ("owner","admin"): raise HTTPException(403,"Admin role required")
+    if resource not in RESOURCE: raise HTTPException(404,"Unknown resource")
+    try: rid=UUID(resource_id)
+    except ValueError: raise HTTPException(400,"Invalid resource id")
+    table,idcol,_=RESOURCE[resource]; s=request.app.state.cassandra_session
+    found=s.execute(f"SELECT "+idcol+f" FROM {table} WHERE tenant_id=%s AND {idcol}=%s",(UUID(user["tenant_id"]),rid)).one()
+    if not found: raise HTTPException(404,"Not found")
+    s.execute(f"DELETE FROM {table} WHERE tenant_id=%s AND {idcol}=%s",(UUID(user["tenant_id"]),rid))
+    _audit(s,user["tenant_id"],user["user_id"],"delete",resource,resource_id)
+    return {"id":resource_id,"status":"deleted"}
+@router.get("/audit/events")
+def audit_events(request:Request,user=Depends(owner),limit:int=Query(50,ge=1,le=200)):
+    today=datetime.now(timezone.utc).date()
+    rows=request.app.state.cassandra_session.execute("SELECT * FROM audit_by_tenant WHERE tenant_id=%s AND event_day=%s LIMIT %s",(UUID(user["tenant_id"]),today,limit))
+    return {"items":[_serialize(r) for r in rows]}
