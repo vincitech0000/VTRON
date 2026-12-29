@@ -1,0 +1,40 @@
+services:
+  cassandra:
+    image: cassandra:5.0
+    container_name: vytron-cassandra-dev
+    restart: unless-stopped
+    environment:
+      CASSANDRA_CLUSTER_NAME: vytron-dev
+      CASSANDRA_DC: datacenter1
+      CASSANDRA_RACK: rack1
+      MAX_HEAP_SIZE: 1G
+      HEAP_NEWSIZE: 256M
+    ports:
+      - "127.0.0.1:9042:9042"
+    volumes:
+      - cassandra_data:/var/lib/cassandra
+      - ./database/schema.cql:/docker-entrypoint-initdb.d/schema.cql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "cqlsh -e 'DESCRIBE KEYSPACES' 127.0.0.1 9042 >/dev/null 2>&1"]
+      interval: 20s
+      timeout: 10s
+      retries: 20
+      start_period: 90s
+
+  api:
+    build:
+      context: ./backend
+    container_name: vytron-api-dev
+    restart: unless-stopped
+    environment:
+      CASSANDRA_HOSTS: cassandra
+      CASSANDRA_PORT: 9042
+      CASSANDRA_KEYSPACE: vytron
+    ports:
+      - "127.0.0.1:8000:8000"
+    depends_on:
+      cassandra:
+        condition: service_healthy
+
+volumes:
+  cassandra_data:
