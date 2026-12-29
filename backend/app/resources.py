@@ -31,6 +31,12 @@ def _serialize(row):
 def _audit(s,tid,uid,action,kind,rid):
     now=datetime.now(timezone.utc)
     s.execute("INSERT INTO audit_by_tenant (tenant_id,event_day,occurred_at,actor_id,action,resource_type,resource_id,details) VALUES (%s,%s,%s,%s,%s,%s,%s,%s)",(UUID(tid),now.date(),now,UUID(uid),action,kind,UUID(rid),"{}"))
+
+@router.get("/audit/events")
+def audit_events(request:Request,user=Depends(owner),limit:int=Query(50,ge=1,le=200)):
+    today=datetime.now(timezone.utc).date()
+    rows=request.app.state.cassandra_session.execute("SELECT * FROM audit_by_tenant WHERE tenant_id=%s AND event_day=%s LIMIT %s",(UUID(user["tenant_id"]),today,limit))
+    return {"items":[_serialize(r) for r in rows]}
 @router.get("/{resource}")
 def list_resources(resource:str,request:Request,user=Depends(current_user),limit:int=Query(50,ge=1,le=200)):
     if resource not in RESOURCE: raise HTTPException(404,"Unknown resource")
@@ -100,8 +106,3 @@ def delete_resource(resource:str,resource_id:str,request:Request,user=Depends(cu
     s.execute(f"DELETE FROM {table} WHERE tenant_id=%s AND {idcol}=%s",(UUID(user["tenant_id"]),rid))
     _audit(s,user["tenant_id"],user["user_id"],"delete",resource,resource_id)
     return {"id":resource_id,"status":"deleted"}
-@router.get("/audit/events")
-def audit_events(request:Request,user=Depends(owner),limit:int=Query(50,ge=1,le=200)):
-    today=datetime.now(timezone.utc).date()
-    rows=request.app.state.cassandra_session.execute("SELECT * FROM audit_by_tenant WHERE tenant_id=%s AND event_day=%s LIMIT %s",(UUID(user["tenant_id"]),today,limit))
-    return {"items":[_serialize(r) for r in rows]}
