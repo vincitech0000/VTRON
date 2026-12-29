@@ -13,13 +13,24 @@ services:
       - "127.0.0.1:9042:9042"
     volumes:
       - cassandra_data:/var/lib/cassandra
-      - ./database/schema.cql:/docker-entrypoint-initdb.d/schema.cql:ro
     healthcheck:
       test: ["CMD-SHELL", "cqlsh -e 'DESCRIBE KEYSPACES' 127.0.0.1 9042 >/dev/null 2>&1"]
       interval: 20s
       timeout: 10s
       retries: 20
       start_period: 90s
+
+  schema-init:
+    image: cassandra:5.0
+    container_name: vytron-schema-init
+    restart: "no"
+    depends_on:
+      cassandra:
+        condition: service_healthy
+    volumes:
+      - ./database/schema.cql:/schema/schema.cql:ro
+    entrypoint: ["/bin/bash", "-ec"]
+    command: ["cqlsh cassandra 9042 -f /schema/schema.cql"]
 
   api:
     build:
@@ -33,8 +44,8 @@ services:
     ports:
       - "127.0.0.1:8000:8000"
     depends_on:
-      cassandra:
-        condition: service_healthy
+      schema-init:
+        condition: service_completed_successfully
 
 volumes:
   cassandra_data:
