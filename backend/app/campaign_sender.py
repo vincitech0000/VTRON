@@ -226,8 +226,14 @@ def _mark_dispatch_provider_accepted(
         if not (
             existing
             and str(existing.status or "").casefold() in {"sent", "delivered", "failed"}
-            and existing.provider == prepared.provider
-            and existing.provider_message_id == message_id
+            and (
+                not getattr(existing, "provider", None)
+                or existing.provider == prepared.provider
+            )
+            and (
+                not getattr(existing, "provider_message_id", None)
+                or existing.provider_message_id == message_id
+            )
         ):
             raise DispatchBlocked("Campaign dispatch projection could not be reconciled")
 
