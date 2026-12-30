@@ -393,3 +393,12 @@ covers messages sent outside VYTRON through the same Resend account. Deferred
 events expose a `retry_after` timestamp in the owner diagnostics; deferred
 claim rows clear their worker owner while retaining the compare-and-set token
 until the next attempt is due.
+
+
+Delivery callback retries are capped at 10 attempts. After the final failed
+attempt, the processing row is marked `terminal=true` with the last error;
+the Kafka offset can then advance, and the callback remains visible in the
+owner diagnostics as `dead_letter`. This avoids an indefinitely failing
+provider callback pinning a Kafka partition. Terminal records are retained
+for manual investigation; this increment does not expose a manual replay
+endpoint.
