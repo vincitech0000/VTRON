@@ -61,3 +61,21 @@ CREATE TABLE IF NOT EXISTS vytron.contact_channel_consent_by_contact (
   source text, captured_at timestamp, revoked_at timestamp, updated_at timestamp,
   PRIMARY KEY ((tenant_id, contact_id), channel)
 );
+
+
+-- Durable workflow execution state, delayed resumes and in-app notifications.
+CREATE TABLE IF NOT EXISTS vytron.workflow_run_state_by_id (
+  tenant_id uuid, run_id timeuuid, workflow_id uuid, steps_json text,
+  payload_json text, actor_id uuid, step_index int, status text,
+  attempts int, updated_at timestamp, error_text text,
+  PRIMARY KEY ((tenant_id, run_id))
+);
+CREATE TABLE IF NOT EXISTS vytron.workflow_waits_by_shard (
+  shard int, due_at timestamp, run_id timeuuid, tenant_id uuid,
+  workflow_id uuid, PRIMARY KEY ((shard), due_at, run_id)
+) WITH CLUSTERING ORDER BY (due_at ASC);
+CREATE TABLE IF NOT EXISTS vytron.notifications_by_tenant (
+  tenant_id uuid, user_id uuid, created_at timestamp, notification_id uuid,
+  title text, body text, read_at timestamp,
+  PRIMARY KEY ((tenant_id, user_id), created_at, notification_id)
+) WITH CLUSTERING ORDER BY (created_at DESC);
