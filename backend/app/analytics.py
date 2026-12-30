@@ -719,7 +719,7 @@ def export_analytics_pdf(
     end_date: str,
     user=Depends(current_user),
 ):
-    content, filename, _ = _generate_report_download(
+    content, filename = _generate_report_download(
         request, user, report_type, start_date, end_date
     )
     return StreamingResponse(
@@ -736,7 +736,7 @@ def generate_analytics_report_on_demand(
 ):
     """Generate and download a bounded PDF immediately, recording its download request."""
     report_type = body.get("report_type")
-    content, filename, _ = _generate_report_download(
+    content, filename = _generate_report_download(
         request, user, report_type, body.get("start_date"), body.get("end_date")
     )
     return StreamingResponse(
