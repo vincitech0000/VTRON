@@ -55,7 +55,17 @@ def test_shard_is_deterministic_and_bounded():
     assert 0 <= idempotency_shard(key) < 64
 
 
-def test_reservation_appends_lwt_and_outbox_in_one_batch():
+def test_reservation_appends_lwt_and_outbox_in_one_batch(monkeypatch):
+    from app import campaign_dispatch
+
+    class FakeBatch:
+        def __init__(self):
+            self.statements = []
+
+        def add(self, query, params):
+            self.statements.append((query, params))
+
+    monkeypatch.setattr(campaign_dispatch, "BatchStatement", FakeBatch)
     tenant, campaign, contact = uuid4(), uuid4(), uuid4()
     session = Session([SimpleNamespace(applied=True)])
     result = reserve_dispatch(
@@ -65,9 +75,10 @@ def test_reservation_appends_lwt_and_outbox_in_one_batch():
     assert result.created is True
     assert len(session.calls) == 1
     batch = session.calls[0][0]
-    assert len(batch) == 2
-    assert "IF NOT EXISTS" in batch._statements[0][0].query
-    assert "campaign_dispatch_outbox_by_shard" in batch._statements[1][0].query
+    assert len(batch.statements) == 2
+    assert "IF NOT EXISTS" in batch.statements[0][0]
+    assert "campaign_dispatch_outbox_by_shard" in batch.statements[1][0]
+    assert batch.statements[0][1][0] == batch.statements[1][1][0]
 
 
 def test_duplicate_reservation_returns_existing_dispatch_without_new_outbox():
