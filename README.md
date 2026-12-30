@@ -7,7 +7,7 @@ Multi-tenant customer engagement platform. Cassandra is the operational source o
 - Tenant-scoped Cassandra tables for users, contacts, deals, tasks, campaigns, templates, tags, OTP challenges and audit events.
 - First-owner bootstrap protected by an operator secret.
 - PBKDF2-HMAC-SHA256 password hashing; short-lived HMAC-signed bearer tokens.
-- Email OTP login with 10-minute expiry and a five-attempt limit. OTPs are stored as salted hashes; SMTP must be configured.
+- Email OTP login with 10-minute expiry and a five-attempt limit. OTPs are stored as salted hashes; SMTP must be configured. Optional Stalwart mail hosting supports owner-scoped domain verification and mailbox provisioning through the JMAP management API.
 - Tenant-scoped CRUD API for contacts, deals, tasks, campaigns, templates and tags.
 - Cassandra-backed shared inbox: conversation creation/list/detail, status/priority/assignee updates, and chronological message history across WhatsApp, Telegram, email, SMS and webchat channels.
 - Outbound message records are explicitly marked `not_dispatched` until an authorized channel provider adapter is configured; no fake delivery success.
@@ -83,3 +83,13 @@ Campaign dispatch migrations for existing installations: apply `database/campaig
 
 
 Campaign sender preflight now revalidates active campaign state, dispatch ownership, channel consent, approved templates, tenant provider configuration and recipient routing. External sends remain disabled unless an adapter explicitly supports provider-side idempotency; the current SMTP adapter is not eligible for automatic retry-safe sending.
+
+
+## Stalwart mail hosting
+
+- Optional Docker Compose Stalwart mail service under profile `mail`; existing default Compose startup is unchanged.
+- Owner APIs: `GET/POST /v1/mail/domains`, `POST /v1/mail/domains/{domain}/verify`, `GET/POST /v1/mailboxes`, and `PUT /v1/mailboxes/{mailbox_id}/password`.
+- Domains must prove ownership through a DNS TXT challenge before a Stalwart domain is provisioned. Global Cassandra claims prevent two tenants from registering the same domain or mailbox address.
+- Stalwart v0.16+ management is integrated through JMAP at `/jmap/`, using a dedicated server-side API key. Mailbox passwords are sent over verified HTTPS and are never stored in VYTRON Cassandra.
+- Apply `database/stalwart_mail_admin.cql` to existing installations after a verified backup. Fresh installations include the tables in `database/schema.cql`.
+- Domain/mailbox deletion and the tenant-facing mailbox UI are not part of this backend provisioning increment. See `docs/STALWART_MAIL_ADMIN.md` for the API and security model and `docs/EMAIL_STALWART.md` for Docker, DNS and transport setup.
