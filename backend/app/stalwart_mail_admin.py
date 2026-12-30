@@ -18,6 +18,7 @@ import dns.exception
 import dns.resolver
 from fastapi import APIRouter, Depends, HTTPException, Request as FastAPIRequest
 from pydantic import BaseModel, Field
+from cryptography.fernet import Fernet
 
 from .auth import owner
 
@@ -192,6 +193,57 @@ class StalwartJmapClient:
         if account_id not in result.get("updated", {}):
             raise StalwartJmapError("Stalwart did not confirm the mailbox password update")
 
+    def ensure_mail_sync_api_key(self, account_id: str, mailbox_id: UUID) -> tuple[str, str]:
+        """Create a read-only per-mailbox JMAP API key.
+
+        Stalwart's management identity must have impersonate and sysApiKey*
+        permissions so the key is issued for the target mailbox account.
+        Orphaned keys with this exact VYTRON description are removed first;
+        this makes a retry safe if the previous request failed before Cassandra
+        persisted the one-time secret.
+        """
+        description = f"VYTRON-Mail-Inbox-Sync:{mailbox_id}"
+        query = self._call("x:ApiKey/query", {
+            "accountId": account_id,
+            "limit": 100,
+        })
+        ids = query.get("ids", [])
+        if ids:
+            fetched = self._call("x:ApiKey/get", {
+                "accountId": account_id,
+                "ids": ids,
+                "properties": ["description"],
+            })
+            stale = [
+                item["id"] for item in fetched.get("list", [])
+                if item.get("description") == description and item.get("id")
+            ]
+            if stale:
+                self._call("x:ApiKey/set", {"accountId": account_id, "destroy": stale})
+        read_permissions = {
+            name: True for name in (
+                "authenticate",
+                "jmapMailboxGet",
+                "jmapEmailGet",
+                "jmapEmailQuery",
+                "jmapEmailChanges",
+            )
+        }
+        result = self._call("x:ApiKey/set", {
+            "accountId": account_id,
+            "create": {
+                "new1": {
+                    "description": description,
+                    "permissions": {"@type": "Replace", "permissions": read_permissions},
+                    "allowedIps": {},
+                }
+            },
+        })
+        created = result.get("created", {}).get("new1")
+        if not isinstance(created, dict) or not created.get("id") or not created.get("secret"):
+            raise StalwartJmapError("Stalwart did not return a mailbox sync API key")
+        return str(created["id"]), str(created["secret"])
+
 
 class MailDomainInput(BaseModel):
     name: str = Field(min_length=3, max_length=253)
@@ -270,6 +322,36 @@ def _domain_marker(tenant_id: UUID) -> str:
 
 def _mailbox_marker(mailbox_id: UUID) -> str:
     return f"VYTRON-MAILBOX:{mailbox_id}"
+
+
+def _mail_sync_cipher():
+    key = os.getenv("VYTRON_MAIL_SYNC_KEY", "").strip().encode("ascii", errors="ignore")
+    try:
+        return Fernet(key)
+    except (ValueError, TypeError):
+        raise HTTPException(503, "VYTRON_MAIL_SYNC_KEY must be a generated Fernet key")
+
+
+def _activate_mailbox_sync(session, tenant_id: UUID, mailbox_id: UUID, email: str,
+                           stalwart_account_id: str, stalwart: StalwartJmapClient):
+    api_key_id, api_key_secret = stalwart.ensure_mail_sync_api_key(stalwart_account_id, mailbox_id)
+    cipher = _mail_sync_cipher()
+    encrypted = cipher.encrypt(api_key_secret.encode("utf-8")).decode("ascii")
+    now = datetime.now(timezone.utc)
+    shard = mailbox_id.int % 16
+    session.execute(
+        "INSERT INTO mailbox_sync_credentials_by_mailbox "
+        "(tenant_id,mailbox_id,email,stalwart_account_id,api_key_id,api_key_cipher,enabled,email_state,last_sync_at,created_at,updated_at) "
+        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+        (tenant_id, mailbox_id, email, stalwart_account_id, api_key_id, encrypted, True, None, None, now, now),
+    )
+    session.execute(
+        "INSERT INTO mailbox_sync_registry_by_shard "
+        "(shard,tenant_id,mailbox_id,email,stalwart_account_id,enabled,created_at) "
+        "VALUES (%s,%s,%s,%s,%s,%s,%s)",
+        (shard, tenant_id, mailbox_id, email, stalwart_account_id, True, now),
+    )
+    return {"enabled": True, "api_key_id": api_key_id}
 
 
 def _lwt_applied(row) -> bool:
@@ -456,14 +538,19 @@ def create_mailbox(body: MailboxInput, request: FastAPIRequest, user=Depends(own
         mailbox_id = existing_claim.mailbox_id
     marker = _mailbox_marker(mailbox_id)
     try:
-        remote_id = _stalwart(request).ensure_account(
+        stalwart = _stalwart(request)
+        remote_id = stalwart.ensure_account(
             local_part, str(domain_claim.stalwart_domain_id), body.display_name,
             body.password, body.quota_bytes, marker,
         )
-    except StalwartJmapError as exc:
-        # Keep the provisioning reservation: a timeout can occur after Stalwart
-        # commits the account. A repeat request reconciles by the VYTRON marker.
-        raise HTTPException(502, f"{exc}. Retry this mailbox request to reconcile its provisioning state.") from exc
+        sync_result = _activate_mailbox_sync(
+            session, tenant_id, mailbox_id, email, remote_id, stalwart
+        )
+    except (StalwartJmapError, HTTPException) as exc:
+        # Keep the provisioning reservation: retry repairs the account/API-key
+        # relationship, including a key created before a Cassandra interruption.
+        detail = exc.detail if isinstance(exc, HTTPException) else str(exc)
+        raise HTTPException(502, f"{detail}. Retry this mailbox request to finish shared Inbox setup.") from exc
     now = datetime.now(timezone.utc)
     session.execute(
         "UPDATE mailboxes_by_tenant SET stalwart_account_id=%s,status=%s,updated_at=%s "
@@ -480,8 +567,43 @@ def create_mailbox(body: MailboxInput, request: FastAPIRequest, user=Depends(own
         "domain": domain_name,
         "status": "active",
         "quota_bytes": body.quota_bytes,
-        "message": "Mailbox provisioned. Password is not stored by VYTRON.",
+        "shared_inbox_sync": "enabled" if sync_result["enabled"] else "disabled",
+        "message": "Mailbox provisioned. Its read-only sync key is encrypted; the mailbox password is not stored by VYTRON.",
     }
+
+
+@router.post("/mailboxes/{mailbox_id}/enable-inbox-sync")
+def enable_mailbox_inbox_sync(mailbox_id: str, request: FastAPIRequest, user=Depends(owner)):
+    try:
+        mid = UUID(mailbox_id)
+    except ValueError:
+        raise HTTPException(400, "Invalid mailbox id")
+    tenant_id = _tenant_id(user)
+    session = _session(request)
+    row = session.execute(
+        "SELECT email,stalwart_account_id,status FROM mailboxes_by_tenant "
+        "WHERE tenant_id=%s AND mailbox_id=%s",
+        (tenant_id, mid),
+    ).one()
+    if not row:
+        raise HTTPException(404, "Mailbox not found")
+    if row.status != "active" or not row.stalwart_account_id:
+        raise HTTPException(409, "Mailbox is not active")
+    existing = session.execute(
+        "SELECT api_key_id,enabled FROM mailbox_sync_credentials_by_mailbox "
+        "WHERE tenant_id=%s AND mailbox_id=%s",
+        (tenant_id, mid),
+    ).one()
+    if existing and existing.enabled:
+        return {"mailbox_id": mailbox_id, "shared_inbox_sync": "enabled"}
+    try:
+        _activate_mailbox_sync(
+            session, tenant_id, mid, row.email, str(row.stalwart_account_id), _stalwart(request)
+        )
+    except (StalwartJmapError, HTTPException) as exc:
+        detail = exc.detail if isinstance(exc, HTTPException) else str(exc)
+        raise HTTPException(502, detail) from exc
+    return {"mailbox_id": mailbox_id, "shared_inbox_sync": "enabled"}
 
 
 @router.put("/mailboxes/{mailbox_id}/password")
