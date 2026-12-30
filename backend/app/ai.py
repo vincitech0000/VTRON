@@ -44,7 +44,7 @@ def reply_suggestion(body: SuggestionInput, request: Request, user=Depends(curre
         (tid, cid),
     )
     messages = [{"role": "assistant" if row.direction == "outbound" else "user", "content": row.content}
-                for row in rows if row.direction in ("inbound", "outbound")]
+                for row in reversed(list(rows)) if row.direction in ("inbound", "outbound")]
     if not messages:
         raise HTTPException(422, "This conversation has no customer messages to use as context")
     model = os.getenv("OLLAMA_MODEL", "qwen2.5:7b")
@@ -53,8 +53,8 @@ def reply_suggestion(body: SuggestionInput, request: Request, user=Depends(curre
         "stream": False,
         "messages": [
             {"role": "system", "content": "You draft customer support replies. Be concise, accurate, and do not invent policies, prices, promises, or facts. If information is missing, ask a clarifying question. Tone: " + body.tone + ". Return only the proposed reply."},
-            {"role": "user", "content": "Channel: " + conversation.channel + "\nSubject: " + (conversation.subject or "") + "\nDraft a reply to the latest customer message using this conversation history."},
             *messages[-20:],
+            {"role": "user", "content": "Channel: " + conversation.channel + "\nSubject: " + (conversation.subject or "") + "\nDraft a reply to the latest customer message using this conversation history."},
         ],
         "options": {"temperature": 0.3},
     }
