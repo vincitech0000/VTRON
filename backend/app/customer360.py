@@ -1,6 +1,9 @@
+import base64
+import binascii
 from datetime import datetime, timezone
 from decimal import Decimal
 from uuid import UUID
+from cassandra.query import SimpleStatement
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from .auth import current_user
 
@@ -24,6 +27,7 @@ def customer_360(
     contact_id: str,
     request: Request,
     limit: int = Query(50, ge=1, le=200),
+    activity_cursor: str | None = Query(default=None, max_length=4096),
     user=Depends(current_user),
 ):
     try:
@@ -45,12 +49,25 @@ def customer_360(
     deals = related("SELECT * FROM deals_by_contact WHERE tenant_id=%s AND contact_id=%s LIMIT %s")
     tasks = related("SELECT * FROM tasks_by_contact WHERE tenant_id=%s AND contact_id=%s LIMIT %s")
     conversations = related("SELECT * FROM conversations_by_contact WHERE tenant_id=%s AND contact_id=%s LIMIT %s")
-    activity = related("SELECT * FROM customer_activity_by_contact WHERE tenant_id=%s AND contact_id=%s LIMIT %s")
+    statement=SimpleStatement(
+        "SELECT * FROM customer_activity_by_contact WHERE tenant_id=%s AND contact_id=%s",
+        fetch_size=limit,
+    )
+    paging_state=None
+    if activity_cursor:
+        try:
+            paging_state=base64.urlsafe_b64decode(activity_cursor.encode("ascii"))
+        except (ValueError,binascii.Error,UnicodeEncodeError):
+            raise HTTPException(400,"Invalid activity cursor")
+    result=session.execute(statement,(tid,cid),paging_state=paging_state)
+    activity=[_json_row(row) for row in result.current_rows]
+    next_cursor=base64.urlsafe_b64encode(result.paging_state).decode("ascii") if result.paging_state else None
     return {
         "contact": _json_row(contact),
         "deals": deals,
         "tasks": tasks,
         "conversations": conversations,
         "activity": activity,
+        "activity_next_cursor": next_cursor,
         "generated_at": datetime.now(timezone.utc).isoformat(),
     }
