@@ -362,3 +362,23 @@ CREATE TABLE IF NOT EXISTS vytron.analytics_report_worker_heartbeat_by_environme
   environment_id text PRIMARY KEY, last_seen_at timestamp, last_success_at timestamp,
   last_error_code text, processed_count int, expired_files_count int
 );
+
+-- Owner-managed analytics alert rules, tenant discovery, cooldown state and event history.
+CREATE TABLE IF NOT EXISTS vytron.analytics_alert_rules_by_tenant (
+  tenant_id uuid, rule_id uuid, name text, alert_type text, config_json text,
+  enabled boolean, cooldown_seconds int, created_by uuid, created_at timestamp,
+  updated_at timestamp, PRIMARY KEY ((tenant_id), rule_id)
+);
+CREATE TABLE IF NOT EXISTS vytron.analytics_alert_rule_tenants_by_shard (
+  shard int, tenant_id uuid, updated_at timestamp, PRIMARY KEY ((shard), tenant_id)
+);
+CREATE TABLE IF NOT EXISTS vytron.analytics_alert_dedup_by_tenant_rule (
+  tenant_id uuid, rule_id uuid, fingerprint text, last_triggered_at timestamp,
+  PRIMARY KEY ((tenant_id, rule_id), fingerprint)
+);
+CREATE TABLE IF NOT EXISTS vytron.analytics_alert_events_by_tenant_month (
+  tenant_id uuid, event_month date, occurred_at timestamp, event_id uuid,
+  rule_id uuid, rule_name text, alert_type text, severity text, title text, body text,
+  fingerprint text, observed_value text, threshold_value text, delivery_channels text,
+  PRIMARY KEY ((tenant_id, event_month), occurred_at, event_id)
+) WITH CLUSTERING ORDER BY (occurred_at DESC, event_id ASC);
