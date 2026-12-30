@@ -466,7 +466,10 @@ def evaluate_metric_anomaly_rules(session, tenant_id, now=None):
             event_id = _emit_alert(
                 session, tenant_id, rule, f"metric:{metric}:{observed_day.isoformat()}",
                 title, body, now=now, severity="warning",
-                observed_value=observed, threshold_value=round(baseline * (1 + threshold / 100), 2),
+                observed_value=observed,
+                threshold_value=round(
+                    baseline * (1 + threshold / 100 if delta_percent > 0 else 1 - threshold / 100), 2
+                ),
             )
             if event_id:
                 triggered += 1
