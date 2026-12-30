@@ -19,3 +19,80 @@ def test_tampered_token_is_rejected(monkeypatch):
     token = _token({"tid": "tenant", "uid": "user", "role": "owner", "email": "owner@example.com", "exp": 4102444800})
     with pytest.raises(Exception):
         _decode(token + "tampered")
+
+
+class FakeAuthSMTP:
+    def __init__(self, host, port, **kwargs):
+        self.host, self.port, self.kwargs = host, port, kwargs
+        self.tls = False
+        self.login_args = None
+        self.message = None
+    def __enter__(self): return self
+    def __exit__(self, *args): return False
+    def starttls(self, **kwargs): self.tls = True
+    def login(self, username, password): self.login_args = (username, password)
+    def send_message(self, message): self.message = message
+
+
+def test_send_otp_uses_stalwart_implicit_tls_and_auth(monkeypatch):
+    from app import auth
+    instances = []
+    def factory(host, port, **kwargs):
+        item = FakeAuthSMTP(host, port, **kwargs)
+        instances.append(item)
+        return item
+    monkeypatch.setenv("SMTP_HOST", "stalwart")
+    monkeypatch.setenv("SMTP_PORT", "465")
+    monkeypatch.setenv("SMTP_USE_SSL", "true")
+    monkeypatch.setenv("SMTP_STARTTLS", "false")
+    monkeypatch.setenv("SMTP_USERNAME", "otp@vtron.example")
+    monkeypatch.setenv("SMTP_PASSWORD", "test-secret")
+    monkeypatch.setenv("SMTP_FROM", "otp@vtron.example")
+    monkeypatch.setattr(auth.smtplib, "SMTP_SSL", factory)
+    auth._send_otp("user@example.test", "123456")
+    assert instances[0].host == "stalwart"
+    assert instances[0].port == 465
+    assert instances[0].kwargs["context"] is not None
+    assert instances[0].login_args == ("otp@vtron.example", "test-secret")
+    assert instances[0].message["To"] == "user@example.test"
+    assert "123456" in instances[0].message.get_content()
+
+
+def test_send_otp_supports_starttls_submission(monkeypatch):
+    from app import auth
+    instances = []
+    def factory(host, port, **kwargs):
+        item = FakeAuthSMTP(host, port, **kwargs)
+        instances.append(item)
+        return item
+    monkeypatch.setenv("SMTP_HOST", "stalwart")
+    monkeypatch.setenv("SMTP_PORT", "587")
+    monkeypatch.setenv("SMTP_USE_SSL", "false")
+    monkeypatch.setenv("SMTP_STARTTLS", "true")
+    monkeypatch.delenv("SMTP_USERNAME", raising=False)
+    monkeypatch.delenv("SMTP_PASSWORD", raising=False)
+    monkeypatch.setattr(auth.smtplib, "SMTP", factory)
+    auth._send_otp("user@example.test", "654321")
+    assert instances[0].tls is True
+
+
+def test_send_otp_rejects_conflicting_tls_modes(monkeypatch):
+    from fastapi import HTTPException
+    from app import auth
+    monkeypatch.setenv("SMTP_HOST", "stalwart")
+    monkeypatch.setenv("SMTP_USE_SSL", "true")
+    monkeypatch.setenv("SMTP_STARTTLS", "true")
+    with pytest.raises(HTTPException, match="cannot both"):
+        auth._send_otp("user@example.test", "123456")
+
+
+def test_send_otp_requires_username_and_password_together(monkeypatch):
+    from fastapi import HTTPException
+    from app import auth
+    monkeypatch.setenv("SMTP_HOST", "stalwart")
+    monkeypatch.setenv("SMTP_USE_SSL", "false")
+    monkeypatch.setenv("SMTP_STARTTLS", "true")
+    monkeypatch.setenv("SMTP_USERNAME", "otp-user")
+    monkeypatch.delenv("SMTP_PASSWORD", raising=False)
+    with pytest.raises(HTTPException, match="configured together"):
+        auth._send_otp("user@example.test", "123456")
