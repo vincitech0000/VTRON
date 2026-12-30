@@ -108,7 +108,7 @@ The mail client is owner-only in this initial increment because the current Cass
 The four Stalwart domain/mailbox ownership tables are already included in `database/schema.cql` and in the standalone `database/stalwart_mail_admin.cql` migration. After pulling the repository, apply the consolidated idempotent schema with:
 
 ```powershell
-docker compose run --rm schema-init
+docker compose up --force-recreate --no-deps schema-init
 ```
 
 Then rebuild/restart the API and frontend. This runs the repository's schema-init service against the running Cassandra container and applies the `CREATE TABLE IF NOT EXISTS` definitions. Back up Cassandra before schema changes. This command has to be run on the Docker host; a GitHub commit does not execute against your running Cassandra instance.
