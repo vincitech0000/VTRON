@@ -181,4 +181,34 @@ delivered. Campaign launch remains disabled.
 
 The sender preflight module re-reads the tenant dispatch row, campaign state, channel consent, approved tenant template, provider configuration and recipient address immediately before an attempt. Only queued dispatches belonging to a campaign explicitly in sending/running state pass. Email uses the contact email field; WhatsApp/SMS use phone. Telegram fails closed until a tenant contact-to-chat binding resolver is supplied. The module returns a prepared request but does not itself submit it.
 
-The send wrapper requires an adapter to explicitly declare provider-side idempotency and implement send_with_idempotency(request, idempotency_key). The stable tenant/campaign/contact/channel key is reused on retries. The existing SMTP adapter does not provide that guarantee and is therefore blocked from this send wrapper. No sender worker or launch path is enabled; campaign launch remains HTTP 503 until lease-backed send claims, an idempotent provider, failure reconciliation and integration tests are complete.
+The send wrapper requires an adapter to explicitly declare provider-side idempotency and implement send_with_idempotency(request, idempotency_key). The stable tenant/campaign/contact/channel key is reused on retries. The existing SMTP adapter does not provide that guarantee and is therefore blocked from this send wrapper. No sender worker or launch path is enabled; campaign launch remains HTTP 503. Lease-backed send claims now exist as a primitive, but an idempotent provider, failure reconciliation, a sender consumer and integration tests are still required.
+
+
+## Lease-backed claims for normal outbound sends
+
+The incremental migration is `database/campaign_send_claims.cql`; apply it
+after `database/campaign_dispatch_queue.cql`. Fresh installations receive the
+same table from `database/schema.cql`.
+
+`claim_queued_dispatch()` first verifies that the tenant-owned dispatch ledger
+row is still queued, then acquires a Cassandra LWT claim. The claim key is
+`(shard, tenant_id, dispatch_id)`; it records a worker ID, unique lease token,
+claim time and expiry. A live claim cannot be acquired by another worker.
+Expired claims can be taken over only with a compare-and-set against the old
+worker, token and expiry. Renewal and release are also conditional on the
+current worker and unique token, so an old worker cannot renew or delete a
+replacement worker's lease.
+
+The default lease is 90 seconds and the allowed range is 5–900 seconds. Workers
+must stop work when renewal or ownership verification fails. After claiming,
+a worker must run the full sender preflight again and verify the live claim
+immediately before provider work. Keep provider timeouts within the lease or
+renew while waiting. Provider-side idempotency remains mandatory because a
+process can crash after a provider accepts a message but before VYTRON records
+the result.
+
+These are claim primitives and tests only: there is no normal sender consumer,
+no provider with verified idempotency support, no automatic lease reaper, and
+no live sending path. Campaign launch remains HTTP 503. Real multi-node
+Cassandra LWT behavior and crash-after-acceptance recovery still require
+integration testing before activation.
