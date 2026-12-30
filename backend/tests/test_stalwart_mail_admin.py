@@ -4,6 +4,7 @@ from uuid import uuid4
 import json
 
 import pytest
+from cryptography.fernet import Fernet
 from fastapi import HTTPException
 
 from app.stalwart_mail_admin import (
@@ -40,6 +41,8 @@ class FakeSession:
         self.mailbox_claims = {}
         self.domain_rows = {}
         self.mailbox_rows = {}
+        self.sync_credentials = {}
+        self.sync_registry = []
     def execute(self, query, params):
         self.calls.append((query, params))
         if query.startswith("INSERT INTO mail_domain_claims_by_name"):
@@ -86,6 +89,16 @@ class FakeSession:
                 domain_name=domain, stalwart_account_id=sid, display_name=display,
                 quota_bytes=quota, status=status, created_at=created, updated_at=updated)
             return Result()
+        if query.startswith("INSERT INTO mailbox_sync_credentials_by_mailbox"):
+            tenant, mid, email, account, key_id, key_cipher, enabled, state, last_sync, created, updated = params
+            self.sync_credentials[(tenant,mid)] = SimpleNamespace(
+                api_key_id=key_id, api_key_cipher=key_cipher, enabled=enabled,
+                email_state=state, last_sync_at=last_sync,
+            )
+            return Result()
+        if query.startswith("INSERT INTO mailbox_sync_registry_by_shard"):
+            self.sync_registry.append(params)
+            return Result()
         if query.startswith("UPDATE mailboxes_by_tenant SET stalwart_account_id"):
             sid, status, updated, tenant, mid = params
             row = self.mailbox_rows[(tenant, mid)]
@@ -112,14 +125,23 @@ class FakeStalwart:
         self.domains = []
         self.accounts = []
         self.password_resets = []
+        self.sync_keys = []
     def ensure_domain(self, name, marker):
         self.domains.append((name, marker))
         return "domain-stalwart-id"
     def ensure_account(self, local, domain_id, display, password, quota, marker):
         self.accounts.append((local, domain_id, display, password, quota, marker))
         return "account-stalwart-id"
+    def ensure_mail_sync_api_key(self, account_id, mailbox_id):
+        self.sync_keys.append((account_id, mailbox_id))
+        return "mail-sync-key-id", "API_secret_for_mail_sync"
     def reset_password(self, account_id, password):
         self.password_resets.append((account_id, password))
+
+
+@pytest.fixture(autouse=True)
+def configure_sync_credential_encryption(monkeypatch):
+    monkeypatch.setenv("VYTRON_MAIL_SYNC_KEY", Fernet.generate_key().decode("ascii"))
 
 
 def req(session, stalwart=None):
@@ -335,3 +357,50 @@ def test_reregistering_same_domain_preserves_verified_stalwart_mapping():
     assert result["verification"]["record_value"] == "vytron-verification=" + first_token
     assert row.status == "active"
     assert row.stalwart_domain_id == "domain-stalwart-id"
+
+
+def test_mailbox_creation_issues_scoped_sync_key_and_encrypts_it():
+    tenant = uuid4()
+    session = FakeSession()
+    fake = FakeStalwart()
+    seed_active_domain(session, tenant)
+    result = create_mailbox(MailboxInput(domain="example.com", local_part="sync",
+        display_name="Sync Mailbox", password="a-strong-test-password"),
+        req(session, fake), user(tenant))
+    mailbox_id = UUID(result["mailbox_id"])
+    credential = session.sync_credentials[(tenant, mailbox_id)]
+    assert result["shared_inbox_sync"] == "enabled"
+    assert fake.sync_keys == [("domain-stalwart-id" if False else "account-stalwart-id", mailbox_id)]
+    assert credential.api_key_id == "mail-sync-key-id"
+    assert credential.api_key_cipher != "API_secret_for_mail_sync"
+    assert Fernet(__import__("os").environ["VYTRON_MAIL_SYNC_KEY"].encode()).decrypt(
+        credential.api_key_cipher.encode()
+    ).decode() == "API_secret_for_mail_sync"
+    assert session.sync_registry[0][0] == mailbox_id.int % 16
+
+
+def test_stalwart_can_create_read_only_api_key_for_target_mailbox():
+    captured = []
+    responses = [
+        {"methodResponses":[["x:ApiKey/query",{"ids":[]},"vytron"]]},
+        {"methodResponses":[["x:ApiKey/set",{"created":{"new1":{"id":"key-1","secret":"API_secret"}}},"vytron"]]},
+    ]
+    class Response:
+        def __init__(self, body): self.body = body
+        def __enter__(self): return self
+        def __exit__(self, *args): return False
+        def read(self, _limit): return json.dumps(self.body).encode()
+    def opener(request, timeout):
+        captured.append(json.loads(request.data)["methodCalls"][0][1])
+        return Response(responses.pop(0))
+    client = StalwartJmapClient("https://mail.example.test","management-secret",opener=opener)
+    key_id, secret = client.ensure_mail_sync_api_key("stalwart-account-7", uuid4())
+    assert (key_id,secret) == ("key-1","API_secret")
+    create = captured[-1]
+    assert create["accountId"] == "stalwart-account-7"
+    assert create["create"]["new1"]["permissions"]["@type"] == "Replace"
+    permissions = create["create"]["new1"]["permissions"]["permissions"]
+    assert permissions["jmapEmailGet"] is True
+    assert permissions["jmapEmailQuery"] is True
+    assert "jmapEmailUpdate" not in permissions
+    assert "emailSend" not in permissions
