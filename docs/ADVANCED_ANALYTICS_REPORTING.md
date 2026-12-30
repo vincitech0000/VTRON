@@ -72,6 +72,7 @@ For existing installations, apply these migrations in order:
 3. `database/analytics_dashboard_delivery_controls.cql`
 4. `database/advanced_analytics_dashboards.cql`
 5. `database/analytics_alerts.cql`
+6. `database/analytics_alert_lifecycle.cql`
 
 Fresh installations receive the complete table definitions through `database/schema.cql`. This repository change does not run production migrations or deploy services. The worker must be updated and restarted before its heartbeat will appear; existing saved reports and downloads are not backfilled into shared links.
 
@@ -98,3 +99,28 @@ Alerts are sent as in-app notifications to active workspace owners and appear in
 The report worker reads a sharded tenant discovery index, evaluates metric anomalies once daily, and checks due report rows for queue delay. One worker replica per environment is required; cooldown and evaluation checkpointing are not a distributed multi-worker claim protocol. The existing report worker heartbeat and delivery monitor remain available.
 
 For existing installations, apply `database/analytics_alerts.cql` after `database/advanced_analytics_dashboards.cql`, then update/restart the API and the report worker. Alert rules and history start accumulating after the migration; historical anomalies and prior report failures are not backfilled.
+
+## Alert acknowledgement, resolution and escalation
+
+Workspace owners can review active workspace members at `GET /v1/analytics/alert-recipients` and select who receives each rule's notifications. Rule create/update accepts:
+
+```json
+{
+  "notification_user_ids": ["<active-workspace-user-uuid>"],
+  "escalation_after_seconds": 900,
+  "escalation_user_ids": ["<active-workspace-user-uuid>"]
+}
+```
+
+An empty `notification_user_ids` list preserves the default of notifying active workspace owners. An empty `escalation_user_ids` list escalates to active owners. Member IDs are validated against the current tenant and active membership on every rule save; inactive or cross-tenant IDs are rejected. Escalation is optional and supports one stage after 60 seconds to 7 days. Only alerts still open at the due time are escalated, and each event is escalated at most once.
+
+Alert history includes `status` (`open`, `acknowledged` or `resolved`) and actor/timestamp metadata. Owners can acknowledge or resolve an alert:
+
+- `POST /v1/analytics/alerts/{event_id}/acknowledge`
+- `POST /v1/analytics/alerts/{event_id}/resolve`
+
+Acknowledgement and resolution cancel a pending escalation. Resolution can be performed directly from open or acknowledged; a resolved alert cannot be acknowledged again. Repeating the same state transition is idempotent. Event IDs are tenant-scoped and resolved through a dedicated lookup table.
+
+The report worker drains the durable, sharded escalation due index on each poll. One worker replica per environment remains required, consistent with the existing report queue and alert cooldown design. A queued escalation is removed after successful notification or when the event is no longer open; transient persistence/notification failures leave it for a later poll. This is a single escalation stage, not a multi-level on-call rotation.
+
+For existing installations, apply `database/analytics_alert_lifecycle.cql` after `database/analytics_alerts.cql`, then update/restart the API and the single analytics report worker. Fresh installs receive these columns and tables through `database/schema.cql`. No production migration or deployment is performed by this repository change.
