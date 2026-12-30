@@ -1278,7 +1278,7 @@ def list_analytics_report_schedules(request: Request, user=Depends(owner)):
     tenant_id = UUID(user["tenant_id"])
     rows = request.app.state.cassandra_session.execute(
         "SELECT report_id,name,report_type,frequency,timezone,local_time,weekday,month_day,"
-        "recipients_json,enabled,next_run_at,last_run_at,last_status,max_attempts,retry_delay_seconds "
+        "recipients_json,enabled,next_run_at,last_run_at,last_status,max_attempts,retry_delay_seconds,report_config_json "
         "FROM analytics_report_schedules_by_tenant WHERE tenant_id=%s",
         (tenant_id,),
     )
@@ -1294,6 +1294,7 @@ def list_analytics_report_schedules(request: Request, user=Depends(owner)):
         "last_status": row.last_status,
         "max_attempts": int(getattr(row, "max_attempts", None) or 5),
         "retry_delay_seconds": int(getattr(row, "retry_delay_seconds", None) or 30),
+        "report_config": json.loads(getattr(row, "report_config_json", None) or "{}"),
     } for row in rows]}
 
 
@@ -1313,6 +1314,7 @@ def _validated_report_schedule(session, tenant_id, body):
         raise HTTPException(422, "name must contain 1–100 characters")
     if report_type not in REPORT_TYPES or frequency not in REPORT_FREQUENCIES:
         raise HTTPException(422, "Unsupported report type or frequency")
+    report_config = _validated_report_config(report_type, body.get("report_config"))
     if isinstance(max_attempts, bool) or not isinstance(max_attempts, int) or not 1 <= max_attempts <= 10:
         raise HTTPException(422, "max_attempts must be between 1 and 10")
     if isinstance(retry_delay_seconds, bool) or not isinstance(retry_delay_seconds, int) or not 30 <= retry_delay_seconds <= 3600:
@@ -1366,6 +1368,7 @@ def _validated_report_schedule(session, tenant_id, body):
         "recipients_json": json.dumps([str(value) for value in recipient_ids]),
         "max_attempts": max_attempts,
         "retry_delay_seconds": retry_delay_seconds,
+        "report_config_json": json.dumps(report_config, separators=(",", ":")),
     }
 
 
@@ -1405,12 +1408,12 @@ def create_analytics_report_schedule(request: Request, body: dict, user=Depends(
         "INSERT INTO analytics_report_schedules_by_tenant "
         "(tenant_id,report_id,name,report_type,frequency,timezone,local_time,weekday,month_day,"
         "recipients_json,enabled,next_run_at,created_by,updated_at,last_run_at,last_status,"
-        "max_attempts,retry_delay_seconds) "
-        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+        "max_attempts,retry_delay_seconds,report_config_json) "
+        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
         (tenant_id,report_id,values["name"],values["report_type"],values["frequency"],
          values["timezone"],values["local_time"],values["weekday"],values["month_day"],
          values["recipients_json"],True,next_run,user_id,now,None,"scheduled",
-         values["max_attempts"],values["retry_delay_seconds"]),
+         values["max_attempts"],values["retry_delay_seconds"],values["report_config_json"]),
     )
     _insert_report_due_index(session, tenant_id, report_id, next_run)
     return {"report_id": str(report_id), "next_run_at": next_run.isoformat(), "enabled": True}
@@ -1444,14 +1447,14 @@ def update_analytics_report_schedule(report_id: str, request: Request, body: dic
     session.execute(
         "UPDATE analytics_report_schedules_by_tenant SET name=%s,report_type=%s,"
         "frequency=%s,timezone=%s,local_time=%s,weekday=%s,month_day=%s,"
-        "recipients_json=%s,max_attempts=%s,retry_delay_seconds=%s,"
+        "recipients_json=%s,max_attempts=%s,retry_delay_seconds=%s,report_config_json=%s,"
         "next_run_at=%s,updated_at=%s,last_status=%s "
         "WHERE tenant_id=%s AND report_id=%s",
         (
             values["name"], values["report_type"], values["frequency"],
             values["timezone"], values["local_time"], values["weekday"],
             values["month_day"], values["recipients_json"], values["max_attempts"],
-            values["retry_delay_seconds"], next_run, now,
+            values["retry_delay_seconds"], values["report_config_json"], next_run, now,
             "scheduled" if enabled else "paused", tenant_id, rid,
         ),
     )
