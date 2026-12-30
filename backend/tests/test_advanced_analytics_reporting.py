@@ -70,7 +70,7 @@ def test_dashboard_preferences_default_and_owner_save_validation():
         {"widgets": ["campaign_delivery", "customer_lifecycle"]},
         {"tenant_id": str(tenant), "user_id": str(user_id), "role": "owner"},
     )
-    assert saved == {"widgets": ["campaign_delivery", "customer_lifecycle"], "saved": True}
+    assert saved == {"widgets": ["campaign_delivery", "customer_lifecycle"], "default_days": 7, "saved": True}
     query, params = session.calls[-1]
     assert "INSERT INTO analytics_dashboard_preferences_by_tenant" in query
     assert params[0] == tenant
