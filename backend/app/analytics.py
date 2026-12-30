@@ -814,3 +814,130 @@ def set_analytics_report_schedule_enabled(
             (tenant_id.int % REPORT_SHARDS,next_run,rid,tenant_id),
         )
     return {"report_id": report_id, "enabled": enabled, "next_run_at": next_run.isoformat() if next_run else None}
+
+# Scheduled report execution history and privacy-safe delivery audit.
+REPORT_HISTORY_MAX_MONTHS = 12
+REPORT_HISTORY_MAX_LIMIT = 200
+
+
+def _report_month(value):
+    if isinstance(value, datetime):
+        if value.tzinfo is None:
+            value = value.replace(tzinfo=timezone.utc)
+        value = value.astimezone(timezone.utc).date()
+    return value.replace(day=1)
+
+
+def record_report_audit_event(
+    session, tenant_id, occurred_at, event_type, run_id, report_id,
+    status, attempt_count=1, recipient_count=0, error_code=None,
+):
+    """Persist a privacy-safe delivery event; never store addresses or raw exceptions."""
+    session.execute(
+        "INSERT INTO analytics_report_delivery_audit_by_tenant_month "
+        "(tenant_id,event_month,occurred_at,event_id,run_id,report_id,event_type,"
+        "status,attempt_count,recipient_count,error_code) "
+        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+        (
+            tenant_id, _report_month(occurred_at), occurred_at, uuid4(), run_id,
+            report_id, event_type, status, int(attempt_count), int(recipient_count),
+            error_code,
+        ),
+    )
+
+
+def report_delivery_error_code(exc):
+    """Map worker failures to safe categories without persisting provider text."""
+    from smtplib import SMTPException
+
+    message = str(exc).casefold()
+    if "smtp_host" in message or "smtp" in message and "configured" in message:
+        return "smtp_configuration"
+    if "recipient" in message and ("active" in message or "email" in message):
+        return "recipient_resolution"
+    if isinstance(exc, ValueError):
+        return "report_generation"
+    if isinstance(exc, SMTPException):
+        return "smtp_delivery"
+    if isinstance(exc, OSError):
+        return "smtp_connection"
+    return "delivery_error"
+
+
+@router.get("/analytics/report-runs")
+def list_analytics_report_runs(
+    request: Request,
+    months: int = Query(3, ge=1, le=REPORT_HISTORY_MAX_MONTHS),
+    limit: int = Query(50, ge=1, le=REPORT_HISTORY_MAX_LIMIT),
+    user=Depends(owner),
+):
+    """Return a bounded, tenant-scoped list of scheduled report attempts."""
+    tenant_id = UUID(user["tenant_id"])
+    session = request.app.state.cassandra_session
+    current_month = _report_month(datetime.now(timezone.utc))
+    items = []
+    for offset in range(months):
+        month = _month_offset(current_month, -offset)
+        rows = session.execute(
+            "SELECT run_id,report_id,report_name,report_type,trigger_type,scheduled_for,"
+            "period_start,period_end,status,attempt_count,recipient_count,error_code,"
+            "started_at,completed_at FROM analytics_report_runs_by_tenant_month "
+            "WHERE tenant_id=%s AND run_month=%s LIMIT %s",
+            (tenant_id, month, limit),
+        )
+        for row in rows:
+            items.append({
+                "run_id": str(row.run_id),
+                "report_id": str(row.report_id),
+                "report_name": row.report_name,
+                "report_type": row.report_type,
+                "trigger_type": row.trigger_type,
+                "scheduled_for": row.scheduled_for.isoformat() if row.scheduled_for else None,
+                "period_start": row.period_start.isoformat() if row.period_start else None,
+                "period_end": row.period_end.isoformat() if row.period_end else None,
+                "status": row.status,
+                "attempt_count": int(row.attempt_count or 0),
+                "recipient_count": int(row.recipient_count or 0),
+                "error_code": row.error_code,
+                "started_at": row.started_at.isoformat() if row.started_at else None,
+                "completed_at": row.completed_at.isoformat() if row.completed_at else None,
+            })
+    items.sort(key=lambda item: item["started_at"] or "", reverse=True)
+    return {"items": items[:limit], "months": months, "limit": limit}
+
+
+@router.get("/analytics/report-delivery-audit")
+def list_analytics_report_delivery_audit(
+    request: Request,
+    months: int = Query(3, ge=1, le=REPORT_HISTORY_MAX_MONTHS),
+    limit: int = Query(100, ge=1, le=REPORT_HISTORY_MAX_LIMIT),
+    user=Depends(owner),
+):
+    """Return tenant-scoped delivery lifecycle events without recipient PII."""
+    tenant_id = UUID(user["tenant_id"])
+    session = request.app.state.cassandra_session
+    current_month = _report_month(datetime.now(timezone.utc))
+    items = []
+    for offset in range(months):
+        month = _month_offset(current_month, -offset)
+        rows = session.execute(
+            "SELECT event_id,run_id,report_id,event_type,status,attempt_count,"
+            "recipient_count,error_code,occurred_at "
+            "FROM analytics_report_delivery_audit_by_tenant_month "
+            "WHERE tenant_id=%s AND event_month=%s LIMIT %s",
+            (tenant_id, month, limit),
+        )
+        for row in rows:
+            items.append({
+                "event_id": str(row.event_id),
+                "run_id": str(row.run_id),
+                "report_id": str(row.report_id),
+                "event_type": row.event_type,
+                "status": row.status,
+                "attempt_count": int(row.attempt_count or 0),
+                "recipient_count": int(row.recipient_count or 0),
+                "error_code": row.error_code,
+                "occurred_at": row.occurred_at.isoformat() if row.occurred_at else None,
+            })
+    items.sort(key=lambda item: item["occurred_at"] or "", reverse=True)
+    return {"items": items[:limit], "months": months, "limit": limit}
