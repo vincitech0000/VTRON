@@ -1798,10 +1798,17 @@ def list_analytics_report_runs(
     request: Request,
     months: int = Query(3, ge=1, le=REPORT_HISTORY_MAX_MONTHS),
     limit: int = Query(50, ge=1, le=REPORT_HISTORY_MAX_LIMIT),
+    status: str | None = Query(None, pattern="^(running|sent|failed|retrying)$"),
+    trigger_type: str | None = Query(None, pattern="^(scheduled|manual|retry)$"),
+    report_id: str | None = Query(None),
     user=Depends(owner),
 ):
-    """Return a bounded, tenant-scoped list of scheduled report attempts."""
+    """Return bounded, tenant-scoped report attempts with optional exact filters."""
     tenant_id = UUID(user["tenant_id"])
+    try:
+        report_filter = UUID(report_id) if report_id else None
+    except ValueError:
+        raise HTTPException(422, "report_id must be a valid UUID")
     session = request.app.state.cassandra_session
     current_month = _report_month(datetime.now(timezone.utc))
     items = []
@@ -1815,6 +1822,12 @@ def list_analytics_report_runs(
             (tenant_id, month, limit),
         )
         for row in rows:
+            if status and str(row.status or "").casefold() != status:
+                continue
+            if trigger_type and str(row.trigger_type or "").casefold() != trigger_type:
+                continue
+            if report_filter and row.report_id != report_filter:
+                continue
             items.append({
                 "run_id": str(row.run_id),
                 "report_id": str(row.report_id),
@@ -1832,7 +1845,42 @@ def list_analytics_report_runs(
                 "completed_at": row.completed_at.isoformat() if row.completed_at else None,
             })
     items.sort(key=lambda item: item["started_at"] or "", reverse=True)
-    return {"items": items[:limit], "months": months, "limit": limit}
+    return {
+        "items": items[:limit], "months": months, "limit": limit,
+        "filters": {"status": status, "trigger_type": trigger_type,
+                    "report_id": str(report_filter) if report_filter else None},
+    }
+
+
+@router.get("/analytics/export/report-runs.csv")
+def export_analytics_report_runs_csv(
+    request: Request,
+    months: int = Query(3, ge=1, le=REPORT_HISTORY_MAX_MONTHS),
+    status: str | None = Query(None, pattern="^(running|sent|failed|retrying)$"),
+    trigger_type: str | None = Query(None, pattern="^(scheduled|manual|retry)$"),
+    report_id: str | None = Query(None),
+    user=Depends(owner),
+):
+    """Export the same bounded, filtered report history shown in the owner dashboard."""
+    result = list_analytics_report_runs(
+        request, months=months, limit=REPORT_HISTORY_MAX_LIMIT,
+        status=status, trigger_type=trigger_type, report_id=report_id, user=user,
+    )
+    output = io.StringIO(newline="")
+    writer = csv.writer(output)
+    columns = (
+        "run_id", "report_id", "report_name", "report_type", "trigger_type",
+        "scheduled_for", "period_start", "period_end", "status", "attempt_count",
+        "recipient_count", "error_code", "started_at", "completed_at",
+    )
+    writer.writerow(columns)
+    for item in result["items"]:
+        writer.writerow([item.get(column) or "" for column in columns])
+    filename = "vytron-report-execution-history.csv"
+    return StreamingResponse(
+        iter([output.getvalue()]), media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
 
 
 @router.get("/analytics/report-delivery-audit")
