@@ -399,6 +399,15 @@ DELIVERY_EVENT_STATUS = {
     "read": "delivered",
     "failed": "failed",
     "undelivered": "failed",
+    "email.sent": "sent",
+    "email.delivery_delayed": "sent",
+    "email.delivered": "delivered",
+    "email.opened": "delivered",
+    "email.clicked": "delivered",
+    "email.complained": "delivered",
+    "email.bounced": "failed",
+    "email.failed": "failed",
+    "email.suppressed": "suppressed",
 }
 _DELIVERY_RANK = {"queued": 0, "sending": 1, "sent": 2, "failed": 3, "suppressed": 3, "delivered": 4}
 
@@ -475,13 +484,13 @@ def apply_verified_delivery_event(session: Any, payload: dict[str, Any]) -> dict
             "INSERT INTO campaign_delivery_event_processing_by_dispatch "
             "(tenant_id,dispatch_id,provider_event_id,provider,event_type,occurred_at,processed) "
             "VALUES (%s,%s,%s,%s,%s,%s,%s) IF NOT EXISTS",
-            (tenant_id, dispatch_id, provider_event_id, provider, target_status, occurred_at, False),
+            (tenant_id, dispatch_id, provider_event_id, provider, normalized, occurred_at, False),
         )
         event_batch.add(
             "INSERT INTO campaign_delivery_events_by_dispatch "
             "(tenant_id,dispatch_id,event_id,event_type,provider,provider_event_id,payload_json,occurred_at) "
             "VALUES (%s,%s,%s,%s,%s,%s,%s,%s)",
-            (tenant_id, dispatch_id, uuid1(), target_status, provider, provider_event_id,
+            (tenant_id, dispatch_id, uuid1(), normalized, provider, provider_event_id,
              json.dumps(payload, separators=(",", ":"), sort_keys=True), occurred_at),
         )
         session.execute(event_batch).one()
@@ -513,6 +522,7 @@ def apply_verified_delivery_event(session: Any, payload: dict[str, Any]) -> dict
         "sent": "sent_at",
         "delivered": "delivered_at",
         "failed": "failed_at",
+        "suppressed": "suppressed_at",
     }.get(next_status) if next_status != current else None
     assignments = ["status=%s", "updated_at=%s"]
     values: list[Any] = [next_status, updated_at]
