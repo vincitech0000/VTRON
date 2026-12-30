@@ -601,3 +601,113 @@ def schedule_dispatch_retry(
         ("queued", attempt_count, error_code, created_at, tenant_id, campaign_id, dispatch_id),
     )
     return scheduled_at
+
+
+# Lease claims for due retry rows. The claim table shares the retry shard so
+# conditional insert/update operations are single-partition LWTs.
+RETRY_LEASE_SECONDS = 90
+
+
+def claim_due_dispatch_retries(
+    session: Any,
+    shard: int,
+    worker_id: str,
+    now: datetime | None = None,
+    lease_seconds: int = RETRY_LEASE_SECONDS,
+    limit: int = 100,
+) -> list[dict[str, Any]]:
+    """Claim due retries once per lease; expired claims can be taken over safely."""
+    if shard < 0 or shard >= IDEMPOTENCY_SHARDS:
+        raise ValueError("Invalid retry shard")
+    if not worker_id or len(worker_id) > 160:
+        raise ValueError("worker_id must be between 1 and 160 characters")
+    if lease_seconds < 5 or lease_seconds > 900:
+        raise ValueError("lease_seconds must be between 5 and 900")
+    if limit < 1 or limit > 500:
+        raise ValueError("limit must be between 1 and 500")
+
+    current_time = now or datetime.now(timezone.utc)
+    lease_until = current_time + timedelta(seconds=lease_seconds)
+    rows = list(session.execute(
+        "SELECT due_at,tenant_id,campaign_id,dispatch_id,attempt_count,error_code "
+        "FROM campaign_dispatch_retry_by_shard WHERE shard=%s AND due_at <= %s LIMIT %s",
+        (shard, current_time, limit),
+    ))
+    claimed: list[dict[str, Any]] = []
+    for row in rows:
+        key = (shard, row.due_at, row.tenant_id, row.dispatch_id)
+        insert = session.execute(
+            "INSERT INTO campaign_dispatch_retry_claims_by_shard "
+            "(shard,due_at,tenant_id,dispatch_id,worker_id,lease_until,claimed_at) "
+            "VALUES (%s,%s,%s,%s,%s,%s,%s) IF NOT EXISTS",
+            (*key, worker_id, lease_until, current_time),
+        ).one()
+        applied = bool(getattr(insert, "applied", False))
+        if not applied:
+            existing = session.execute(
+                "SELECT worker_id,lease_until FROM campaign_dispatch_retry_claims_by_shard "
+                "WHERE shard=%s AND due_at=%s AND tenant_id=%s AND dispatch_id=%s",
+                key,
+            ).one()
+            if not existing or not existing.lease_until or existing.lease_until > current_time:
+                continue
+            takeover = session.execute(
+                "UPDATE campaign_dispatch_retry_claims_by_shard "
+                "SET worker_id=%s,lease_until=%s,claimed_at=%s "
+                "WHERE shard=%s AND due_at=%s AND tenant_id=%s AND dispatch_id=%s "
+                "IF lease_until=%s",
+                (worker_id, lease_until, current_time, *key, existing.lease_until),
+            ).one()
+            applied = bool(getattr(takeover, "applied", False))
+        if applied:
+            claimed.append({
+                "shard": shard,
+                "due_at": row.due_at,
+                "tenant_id": row.tenant_id,
+                "campaign_id": row.campaign_id,
+                "dispatch_id": row.dispatch_id,
+                "attempt_count": row.attempt_count,
+                "error_code": row.error_code,
+                "worker_id": worker_id,
+                "lease_until": lease_until,
+            })
+    return claimed
+
+
+def release_dispatch_retry_claim(
+    session: Any,
+    shard: int,
+    due_at: datetime,
+    tenant_id: UUID,
+    dispatch_id: UUID,
+    worker_id: str,
+) -> bool:
+    """Release only the claim owned by this worker; never clear another lease."""
+    result = session.execute(
+        "DELETE FROM campaign_dispatch_retry_claims_by_shard "
+        "WHERE shard=%s AND due_at=%s AND tenant_id=%s AND dispatch_id=%s IF worker_id=%s",
+        (shard, due_at, tenant_id, dispatch_id, worker_id),
+    ).one()
+    return bool(getattr(result, "applied", False))
+
+
+def complete_dispatch_retry(
+    session: Any,
+    shard: int,
+    due_at: datetime,
+    tenant_id: UUID,
+    dispatch_id: UUID,
+    worker_id: str,
+) -> bool:
+    """Remove a retry row only after successful handling by its lease owner."""
+    released = release_dispatch_retry_claim(
+        session, shard, due_at, tenant_id, dispatch_id, worker_id
+    )
+    if not released:
+        return False
+    session.execute(
+        "DELETE FROM campaign_dispatch_retry_by_shard "
+        "WHERE shard=%s AND due_at=%s AND tenant_id=%s AND dispatch_id=%s",
+        (shard, due_at, tenant_id, dispatch_id),
+    )
+    return True
