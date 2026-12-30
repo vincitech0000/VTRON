@@ -703,11 +703,15 @@ def create_analytics_report_schedule(request: Request, body: dict, user=Depends(
     weekday = body.get("weekday", 0)
     month_day = body.get("month_day", 1)
     recipients = body.get("recipients")
+    recipient_emails = body.get("recipient_emails")
     if not name or len(name) > 100:
         raise HTTPException(422, "name must contain 1–100 characters")
     if report_type not in REPORT_TYPES or frequency not in REPORT_FREQUENCIES:
         raise HTTPException(422, "Unsupported report type or frequency")
-    if not isinstance(recipients, list) or not recipients or len(recipients) > 10:
+    if recipient_emails is not None:
+        if not isinstance(recipient_emails, list) or not recipient_emails or len(recipient_emails) > 10:
+            raise HTTPException(422, "Choose between 1 and 10 workspace member email addresses")
+    elif not isinstance(recipients, list) or not recipients or len(recipients) > 10:
         raise HTTPException(422, "Choose between 1 and 10 tenant member recipients")
     try:
         hour, minute = (int(part) for part in local_time.split(":"))
@@ -720,20 +724,34 @@ def create_analytics_report_schedule(request: Request, body: dict, user=Depends(
         raise HTTPException(422, "weekday must be between 0 (Monday) and 6 (Sunday)")
     if not isinstance(month_day, int) or isinstance(month_day, bool) or not 1 <= month_day <= 28:
         raise HTTPException(422, "month_day must be between 1 and 28")
-    try:
-        recipient_ids = list(dict.fromkeys(UUID(str(value)) for value in recipients))
-    except (TypeError, ValueError):
-        raise HTTPException(422, "Each recipient must be a valid tenant user ID")
-    if len(recipient_ids) != len(recipients):
-        raise HTTPException(422, "Recipient IDs must be unique")
     session = request.app.state.cassandra_session
     tenant_id, user_id = UUID(user["tenant_id"]), UUID(user["user_id"])
-    for recipient_id in recipient_ids:
-        if not session.execute(
-            "SELECT user_id FROM users_by_tenant WHERE tenant_id=%s AND user_id=%s",
-            (tenant_id, recipient_id),
-        ).one():
-            raise HTTPException(422, "Every recipient must be a member of this workspace")
+    if recipient_emails is not None:
+        normalized_emails = list(dict.fromkeys(str(value).strip().lower() for value in recipient_emails))
+        if len(normalized_emails) != len(recipient_emails) or any("@" not in value or len(value) > 254 for value in normalized_emails):
+            raise HTTPException(422, "Recipient email addresses must be valid and unique")
+        recipient_ids = []
+        for email in normalized_emails:
+            member = session.execute(
+                "SELECT tenant_id,user_id FROM users_by_email WHERE email=%s",
+                (email,),
+            ).one()
+            if not member or member.tenant_id != tenant_id:
+                raise HTTPException(422, "Every recipient email must belong to this workspace")
+            recipient_ids.append(member.user_id)
+    else:
+        try:
+            recipient_ids = list(dict.fromkeys(UUID(str(value)) for value in recipients))
+        except (TypeError, ValueError):
+            raise HTTPException(422, "Each recipient must be a valid tenant user ID")
+        if len(recipient_ids) != len(recipients):
+            raise HTTPException(422, "Recipient IDs must be unique")
+        for recipient_id in recipient_ids:
+            if not session.execute(
+                "SELECT user_id FROM users_by_tenant WHERE tenant_id=%s AND user_id=%s",
+                (tenant_id, recipient_id),
+            ).one():
+                raise HTTPException(422, "Every recipient must be a member of this workspace")
     now = datetime.now(timezone.utc)
     next_run = _next_report_run(now, frequency, timezone_name, local_time, weekday, month_day)
     report_id = uuid4()
