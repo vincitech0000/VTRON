@@ -204,3 +204,41 @@ def test_alert_report_pdf_range_is_limited_to_90_days(days):
     with pytest.raises(HTTPException) as error:
         reports._validate_pdf_report_request("alert_sla", start.isoformat(), end.isoformat())
     assert error.value.status_code == 422
+
+def test_executive_alert_xlsx_has_summary_sla_events_and_escalations(monkeypatch):
+    tenant_id, actor_id = uuid4(), uuid4()
+    created = datetime(2026, 12, 5, 12, tzinfo=timezone.utc)
+    event = {
+        "event_id": str(uuid4()), "rule_id": str(uuid4()), "rule_name": "Queue delay",
+        "alert_type": "queue_delay", "severity": "warning", "status": "resolved",
+        "_occurred_at": created,
+        "acknowledged_at": created + timedelta(seconds=120),
+        "resolved_at": created + timedelta(seconds=900),
+        "escalation_at": created + timedelta(seconds=300),
+        "escalated_at": created + timedelta(seconds=330),
+        "delivery_channels": "in_app", "escalation_channels": "in_app",
+        "ack_sla_seconds": 300, "resolution_sla_seconds": 1800,
+    }
+    monkeypatch.setattr(
+        "app.analytics_alerts.load_alert_events_for_period",
+        lambda *args: ([event], False),
+    )
+    monkeypatch.setattr(reports, "_record_report_download", lambda *args: None)
+    response = reports.export_alert_management_xlsx(
+        request(Session()), "2026-12-01", "2026-12-31",
+        user=owner(tenant_id, actor_id),
+    )
+    content = collect_response(response)
+    assert response.media_type == "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    from openpyxl import load_workbook
+    workbook = load_workbook(io.BytesIO(content), read_only=True, data_only=True)
+    assert workbook.sheetnames == [
+        "Executive summary", "SLA performance", "Alert events", "Escalations"
+    ]
+    assert workbook["Executive summary"]["A7"].value == "Metric"
+    assert workbook["SLA performance"]["A2"].value == "Acknowledgement"
+    assert workbook["SLA performance"]["B2"].value == 1
+    assert workbook["Alert events"]["A2"].value == event["event_id"]
+    assert workbook["Escalations"]["E2"].value == "sent"
+    workbook.close()
+
