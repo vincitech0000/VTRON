@@ -171,7 +171,7 @@ def process_queued_dispatch(
         except DispatchBlocked as limit_error:
             mark_dispatch_terminal(
                 session, tenant_id, row.campaign_id, dispatch_id,
-                attempt_count, "failed", str(limit_error), now, row.channel,
+                attempt_count, "failed", str(limit_error), now, getattr(row, "channel", None),
             )
             return {
                 "status": "failed",
@@ -186,7 +186,7 @@ def process_queued_dispatch(
         terminal = _terminal_dispatch_status(exc)
         mark_dispatch_terminal(
             session, tenant_id, row.campaign_id, dispatch_id,
-            int(row.attempt_count or 0), terminal, str(exc), now, row.channel,
+            int(row.attempt_count or 0), terminal, str(exc), now, getattr(row, "channel", None),
         )
         return {
             "status": terminal,
@@ -272,6 +272,10 @@ def materialize_dispatch_projections(session, event: dict) -> bool:
             "queued", 0, None, None, None, created_at, created_at,
             None, None, None, None,
         ),
+    )
+    record_campaign_delivery_event(
+        session, tenant_id, campaign_id, dispatch_id, channel,
+        "queued", created_at,
     )
     return True
 
