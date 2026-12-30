@@ -378,6 +378,267 @@ def list_analytics_alert_events(
     items.sort(key=lambda item: item["occurred_at"] or "", reverse=True)
     return {"items": items[:limit], "months": months, "limit": limit}
 
+
+def _write_alert_audit(
+    session, tenant_id, event_month, occurred_at, action,
+    event_id=None, rule_id=None, actor_id=None, status=None, details=None,
+):
+    """Write both the per-event timeline and tenant-month audit feed."""
+    audit_id = uuid4()
+    details_json = json.dumps(details or {}, separators=(",", ":"))
+    session.execute(
+        "INSERT INTO analytics_alert_audit_by_tenant_event "
+        "(tenant_id,event_id,occurred_at,audit_id,rule_id,action,actor_id,status,details_json) "
+        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+        (tenant_id, event_id or UUID(int=0), occurred_at, audit_id, rule_id,
+         action, actor_id, status, details_json),
+    )
+    session.execute(
+        "INSERT INTO analytics_alert_audit_by_tenant_month "
+        "(tenant_id,event_month,occurred_at,audit_id,event_id,rule_id,action,actor_id,status,details_json) "
+        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+        (tenant_id, event_month, occurred_at, audit_id, event_id, rule_id,
+         action, actor_id, status, details_json),
+    )
+    return audit_id
+
+
+def _audit_dict(row):
+    try:
+        details = json.loads(getattr(row, "details_json", None) or "{}")
+    except (TypeError, ValueError):
+        details = {}
+    return {
+        "audit_id": str(row.audit_id),
+        "event_id": str(row.event_id) if getattr(row, "event_id", None) else None,
+        "rule_id": str(row.rule_id) if getattr(row, "rule_id", None) else None,
+        "action": row.action,
+        "actor_id": str(row.actor_id) if getattr(row, "actor_id", None) else None,
+        "status": getattr(row, "status", None),
+        "occurred_at": row.occurred_at.isoformat() if getattr(row, "occurred_at", None) else None,
+        "details": details,
+    }
+
+
+def _percentile(values, fraction):
+    if not values:
+        return None
+    ordered = sorted(values)
+    index = min(len(ordered) - 1, max(0, int((len(ordered) - 1) * fraction + 0.999999)))
+    return round(ordered[index], 1)
+
+
+def _sla_summary(events, target_field, completion_field, now):
+    met = breached = pending = not_configured = completed = 0
+    durations = []
+    for event in events:
+        target = event.get(target_field)
+        if not isinstance(target, int) or target <= 0:
+            not_configured += 1
+            continue
+        created = event.get("_occurred_at")
+        completed_at = event.get(completion_field)
+        if completed_at and created:
+            elapsed = max(0.0, (completed_at - created).total_seconds())
+            completed += 1
+            durations.append(elapsed)
+            if elapsed <= target:
+                met += 1
+            else:
+                breached += 1
+        elif created and (now - created).total_seconds() > target:
+            breached += 1
+        else:
+            pending += 1
+    eligible = met + breached
+    return {
+        "targeted_alerts": len(events) - not_configured,
+        "met": met,
+        "breached": breached,
+        "pending": pending,
+        "not_configured": not_configured,
+        "completed": completed,
+        "compliance_percent": round((met / eligible) * 100, 1) if eligible else None,
+        "average_seconds": round(sum(durations) / len(durations), 1) if durations else None,
+        "p50_seconds": _percentile(durations, 0.50),
+        "p90_seconds": _percentile(durations, 0.90),
+    }
+
+
+def _load_alert_events_for_analytics(session, tenant_id, days, now, per_month_limit=MAX_ALERT_HISTORY_LIMIT):
+    start = now - timedelta(days=days)
+    current_month = _report_month(now)
+    months = []
+    month = current_month
+    while month >= _report_month(start):
+        months.append(month)
+        month = _month_offset(month, -1)
+    events = []
+    scan_truncated = False
+    columns = (
+        "event_id,rule_id,rule_name,alert_type,severity,title,body,occurred_at,status,"
+        "acknowledged_at,resolved_at,escalation_at,escalated_at,ack_sla_seconds,resolution_sla_seconds"
+    )
+    for event_month in months:
+        rows = list(session.execute(
+            f"SELECT {columns} FROM analytics_alert_events_by_tenant_month "
+            "WHERE tenant_id=%s AND event_month=%s LIMIT %s",
+            (tenant_id, event_month, per_month_limit),
+        ))
+        if len(rows) >= per_month_limit:
+            scan_truncated = True
+        for row in rows:
+            created = getattr(row, "occurred_at", None)
+            if created is None:
+                continue
+            if created.tzinfo is None:
+                created = created.replace(tzinfo=timezone.utc)
+            if created < start or created > now:
+                continue
+            events.append({
+                "event_id": str(row.event_id),
+                "rule_id": str(row.rule_id),
+                "rule_name": row.rule_name,
+                "alert_type": row.alert_type,
+                "severity": row.severity,
+                "status": getattr(row, "status", None) or "open",
+                "_occurred_at": created,
+                "acknowledged_at": getattr(row, "acknowledged_at", None),
+                "resolved_at": getattr(row, "resolved_at", None),
+                "escalation_at": getattr(row, "escalation_at", None),
+                "escalated_at": getattr(row, "escalated_at", None),
+                "ack_sla_seconds": getattr(row, "ack_sla_seconds", None),
+                "resolution_sla_seconds": getattr(row, "resolution_sla_seconds", None),
+            })
+    return events, scan_truncated
+
+
+def build_alert_analytics(events, now, days, scan_truncated=False):
+    status_counts = {"open": 0, "acknowledged": 0, "resolved": 0}
+    type_counts = {}
+    daily = {}
+    scheduled = escalated = cancelled = pending_escalations = overdue_escalations = 0
+    escalation_durations = []
+    for event in events:
+        status = event["status"] if event["status"] in status_counts else "open"
+        status_counts[status] += 1
+        alert_type = event["alert_type"]
+        type_counts[alert_type] = type_counts.get(alert_type, 0) + 1
+        created = event["_occurred_at"]
+        day = created.date().isoformat()
+        bucket = daily.setdefault(day, {"date": day, "total": 0, "acknowledged": 0, "resolved": 0, "escalated": 0})
+        bucket["total"] += 1
+        if event.get("acknowledged_at"):
+            bucket["acknowledged"] += 1
+        if event.get("resolved_at"):
+            bucket["resolved"] += 1
+        if event.get("escalated_at"):
+            bucket["escalated"] += 1
+
+        due_at, sent_at = event.get("escalation_at"), event.get("escalated_at")
+        if due_at:
+            scheduled += 1
+            if sent_at:
+                escalated += 1
+                delay = max(0.0, (sent_at - due_at).total_seconds())
+                escalation_durations.append(delay)
+            elif status != "open":
+                cancelled += 1
+            elif due_at <= now:
+                overdue_escalations += 1
+            else:
+                pending_escalations += 1
+
+    ack = _sla_summary(events, "ack_sla_seconds", "acknowledged_at", now)
+    resolution = _sla_summary(events, "resolution_sla_seconds", "resolved_at", now)
+    return {
+        "generated_at": now.isoformat(),
+        "days": days,
+        "total_alerts": len(events),
+        "scan_truncated": scan_truncated,
+        "status_counts": status_counts,
+        "type_counts": type_counts,
+        "acknowledgement_sla": ack,
+        "resolution_sla": resolution,
+        "escalation": {
+            "scheduled": scheduled,
+            "sent": escalated,
+            "cancelled_before_send": cancelled,
+            "pending": pending_escalations,
+            "overdue_pending": overdue_escalations,
+            "average_dispatch_delay_seconds": round(sum(escalation_durations) / len(escalation_durations), 1) if escalation_durations else None,
+            "p50_dispatch_delay_seconds": _percentile(escalation_durations, 0.50),
+            "p90_dispatch_delay_seconds": _percentile(escalation_durations, 0.90),
+            "dispatch_on_time_percent": round(
+                sum(1 for value in escalation_durations if value <= 60) / len(escalation_durations) * 100, 1
+            ) if escalation_durations else None,
+        },
+        "daily": [daily[key] for key in sorted(daily)],
+        "note": "SLA compliance excludes alerts still within their target window. Open alerts past their target count as breached. Metrics use the bounded monthly event sample.",
+    }
+
+
+@router.get("/analytics/alert-analytics")
+def get_analytics_alert_metrics(
+    request: Request,
+    days: int = Query(30, ge=7, le=MAX_ALERT_ANALYTICS_DAYS),
+    user=Depends(owner),
+):
+    now = datetime.now(timezone.utc)
+    session = request.app.state.cassandra_session
+    events, scan_truncated = _load_alert_events_for_analytics(
+        session, UUID(user["tenant_id"]), days, now
+    )
+    return build_alert_analytics(events, now, days, scan_truncated)
+
+
+@router.get("/analytics/alert-audit")
+def list_analytics_alert_audit(
+    request: Request,
+    months: int = Query(1, ge=1, le=MAX_ALERT_HISTORY_MONTHS),
+    limit: int = Query(100, ge=1, le=MAX_ALERT_HISTORY_LIMIT),
+    user=Depends(owner),
+):
+    tenant_id = UUID(user["tenant_id"])
+    current_month = _report_month(datetime.now(timezone.utc))
+    items = []
+    for offset in range(months):
+        event_month = _month_offset(current_month, -offset)
+        rows = request.app.state.cassandra_session.execute(
+            "SELECT audit_id,event_id,rule_id,action,actor_id,status,occurred_at,details_json "
+            "FROM analytics_alert_audit_by_tenant_month "
+            "WHERE tenant_id=%s AND event_month=%s LIMIT %s",
+            (tenant_id, event_month, limit),
+        )
+        items.extend(_audit_dict(row) for row in rows)
+    items.sort(key=lambda item: item["occurred_at"] or "", reverse=True)
+    return {"items": items[:limit], "months": months, "limit": limit}
+
+
+@router.get("/analytics/alerts/{event_id}/audit")
+def get_analytics_alert_event_audit(event_id: str, request: Request, user=Depends(owner)):
+    try:
+        event_uuid = UUID(event_id)
+    except ValueError:
+        raise HTTPException(400, "Invalid alert event ID")
+    tenant_id = UUID(user["tenant_id"])
+    lookup = request.app.state.cassandra_session.execute(
+        "SELECT event_month,occurred_at FROM analytics_alert_event_lookup_by_tenant "
+        "WHERE tenant_id=%s AND event_id=%s",
+        (tenant_id, event_uuid),
+    ).one()
+    if not lookup:
+        raise HTTPException(404, "Alert event not found")
+    rows = request.app.state.cassandra_session.execute(
+        "SELECT audit_id,event_id,rule_id,action,actor_id,status,occurred_at,details_json "
+        "FROM analytics_alert_audit_by_tenant_event WHERE tenant_id=%s AND event_id=%s LIMIT %s",
+        (tenant_id, event_uuid, MAX_ALERT_HISTORY_LIMIT),
+    )
+    items = [_audit_dict(row) for row in rows]
+    items.sort(key=lambda item: item["occurred_at"] or "")
+    return {"event_id": event_id, "items": items, "limit": MAX_ALERT_HISTORY_LIMIT}
+
+
 def _find_alert_event(session, tenant_id, event_id):
     lookup = session.execute(
         "SELECT event_month,occurred_at FROM analytics_alert_event_lookup_by_tenant "
