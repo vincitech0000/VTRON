@@ -98,40 +98,39 @@ class JmapClient:
         return self.call("Mailbox/get", {"properties": ["id","name","role","parentId","totalEmails","unreadEmails"]}).get("list", [])
 
     def event_stream(self):
-        session = self.authenticate()
-        advertised = session.get("eventSourceUrl")
-        if not isinstance(advertised, str) or not advertised:
-            raise MailError("Stalwart did not advertise JMAP push notifications")
-        event_url = (advertised.replace("{types}", "Email,Mailbox")
-                     .replace("{closeafter}", "state")
-                     .replace("{ping}", "45"))
-        parsed = urlsplit(event_url)
-        base = urlsplit(self.base_url)
-        if parsed.scheme != "https" or parsed.netloc.casefold() != base.netloc.casefold():
-            raise MailError("Stalwart advertised an untrusted event stream URL")
-        req = Request(event_url, headers={
-            "Authorization": self.auth,
-            "Accept": "text/event-stream",
-            "Cache-Control": "no-cache",
-        })
         stream = None
         try:
+            session = self.authenticate()
+            advertised = session.get("eventSourceUrl")
+            if not isinstance(advertised, str) or not advertised:
+                raise MailError("Stalwart did not advertise JMAP push notifications")
+            event_url = (advertised.replace("{types}", "Email,Mailbox")
+                         .replace("{closeafter}", "state")
+                         .replace("{ping}", "45"))
+            parsed = urlsplit(event_url)
+            base = urlsplit(self.base_url)
+            if parsed.scheme != "https" or parsed.netloc.casefold() != base.netloc.casefold():
+                raise MailError("Stalwart advertised an untrusted event stream URL")
+            req = Request(event_url, headers={
+                "Authorization": self.auth,
+                "Accept": "text/event-stream",
+                "Cache-Control": "no-cache",
+            })
             stream = self.opener(req, timeout=75)
             while True:
                 line = stream.readline(64 * 1024 + 1)
                 if not line:
                     break
                 if len(line) > 64 * 1024:
-                    yield b"event: sync-error\ndata: {}\n\n"
+                    yield b"event: sync-error\\ndata: {}\\n\\n"
                     break
                 yield line
-        except HTTPError as exc:
-            if exc.code == 401:
-                yield b"event: auth-error\ndata: {}\n\n"
-            else:
-                yield b"event: sync-error\ndata: {}\n\n"
-        except (URLError, TimeoutError, OSError):
-            yield b"event: sync-error\ndata: {}\n\n"
+        except MailAuthError:
+            yield b"event: auth-error\\ndata: {}\\n\\n"
+        except (HTTPError, URLError, TimeoutError, OSError):
+            yield b"event: sync-error\\ndata: {}\\n\\n"
+        except MailError:
+            yield b"event: sync-error\\ndata: {}\\n\\n"
         finally:
             if stream is not None:
                 try:
