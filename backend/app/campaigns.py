@@ -1,7 +1,10 @@
+import csv
 import json
 from datetime import datetime, timedelta, timezone
+from io import StringIO
 from uuid import UUID, uuid4
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from .auth import current_user, owner
 from .telemetry import record_analytics_event
@@ -552,3 +555,82 @@ def resume_campaign(campaign_id: str, request: Request, user=Depends(current_use
     )
     return {"campaign_id": str(cid), "status": "scheduled", "dispatch_status": "not_dispatched"}
 
+
+
+
+@router.get("/campaigns/{campaign_id}/delivery-operations.csv")
+def export_campaign_delivery_operations_csv(
+    campaign_id: str,
+    request: Request,
+    user=Depends(owner),
+    offset: int = 0,
+    state: str = "all",
+):
+    """Export one bounded page of owner-only, tenant-scoped callback diagnostics."""
+    result = campaign_delivery_operations(
+        campaign_id,
+        request,
+        user=user,
+        limit=500,
+        offset=offset,
+        state=state,
+    )
+    output = StringIO()
+    csv_writer = csv.writer(output, lineterminator="\\r\\n")
+    columns = (
+        "campaign_id", "campaign_name", "channel", "campaign_status",
+        "generated_at", "state", "dispatch_id", "dispatch_status",
+        "provider_event_id", "event_type", "occurred_at", "received_at",
+        "processed", "terminal", "attempts", "replay_count",
+        "last_replayed_at", "lease_owner", "lease_until", "retry_after",
+        "last_error", "replay_history",
+    )
+    csv_writer.writerow(columns)
+
+    def safe_cell(value):
+        if value is None:
+            return ""
+        text_value = str(value)
+        formula_check = text_value.lstrip(" \\t\\r\\n")
+        if formula_check.startswith(("=", "+", "-", "@")):
+            return "'" + text_value
+        return text_value
+
+    for item in result["items"]:
+        replay_history = " | ".join(
+            ":".join(
+                str(part or "")
+                for part in (
+                    replay.get("status"),
+                    replay.get("outcome"),
+                    replay.get("requested_at"),
+                    replay.get("reason"),
+                    replay.get("last_error"),
+                )
+            )
+            for replay in item.get("replays", [])
+        )
+        row = (
+            result["campaign_id"], result["campaign_name"],
+            result["campaign_channel"], result["campaign_status"],
+            result["generated_at"], item["state"], item["dispatch_id"],
+            item["dispatch_status"], item["provider_event_id"],
+            item["event_type"], item["occurred_at"], item["received_at"],
+            item["processed"], item["terminal"], item["attempts"],
+            item["replay_count"], item["last_replayed_at"],
+            item["lease_owner"], item["lease_until"], item["retry_after"],
+            item["last_error"], replay_history,
+        )
+        csv_writer.writerow([safe_cell(value) for value in row])
+
+    filename = f"vytron-campaign-{result['campaign_id']}-delivery-operations.csv"
+    return Response(
+        content=output.getvalue(),
+        media_type="text/csv; charset=utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Cache-Control": "no-store",
+            "X-Exported-Rows": str(len(result["items"])),
+            "X-Total-Matching-Rows": str(result["total_items"]),
+        },
+    )
