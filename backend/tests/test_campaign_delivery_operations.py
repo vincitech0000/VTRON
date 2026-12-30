@@ -37,6 +37,8 @@ class Session:
             return Rows(self.events.get(params[1], []))
         if "FROM campaign_delivery_event_claims_by_dispatch" in query:
             return Rows([next(self.claims, None)] if self.claims else [])
+        if "FROM campaign_delivery_replay_history_by_dispatch" in query:
+            return Rows([])
         raise AssertionError(f"Unexpected query: {query}")
 
 
