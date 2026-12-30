@@ -172,9 +172,9 @@ def test_claimed_sender_rechecks_lease_preflight_and_records_provider_acceptance
                         lambda *args: registered.append(args))
 
     class Session:
-        def __init__(self):
+        def __init__(self, rows):
             self.calls = []
-            self.rows = iter([SimpleNamespace(applied=True), SimpleNamespace(applied=True)])
+            self.rows = iter(rows)
 
         def execute(self, query, params=None):
             self.calls.append((query, params))
@@ -190,7 +190,7 @@ def test_claimed_sender_rechecks_lease_preflight_and_records_provider_acceptance
         now=datetime(2026, 12, 30, 12, 0, tzinfo=timezone.utc),
     )
     assert result == sent
-    assert len(verifies) == 2
+    assert len(verifies) == 3
     assert len(registered) == 1
     assert "campaign_provider_idempotency_windows_by_dispatch" in session.calls[0][0]
     assert "campaign_dispatch_by_id" in session.calls[1][0]
@@ -239,12 +239,19 @@ def test_claimed_sender_rejects_provider_result_without_contract_type(monkeypatc
                         lambda *a, **k: prepared)
     monkeypatch.setattr(campaign_sender, "send_prepared_campaign_dispatch",
                         lambda *a, **k: {"provider_message_id": "not-a-contract-result"})
+    class IdempotentAdapter:
+        provider_name = "resend"
+        supports_idempotency = True
+        idempotency_window_seconds = 86400
+        def send_with_idempotency(self, request, idempotency_key):
+            return {"provider_message_id": "not-a-contract-result"}
+    adapter = IdempotentAdapter()
     monkeypatch.setattr(campaign_sender, "register_provider_message",
                         lambda *a: pytest.fail("invalid result must not be persisted"))
     session = Session([])
     with pytest.raises(DispatchBlocked, match="invalid send result"):
         campaign_sender.send_claimed_campaign_dispatch(
-            session, tenant, dispatch_id, claim, object()
+            session, tenant, dispatch_id, claim, adapter
         )
 
 
