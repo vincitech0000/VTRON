@@ -113,3 +113,56 @@ The request body uses the same fields as schedule creation. Supply either `recip
 Deleting a schedule does not remove historical run, audit or download records. A due retry row for a deleted schedule is treated as stale and discarded when the worker next encounters it.
 
 For existing installations, apply `database/analytics_report_history.cql` after `database/scheduled_analytics_reports.cql`; the history migration includes the PDF download ledger. Fresh installations receive the table from `database/schema.cql`. No migration or deployment is performed automatically.
+
+## Dashboard customization
+
+Workspace owners can save an ordered list of visible dashboard sections and the default date range:
+
+- `GET /v1/analytics/dashboard-preferences`
+- `PUT /v1/analytics/dashboard-preferences`
+
+The `widgets` array controls both visibility and display order. Supported values are `workspace_activity`, `campaign_delivery`, and `customer_lifecycle`. `default_days` must be 7, 14, or 30. The Analytics page provides visibility checkboxes and move-up/move-down controls.
+
+## Scheduled delivery controls
+
+Owners can queue a schedule for immediate delivery without changing its normal next-run time:
+
+`POST /v1/analytics/report-schedules/{report_id}/run-now`
+
+The API returns `202` once the immediate run has been queued. This works for paused schedules too; it does not enable or reschedule them. Manual attempts are marked as `manual` in report history.
+
+Each schedule supports:
+
+- `max_attempts`: 1–10 total attempts (default 5).
+- `retry_delay_seconds`: 30–3600 seconds (default 30).
+
+Retries use exponential backoff from the configured base delay and are capped at one hour. Once the attempt limit is reached, the due row is removed and the schedule status becomes `failed`; owners can use Run now after correcting the delivery issue. Retry values can be changed when editing a schedule.
+
+## Retained report files
+
+Generated CSV and PDF files are now archived so workspace members can download them again during their retention window. The existing download history includes the expiry timestamp and the Analytics page offers a Download again action.
+
+Authenticated workspace members can fetch a retained file with:
+
+`GET /v1/analytics/report-downloads/{download_id}/file`
+
+The endpoint checks the caller's tenant, checks expiry and serves only the server-generated storage key. Expired or missing artifacts return `410`; unknown IDs return `404`.
+
+Owners configure retention with:
+
+- `GET /v1/analytics/report-retention`
+- `PUT /v1/analytics/report-retention` using `{"retention_days": 30}`
+
+Retention is 1–365 days, defaulting to 30 days. A changed value applies to newly generated files; already archived files keep their original expiry date. The analytics report worker deletes expired files and their download metadata and records a `download_expired` audit event.
+
+### Storage deployment
+
+Docker Compose mounts the named `report_data` volume at `/data/reports` in both the API and analytics report worker containers, using `VYTRON_REPORT_STORAGE_DIR`. Back up this volume along with Cassandra metadata. File contents are stored outside Cassandra; Cassandra stores the tenant-scoped metadata, lookup index and expiry queue.
+
+The named Docker volume is shared only by containers on that Docker host. Before running multiple API/worker replicas across multiple hosts or Kubernetes nodes, replace this local archive with a shared persistent volume or S3-compatible object-storage adapter. Do not scale the worker to multiple replicas until the due/expiry queue claiming model is upgraded for distributed concurrency.
+
+## Migration for these controls
+
+For existing installations, apply `database/analytics_dashboard_delivery_controls.cql` after `database/scheduled_analytics_reports.cql` and `database/analytics_report_history.cql`. It adds the saved date-range column, retry policy columns, manual trigger discriminator, artifact lookup and expiry tables, and retention settings. New installations receive the complete definitions through `database/schema.cql`.
+
+The migration does not backfill old download records with archived files. Retained files begin accumulating after this release and the migration are applied. Production migration, volume backup configuration and deployment are operator-managed; this repository change does not perform them.
