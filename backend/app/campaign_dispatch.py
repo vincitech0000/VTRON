@@ -418,7 +418,7 @@ def register_provider_message(
     session.execute(
         "INSERT INTO provider_message_dispatch_by_provider "
         "(tenant_id,provider,provider_message_id,dispatch_id,campaign_id,created_at) "
-        "VALUES (%s,%s,%s,%s,%s,%s)",
+        "VALUES (%s,%s,%s,%s,%s,%s) IF NOT EXISTS",
         (tenant_id, provider, provider_message_id, dispatch_id, dispatch.campaign_id,
          now or datetime.now(timezone.utc)),
     )
@@ -496,21 +496,26 @@ def apply_verified_delivery_event(session: Any, payload: dict[str, Any]) -> dict
         next_status = current
     elif current == "delivered":
         next_status = "delivered"
+    elif current == "suppressed" and target_status != "delivered":
+        next_status = "suppressed"
 
     updated_at = datetime.now(timezone.utc)
     timestamp_column = {
         "sent": "sent_at",
         "delivered": "delivered_at",
         "failed": "failed_at",
-    }.get(next_status)
+    }.get(next_status) if next_status != current else None
     assignments = ["status=%s", "updated_at=%s"]
     values: list[Any] = [next_status, updated_at]
     if timestamp_column:
         assignments.append(f"{timestamp_column}=%s")
         values.append(occurred_at)
-    if next_status == "failed":
+    if next_status == "failed" and next_status != current:
         assignments.append("last_error=%s")
         values.append(str(payload.get("raw_payload", {}).get("reason", "Provider reported delivery failure"))[:1000])
+    elif next_status == "delivered" and current != "delivered":
+        assignments.append("last_error=%s")
+        values.append(None)
     values.extend([tenant_id, dispatch_id])
     session.execute(
         "UPDATE campaign_dispatch_by_id SET " + ",".join(assignments)
