@@ -175,3 +175,10 @@ the request variables.
 This adapter is not globally registered and no sender worker calls it. It
 does not provide delivery webhooks, and therefore cannot mark a message
 delivered. Campaign launch remains disabled.
+
+
+## Sender preflight and idempotency gate
+
+The sender preflight module re-reads the tenant dispatch row, campaign state, channel consent, approved tenant template, provider configuration and recipient address immediately before an attempt. Only queued dispatches belonging to a campaign explicitly in sending/running state pass. Email uses the contact email field; WhatsApp/SMS use phone. Telegram fails closed until a tenant contact-to-chat binding resolver is supplied. The module returns a prepared request but does not itself submit it.
+
+The send wrapper requires an adapter to explicitly declare provider-side idempotency and implement send_with_idempotency(request, idempotency_key). The stable tenant/campaign/contact/channel key is reused on retries. The existing SMTP adapter does not provide that guarantee and is therefore blocked from this send wrapper. No sender worker or launch path is enabled; campaign launch remains HTTP 503 until lease-backed send claims, an idempotent provider, failure reconciliation and integration tests are complete.
