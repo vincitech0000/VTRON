@@ -367,7 +367,8 @@ CREATE TABLE IF NOT EXISTS vytron.analytics_report_worker_heartbeat_by_environme
 CREATE TABLE IF NOT EXISTS vytron.analytics_alert_rules_by_tenant (
   tenant_id uuid, rule_id uuid, name text, alert_type text, config_json text,
   enabled boolean, cooldown_seconds int, created_by uuid, created_at timestamp,
-  updated_at timestamp, PRIMARY KEY ((tenant_id), rule_id)
+  updated_at timestamp, notification_user_ids_json text, escalation_after_seconds int,
+  escalation_user_ids_json text, PRIMARY KEY ((tenant_id), rule_id)
 );
 CREATE TABLE IF NOT EXISTS vytron.analytics_alert_rule_tenants_by_shard (
   shard int, tenant_id uuid, updated_at timestamp, PRIMARY KEY ((shard), tenant_id)
@@ -380,6 +381,9 @@ CREATE TABLE IF NOT EXISTS vytron.analytics_alert_events_by_tenant_month (
   tenant_id uuid, event_month date, occurred_at timestamp, event_id uuid,
   rule_id uuid, rule_name text, alert_type text, severity text, title text, body text,
   fingerprint text, observed_value text, threshold_value text, delivery_channels text,
+  status text, acknowledged_by uuid, acknowledged_at timestamp, resolved_by uuid,
+  resolved_at timestamp, escalation_at timestamp, escalation_recipients_json text,
+  escalated_at timestamp, escalation_channels text,
   PRIMARY KEY ((tenant_id, event_month), occurred_at, event_id)
 ) WITH CLUSTERING ORDER BY (occurred_at DESC, event_id ASC);
 
@@ -387,3 +391,14 @@ CREATE TABLE IF NOT EXISTS vytron.analytics_alert_anomaly_evaluations_by_tenant_
   tenant_id uuid, evaluation_day date, evaluated_at timestamp,
   PRIMARY KEY ((tenant_id), evaluation_day)
 );
+
+CREATE TABLE IF NOT EXISTS vytron.analytics_alert_event_lookup_by_tenant (
+  tenant_id uuid, event_id uuid, event_month date, occurred_at timestamp,
+  PRIMARY KEY ((tenant_id), event_id)
+);
+
+CREATE TABLE IF NOT EXISTS vytron.analytics_alert_escalations_by_shard (
+  shard int, escalation_at timestamp, event_id uuid, tenant_id uuid,
+  event_month date, occurred_at timestamp,
+  PRIMARY KEY ((shard), escalation_at, event_id)
+) WITH CLUSTERING ORDER BY (escalation_at ASC, event_id ASC);
