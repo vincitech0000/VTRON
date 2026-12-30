@@ -589,11 +589,16 @@ def test_delivery_event_failure_persists_error_and_bounded_retry_delay():
         tenant, dispatch, "event-1", "worker-a", uuid4(),
         now + timedelta(seconds=60), 3,
     )
-    session = Session([None, SimpleNamespace(applied=True)])
+    session = Session([
+        SimpleNamespace(applied=True),
+        None,
+    ])
     retry_at = defer_delivery_event_claim(
         session, claim, "temporary projection error", now=now
     )
     assert retry_at == now + timedelta(seconds=20)
-    assert "SET attempts=%s,last_error=%s" in session.calls[0][0]
-    assert "IF lease_token=%s" in session.calls[1][0]
-    assert session.calls[1][1][0] == retry_at
+    assert "SET lease_until=%s,worker_id=%s" in session.calls[0][0]
+    assert "IF lease_token=%s" in session.calls[0][0]
+    assert session.calls[0][1][0] == retry_at
+    assert session.calls[0][1][1] is None
+    assert "SET attempts=%s,last_error=%s" in session.calls[1][0]
