@@ -15,6 +15,7 @@ from .campaign_dispatch import (
     DispatchBlocked,
     ProviderSendRequest,
     ProviderSendResult,
+    VerifiedDeliveryEvent,
 )
 from .campaign_provider_config import load_tenant_provider_config
 from .campaign_secrets import CampaignSecretResolver, resolve_campaign_provider_secret
@@ -60,6 +61,7 @@ class ResendEmailAdapter:
         self.from_email = from_email
         self.timeout = timeout
         self.opener = opener or urlopen
+        self.webhook_secret = str(credentials.get("webhook_secret", "")).strip()
 
     def send(self, request: ProviderSendRequest) -> ProviderSendResult:
         raise DispatchBlocked(
@@ -155,9 +157,93 @@ class ResendEmailAdapter:
             accepted_at=datetime.now(timezone.utc),
         )
 
-    def verify_webhook(self, headers: dict[str, str], body: bytes):
-        raise DispatchBlocked(
-            "Resend delivery webhook verification is not installed"
+    def verify_webhook(
+        self,
+        headers: dict[str, str],
+        body: bytes,
+        *,
+        now: datetime | None = None,
+    ) -> VerifiedDeliveryEvent | None:
+        """Verify Svix headers against the raw request body and normalize events.
+
+        Resend signs the exact UTF-8 request bytes. Never parse/re-serialize the
+        body before verification. Unsupported but correctly signed event
+        types are ignored; supported events require a provider message ID.
+        """
+        if not self.webhook_secret or not self.webhook_secret.startswith("whsec_"):
+            raise DispatchBlocked("Resend webhook signing secret is not configured")
+        if not isinstance(body, bytes) or not body or len(body) > 1024 * 1024:
+            raise DispatchBlocked("Resend webhook body is empty or too large")
+        normalized_headers = {
+            str(key).casefold(): str(value).strip()
+            for key, value in headers.items()
+        }
+        required_headers = ("svix-id", "svix-timestamp", "svix-signature")
+        if any(not normalized_headers.get(name) for name in required_headers):
+            raise DispatchBlocked("Resend webhook signature headers are incomplete")
+        try:
+            raw_text = body.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise DispatchBlocked("Resend webhook body must be UTF-8") from exc
+
+        try:
+            from svix.webhooks import Webhook
+
+            verifier = Webhook(self.webhook_secret)
+            verifier.verify(raw_text, normalized_headers)
+        except Exception as exc:
+            raise DispatchBlocked("Resend webhook signature verification failed") from exc
+
+        try:
+            envelope = json.loads(raw_text)
+        except ValueError as exc:
+            raise DispatchBlocked("Verified Resend webhook body is not valid JSON") from exc
+        if not isinstance(envelope, dict):
+            raise DispatchBlocked("Verified Resend webhook payload must be an object")
+
+        event_type = str(envelope.get("type", "")).strip().casefold()
+        supported = {
+            "email.sent", "email.delivered", "email.delivery_delayed",
+            "email.bounced", "email.failed", "email.complained",
+            "email.opened", "email.clicked", "email.suppressed",
+        }
+        if event_type not in supported:
+            return None
+
+        data = envelope.get("data")
+        if not isinstance(data, dict):
+            raise DispatchBlocked("Resend delivery event data is missing")
+        message_id = (
+            data.get("email_id")
+            or data.get("message_id")
+            or data.get("id")
+        )
+        if not isinstance(message_id, str) or not message_id.strip():
+            raise DispatchBlocked("Resend delivery event has no email message ID")
+        event_id = normalized_headers["svix-id"]
+        if len(event_id) > 200:
+            raise DispatchBlocked("Resend webhook event ID is too long")
+
+        occurred_value = data.get("created_at") or envelope.get("created_at")
+        if not isinstance(occurred_value, str) or not occurred_value.strip():
+            raise DispatchBlocked("Resend delivery event timestamp is missing")
+        try:
+            occurred_at = datetime.fromisoformat(
+                occurred_value.replace("Z", "+00:00")
+            )
+        except ValueError as exc:
+            raise DispatchBlocked("Resend delivery event timestamp is invalid") from exc
+        if occurred_at.tzinfo is None:
+            occurred_at = occurred_at.replace(tzinfo=timezone.utc)
+        else:
+            occurred_at = occurred_at.astimezone(timezone.utc)
+
+        return VerifiedDeliveryEvent(
+            provider_event_id=event_id,
+            provider_message_id=message_id.strip(),
+            event_type=event_type,
+            occurred_at=occurred_at,
+            raw_payload=envelope,
         )
 
 
