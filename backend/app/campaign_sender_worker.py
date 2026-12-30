@@ -18,6 +18,7 @@ from cassandra.cluster import Cluster
 from kafka import KafkaConsumer
 from kafka.structs import OffsetAndMetadata, TopicPartition
 
+from app.telemetry import record_campaign_delivery_event
 from app.campaign_dispatch import (
     DispatchBlocked,
     SUPPORTED_CHANNELS,
@@ -72,14 +73,15 @@ def mark_dispatch_terminal(
     status: str,
     error_code: str,
     now: datetime | None = None,
-) -> None:
+    channel: str | None = None,
+) -> bool:
     """Conditionally finish a still-queued dispatch without overwriting races."""
     if status not in {"failed", "suppressed"}:
         raise ValueError("Terminal dispatch status must be failed or suppressed")
     updated_at = now or datetime.now(timezone.utc)
     failed_at = updated_at if status == "failed" else None
     suppressed_at = updated_at if status == "suppressed" else None
-    session.execute(
+    by_id = session.execute(
         "UPDATE campaign_dispatch_by_id SET status=%s,attempt_count=%s,last_error=%s,"
         "updated_at=%s,failed_at=%s,suppressed_at=%s "
         "WHERE tenant_id=%s AND dispatch_id=%s IF status=%s",
@@ -87,8 +89,8 @@ def mark_dispatch_terminal(
             status, attempt_count, error_code[:1000], updated_at, failed_at,
             suppressed_at, tenant_id, dispatch_id, "queued",
         ),
-    )
-    session.execute(
+    ).one()
+    by_campaign = session.execute(
         "UPDATE campaign_dispatch_by_campaign SET status=%s,attempt_count=%s,last_error=%s,"
         "updated_at=%s,failed_at=%s,suppressed_at=%s "
         "WHERE tenant_id=%s AND campaign_id=%s AND dispatch_id=%s IF status=%s",
@@ -96,12 +98,21 @@ def mark_dispatch_terminal(
             status, attempt_count, error_code[:1000], updated_at, failed_at,
             suppressed_at, tenant_id, campaign_id, dispatch_id, "queued",
         ),
+    ).one()
+    applied = bool(getattr(by_id, "applied", False)) and bool(
+        getattr(by_campaign, "applied", False)
     )
+    if applied and channel:
+        record_campaign_delivery_event(
+            session, tenant_id, campaign_id, dispatch_id, channel,
+            status, updated_at, error_code,
+        )
+    return applied
 
 
 def _load_dispatch_for_worker(session, tenant_id: UUID, dispatch_id: UUID):
     return session.execute(
-        "SELECT campaign_id,status,attempt_count FROM campaign_dispatch_by_id "
+        "SELECT campaign_id,status,attempt_count,channel FROM campaign_dispatch_by_id "
         "WHERE tenant_id=%s AND dispatch_id=%s",
         (tenant_id, dispatch_id),
     ).one()
@@ -160,7 +171,7 @@ def process_queued_dispatch(
         except DispatchBlocked as limit_error:
             mark_dispatch_terminal(
                 session, tenant_id, row.campaign_id, dispatch_id,
-                attempt_count, "failed", str(limit_error), now,
+                attempt_count, "failed", str(limit_error), now, row.channel,
             )
             return {
                 "status": "failed",
@@ -175,7 +186,7 @@ def process_queued_dispatch(
         terminal = _terminal_dispatch_status(exc)
         mark_dispatch_terminal(
             session, tenant_id, row.campaign_id, dispatch_id,
-            int(row.attempt_count or 0), terminal, str(exc), now,
+            int(row.attempt_count or 0), terminal, str(exc), now, row.channel,
         )
         return {
             "status": terminal,
