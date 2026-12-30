@@ -28,7 +28,14 @@ def relay_outbox_once(session, producer, limit=100):
         ))
         for row in rows:
             payload = json.loads(row.payload_json)
-            producer.send(TOPIC, key=str(row.event_id), value=payload).get(timeout=15)
+            if payload.get("provider_message_id"):
+                stable_key = (
+                    f"{payload.get('tenant_id', '')}:{payload.get('provider', '')}:"
+                    f"{payload.get('provider_message_id')}"
+                )
+            else:
+                stable_key = str(payload.get("dispatch_id") or row.event_id)
+            producer.send(TOPIC, key=stable_key, value=payload).get(timeout=15)
             session.execute(
                 "DELETE FROM campaign_dispatch_outbox_by_shard "
                 "WHERE shard=%s AND created_at=%s AND event_id=%s",
