@@ -12,7 +12,7 @@ import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Protocol
-from uuid import UUID, uuid4
+from uuid import UUID, uuid1, uuid4
 
 from cassandra.query import BatchStatement
 
@@ -438,14 +438,19 @@ def apply_verified_delivery_event(session: Any, payload: dict[str, Any]) -> dict
         return {"applied": False, "duplicate": True, "dispatch_id": str(dispatch_id)}
 
     if not existing:
-        from cassandra import ConsistencyLevel
-        from cassandra.query import BatchStatement, BatchType
-        event_batch = BatchStatement(batch_type=BatchType.LOGGED)
+        event_batch = BatchStatement()
         event_batch.add(
             "INSERT INTO campaign_delivery_event_processing_by_dispatch "
             "(tenant_id,dispatch_id,provider_event_id,provider,event_type,occurred_at,processed) "
             "VALUES (%s,%s,%s,%s,%s,%s,%s) IF NOT EXISTS",
             (tenant_id, dispatch_id, provider_event_id, provider, target_status, occurred_at, False),
+        )
+        event_batch.add(
+            "INSERT INTO campaign_delivery_events_by_dispatch "
+            "(tenant_id,dispatch_id,event_id,event_type,provider,provider_event_id,payload_json,occurred_at) "
+            "VALUES (%s,%s,%s,%s,%s,%s,%s,%s)",
+            (tenant_id, dispatch_id, uuid1(), target_status, provider, provider_event_id,
+             json.dumps(payload, separators=(",", ":"), sort_keys=True), occurred_at),
         )
         session.execute(event_batch).one()
         existing = session.execute(
