@@ -1,4 +1,5 @@
 from datetime import date, datetime, timezone
+import json
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -68,6 +69,31 @@ def test_pdf_rejects_unknown_report_type():
             {"tenant_id": str(uuid4())},
         )
     assert caught.value.status_code == 404
+
+
+def test_alert_sla_schedule_persists_selected_management_sections():
+    tenant_id, owner_id, member_id = uuid4(), uuid4(), uuid4()
+    session = Session()
+    result = create_analytics_report_schedule(
+        req(session),
+        {
+            "name": "Monthly alert management",
+            "report_type": "alert_sla",
+            "report_config": {"sections": ["summary", "acknowledgement_sla", "audit_log"]},
+            "frequency": "monthly",
+            "timezone": "Asia/Kolkata",
+            "local_time": "08:00",
+            "month_day": 5,
+            "recipients": [str(member_id)],
+        },
+        {"tenant_id": str(tenant_id), "user_id": str(owner_id), "role": "owner"},
+    )
+    assert result["report_id"]
+    insert = next(params for query, params in session.calls if query.startswith("INSERT INTO analytics_report_schedules"))
+    assert insert[3] == "alert_sla"
+    assert json.loads(insert[-1]) == {
+        "sections": ["summary", "acknowledgement_sla", "audit_log"]
+    }
 
 
 def test_schedule_create_is_tenant_scoped_and_persists_due_index():
