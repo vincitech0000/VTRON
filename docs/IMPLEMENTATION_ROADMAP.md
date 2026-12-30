@@ -7,6 +7,7 @@ This plan covers the complete next feature set requested for VYTRON. Cassandra r
 ### Phase 1 — Customer 360 production readiness
 - [x] Tenant-scoped profile API and frontend.
 - [x] Contact-to-inbox profile navigation.
+- [x] Remove linked deal/task index rows when canonical records are deleted.
 - [x] Cassandra schema migration and fresh-install schema.
 - [x] Tenant-scoped, repeatable backfill for linked deals, tasks and conversations.
 - [x] Remove linked deal/task materialized rows when canonical records are deleted.
@@ -49,9 +50,13 @@ Acceptance: a worker restart resumes without silently losing a run; each step is
 Acceptance: no customer content is sent to a remote inference endpoint; the UI identifies generated text as a suggestion and does not claim it was sent.
 
 ### Phase 5 — Analytics
-- [ ] Add an idempotent event ledger and rollup worker.
-- [ ] Add tenant/day metrics for contacts, conversations, agent workload, deals and campaigns.
-- [ ] Add date-range API, dashboard charts, export and retention controls.
+- [x] Add an idempotent tenant/day event ledger.
+- [x] Add a live analytics overview API and dashboard.
+- [ ] Add a rollup/reconciliation worker for analytics event repair.
+- [x] Add tenant/day metrics for contacts, conversations, deals, tasks and campaigns.
+- [ ] Add agent workload, delivery outcomes and revenue metrics.
+- [x] Add date-range API and dashboard charts.
+- [ ] Add export and retention controls.
 - [ ] Replace all illustrative dashboard metrics with live API data or explicit empty states.
 
 Acceptance: every displayed metric has a defined event source, timezone, aggregation window and reconciliation path; no sample values are presented as live results.
