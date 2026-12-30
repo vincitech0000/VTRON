@@ -508,7 +508,17 @@ from reportlab.lib.units import mm
 from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle
 
 
-REPORT_TYPES = {"overview", "campaign_delivery", "customer_lifecycle"}
+REPORT_TYPES = {"overview", "campaign_delivery", "customer_lifecycle", "alert_sla"}
+ALERT_MANAGEMENT_REPORT_SECTIONS = {
+    "summary", "acknowledgement_sla", "resolution_sla", "escalation_performance",
+    "daily_trend", "recent_events", "audit_log",
+}
+DEFAULT_ALERT_MANAGEMENT_REPORT_SECTIONS = [
+    "summary", "acknowledgement_sla", "resolution_sla",
+    "escalation_performance", "daily_trend", "recent_events", "audit_log",
+]
+ALERT_REPORT_MAX_DAYS = 90
+ALERT_REPORT_PARTITION_LIMIT = 200
 REPORT_FREQUENCIES = {"daily", "weekly", "monthly"}
 REPORT_SHARDS = 32
 MAX_PDF_DAYS = 366
@@ -555,8 +565,30 @@ def _report_period(scheduled_for, frequency, timezone_name):
     return start, end
 
 
-def generate_analytics_pdf(session, tenant_id, report_type, start, end):
-    """Build an aggregate-only PDF. The caller enforces report type and range."""
+def _validated_report_config(report_type, report_config=None):
+    if report_config is None:
+        report_config = {}
+    if not isinstance(report_config, dict):
+        raise HTTPException(422, "report_config must be an object")
+    if report_type != "alert_sla":
+        if report_config:
+            raise HTTPException(422, "report_config is only supported for alert_sla reports")
+        return {}
+    sections = report_config.get("sections", DEFAULT_ALERT_MANAGEMENT_REPORT_SECTIONS)
+    if (
+        not isinstance(sections, list)
+        or not sections
+        or len(sections) > len(ALERT_MANAGEMENT_REPORT_SECTIONS)
+        or any(not isinstance(value, str) or value not in ALERT_MANAGEMENT_REPORT_SECTIONS for value in sections)
+        or len(set(sections)) != len(sections)
+    ):
+        raise HTTPException(422, "report_config.sections must contain unique supported alert report sections")
+    return {"sections": sections}
+
+
+def generate_analytics_pdf(session, tenant_id, report_type, start, end, report_config=None):
+    """Build a bounded aggregate PDF. The caller enforces report type, range and configuration."""
+    report_config = _validated_report_config(report_type, report_config)
     from reportlab.lib.styles import ParagraphStyle
 
     buffer = io.BytesIO()
@@ -629,7 +661,7 @@ def generate_analytics_pdf(session, tenant_id, report_type, start, end):
             ("FONTSIZE", (0, 0), (-1, -1), 9),
         ]))
         story.append(table)
-    else:
+    elif report_type == "customer_lifecycle":
         counts = {key: set() for key in CUSTOMER_LIFECYCLE_EVENT_TYPES}
         first_month = start.replace(day=1)
         last_month = end.replace(day=1)
@@ -663,6 +695,154 @@ def generate_analytics_pdf(session, tenant_id, report_type, start, end):
         story.append(table)
         story.append(Spacer(1, 3 * mm))
         story.append(Paragraph("Funnel stages are distinct contacts observed in each event type, not a strict sequential conversion path.", styles["BodyText"]))
+
+    else:
+        from .analytics_alerts import build_alert_analytics, load_alert_events_for_period
+
+        sections = set(report_config.get("sections", DEFAULT_ALERT_MANAGEMENT_REPORT_SECTIONS))
+        days = (end - start).days + 1
+        events, scan_truncated = load_alert_events_for_period(
+            session, tenant_id, start, end, ALERT_REPORT_PARTITION_LIMIT
+        )
+        metrics = build_alert_analytics(
+            events, datetime.now(timezone.utc), days, scan_truncated
+        )
+        story.append(Paragraph(
+            "Alert and SLA management summary",
+            styles["Heading2"],
+        ))
+        story.append(Paragraph(
+            f"Alert cohort: {len(events)} events. The report includes alerts created during the selected UTC period. "
+            + ("The monthly partition sample reached its configured cap; totals are lower-bound values." if scan_truncated else "All rows within the configured partition scan limits were included."),
+            styles["BodyText"],
+        ))
+
+        def add_report_table(rows, font_size=8):
+            table = Table(rows, repeatRows=1, hAlign="LEFT")
+            table.setStyle(TableStyle([
+                ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#243247")),
+                ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+                ("GRID", (0, 0), (-1, -1), 0.35, colors.HexColor("#CBD5E1")),
+                ("FONTSIZE", (0, 0), (-1, -1), font_size),
+                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                ("LEFTPADDING", (0, 0), (-1, -1), 4),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 4),
+            ]))
+            story.append(table)
+            story.append(Spacer(1, 4 * mm))
+
+        if "summary" in sections:
+            counts = metrics["status_counts"]
+            summary_rows = [
+                ["Measure", "Value"],
+                ["Total alerts", str(metrics["total_alerts"])],
+                ["Open", str(counts["open"])],
+                ["Acknowledged", str(counts["acknowledged"])],
+                ["Resolved", str(counts["resolved"])],
+            ]
+            summary_rows.extend(
+                [[f"Alert type: {key.replace('_', ' ')}", str(value)]
+                 for key, value in sorted(metrics["type_counts"].items())]
+            )
+            add_report_table(summary_rows)
+
+        def sla_rows(label, value):
+            return [
+                ["Measure", label],
+                ["Targeted alerts", str(value["targeted_alerts"])],
+                ["Met", str(value["met"])],
+                ["Breached", str(value["breached"])],
+                ["Pending", str(value["pending"])],
+                ["Not configured", str(value["not_configured"])],
+                ["Compliance", f"{value['compliance_percent']}%" if value["compliance_percent"] is not None else "—"],
+                ["Average completion", f"{value['average_seconds']}s" if value["average_seconds"] is not None else "—"],
+                ["p50 completion", f"{value['p50_seconds']}s" if value["p50_seconds"] is not None else "—"],
+                ["p90 completion", f"{value['p90_seconds']}s" if value["p90_seconds"] is not None else "—"],
+            ]
+
+        if "acknowledgement_sla" in sections:
+            story.append(Paragraph("Acknowledgement SLA", styles["Heading3"]))
+            add_report_table(sla_rows("Acknowledgement", metrics["acknowledgement_sla"]))
+        if "resolution_sla" in sections:
+            story.append(Paragraph("Resolution SLA", styles["Heading3"]))
+            add_report_table(sla_rows("Resolution", metrics["resolution_sla"]))
+        if "escalation_performance" in sections:
+            escalation = metrics["escalation"]
+            story.append(Paragraph("Escalation performance", styles["Heading3"]))
+            add_report_table([
+                ["Measure", "Value"],
+                ["Scheduled", str(escalation["scheduled"])],
+                ["Sent", str(escalation["sent"])],
+                ["Cancelled before send", str(escalation["cancelled_before_send"])],
+                ["Pending", str(escalation["pending"])],
+                ["Overdue pending", str(escalation["overdue_pending"])],
+                ["Average dispatch delay", f"{escalation['average_dispatch_delay_seconds']}s" if escalation["average_dispatch_delay_seconds"] is not None else "—"],
+                ["p50 dispatch delay", f"{escalation['p50_dispatch_delay_seconds']}s" if escalation["p50_dispatch_delay_seconds"] is not None else "—"],
+                ["p90 dispatch delay", f"{escalation['p90_dispatch_delay_seconds']}s" if escalation["p90_dispatch_delay_seconds"] is not None else "—"],
+                ["Dispatched within 60s", f"{escalation['dispatch_on_time_percent']}%" if escalation["dispatch_on_time_percent"] is not None else "—"],
+            ])
+        if "daily_trend" in sections:
+            story.append(Paragraph("Daily alert activity", styles["Heading3"]))
+            daily_rows = [["UTC date", "Total", "Acknowledged", "Resolved", "Escalated"]]
+            daily_rows.extend([
+                [item["date"], str(item["total"]), str(item["acknowledged"]),
+                 str(item["resolved"]), str(item["escalated"])]
+                for item in metrics["daily"]
+            ])
+            add_report_table(daily_rows, 7)
+
+        if "recent_events" in sections:
+            story.append(Paragraph("Recent alert events", styles["Heading3"]))
+            event_rows = [["Created (UTC)", "Type", "Severity", "State", "Acknowledged", "Resolved"]]
+            for item in sorted(events, key=lambda value: value["_occurred_at"], reverse=True)[:50]:
+                event_rows.append([
+                    item["_occurred_at"].strftime("%Y-%m-%d %H:%M"),
+                    item["alert_type"].replace("_", " "),
+                    item["severity"],
+                    item["status"],
+                    item["acknowledged_at"].strftime("%Y-%m-%d %H:%M") if item["acknowledged_at"] else "—",
+                    item["resolved_at"].strftime("%Y-%m-%d %H:%M") if item["resolved_at"] else "—",
+                ])
+            add_report_table(event_rows, 7)
+
+        if "audit_log" in sections:
+            story.append(Paragraph("Alert audit activity", styles["Heading3"]))
+            first_month = _report_month(datetime.combine(start, datetime.min.time(), tzinfo=timezone.utc))
+            last_month = _report_month(datetime.combine(end, datetime.min.time(), tzinfo=timezone.utc))
+            audit_months = []
+            month = first_month
+            while month <= last_month:
+                audit_months.append(month)
+                month = _month_offset(month, 1)
+            audit_rows = [["Time (UTC)", "Action", "Alert / rule", "Actor", "State"]]
+            audit_scanned = 0
+            for event_month in audit_months:
+                rows = list(session.execute(
+                    "SELECT event_id,rule_id,action,actor_id,status,occurred_at "
+                    "FROM analytics_alert_audit_by_tenant_month "
+                    "WHERE tenant_id=%s AND event_month=%s LIMIT %s",
+                    (tenant_id, event_month, ALERT_REPORT_PARTITION_LIMIT),
+                ))
+                audit_scanned += len(rows)
+                for row in rows:
+                    at = row.occurred_at
+                    if at and at.tzinfo is None:
+                        at = at.replace(tzinfo=timezone.utc)
+                    if at and start <= at.date() <= end:
+                        ref = getattr(row, "event_id", None) or getattr(row, "rule_id", None)
+                        audit_rows.append([
+                            at.strftime("%Y-%m-%d %H:%M"),
+                            str(row.action).replace("_", " "),
+                            str(ref)[:8] if ref else "—",
+                            str(row.actor_id)[:8] if getattr(row, "actor_id", None) else "System",
+                            getattr(row, "status", None) or "—",
+                        ])
+            audit_rows = audit_rows[:ALERT_REPORT_PARTITION_LIMIT * len(audit_months) + 1]
+            add_report_table(audit_rows, 7)
+            story.append(Paragraph(
+                f"Audit rows sampled: {audit_scanned}. Actor and event references are shortened; recipient addresses and alert message bodies are excluded.",
+                styles["BodyText"],
+            ))
     story.append(Spacer(1, 6 * mm))
     story.append(Paragraph(f"Generated at {datetime.now(timezone.utc).isoformat()}. Historical event coverage depends on when analytics instrumentation was enabled.", styles["Italic"]))
     document.build(story)
@@ -678,6 +858,8 @@ def _validate_pdf_report_request(report_type, start_date, end_date):
         raise HTTPException(422, "end_date must be on or after start_date")
     if (end - start).days + 1 > MAX_PDF_DAYS:
         raise HTTPException(422, "PDF reports are limited to 366 days")
+    if report_type == "alert_sla" and (end - start).days + 1 > ALERT_REPORT_MAX_DAYS:
+        raise HTTPException(422, "Alert SLA reports are limited to 90 days")
     return start, end
 
 
@@ -768,12 +950,13 @@ def _record_report_download(
     return download_id, generated_at, expires_at
 
 
-def _generate_report_download(request, user, report_type, start_date, end_date):
+def _generate_report_download(request, user, report_type, start_date, end_date, report_config=None):
     start, end = _validate_pdf_report_request(report_type, start_date, end_date)
+    report_config = _validated_report_config(report_type, report_config)
     session = request.app.state.cassandra_session
     tenant_id, actor_id = UUID(user["tenant_id"]), UUID(user["user_id"])
     try:
-        content = generate_analytics_pdf(session, tenant_id, report_type, start, end)
+        content = generate_analytics_pdf(session, tenant_id, report_type, start, end, report_config)
     except ValueError as exc:
         raise HTTPException(413, str(exc))
     filename = f"vytron-{report_type}-{start.isoformat()}-to-{end.isoformat()}.pdf"
@@ -809,7 +992,7 @@ def generate_analytics_report_on_demand(
     """Generate and download a bounded PDF immediately, recording its download request."""
     report_type = body.get("report_type")
     content, filename = _generate_report_download(
-        request, user, report_type, body.get("start_date"), body.get("end_date")
+        request, user, report_type, body.get("start_date"), body.get("end_date"), body.get("report_config")
     )
     return StreamingResponse(
         iter([content]), media_type="application/pdf",
