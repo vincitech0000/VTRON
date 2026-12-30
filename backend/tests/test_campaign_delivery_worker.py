@@ -170,3 +170,34 @@ def test_process_event_ignores_verified_callback_without_vytron_mapping(monkeypa
     assert result == {
         "ignored": True, "reason": "unmatched_provider_message"
     }
+
+
+def test_process_event_stops_retrying_after_terminal_failure(monkeypatch):
+    tenant, dispatch = uuid4(), uuid4()
+    claim = SimpleNamespace(provider_event_id="terminal-event", attempts=10)
+    terminal_result = SimpleNamespace(retry_at=None, terminal=True)
+    monkeypatch.setattr(
+        campaign_delivery_worker,
+        "prepare_delivery_event_processing_record",
+        lambda *_: {
+            "tenant_id": tenant, "dispatch_id": dispatch,
+            "provider_event_id": "terminal-event", "processed": False,
+        },
+    )
+    monkeypatch.setattr(
+        campaign_delivery_worker, "claim_delivery_event_processing",
+        lambda *args: claim,
+    )
+    monkeypatch.setattr(
+        campaign_delivery_worker, "apply_verified_delivery_event",
+        lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("still failing")),
+    )
+    monkeypatch.setattr(
+        campaign_delivery_worker, "defer_delivery_event_claim",
+        lambda *_: terminal_result,
+    )
+    result = campaign_delivery_worker.process_event(
+        None, {"event_type": "campaign.delivery.webhook.received"}, "worker-a"
+    )
+    assert result["terminal"] is True
+    assert result["busy"] is not True
