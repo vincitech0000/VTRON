@@ -55,6 +55,13 @@ def process_event(session, event, worker_id="campaign-delivery-worker"):
     if not isinstance(event, dict) or event.get("event_type") != "campaign.delivery.webhook.received":
         return {"ignored": True}
     identity = prepare_delivery_event_processing_record(session, event)
+    if identity.get("unmatched"):
+        log.info(
+            "Ignoring verified %s callback for an uncorrelated provider message %s",
+            event.get("provider"),
+            event.get("provider_message_id"),
+        )
+        return {"ignored": True, "reason": "unmatched_provider_message"}
     if identity["processed"]:
         return {
             "applied": False,
