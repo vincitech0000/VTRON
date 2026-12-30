@@ -277,7 +277,7 @@ def campaign_delivery_operations(
     items = []
     for dispatch in dispatches:
         events = list(session.execute(
-            "SELECT provider_event_id,event_type,occurred_at,processed,attempts,last_error "
+            "SELECT provider_event_id,event_type,occurred_at,received_at,processed,attempts,last_error "
             "FROM campaign_delivery_event_processing_by_dispatch "
             "WHERE tenant_id=%s AND dispatch_id=%s",
             (tid, dispatch.dispatch_id),
@@ -293,7 +293,8 @@ def campaign_delivery_operations(
             last_error = str(event.last_error)[:500] if event.last_error else None
             if last_error:
                 errors += 1
-            is_stale = not is_processed and event.occurred_at and event.occurred_at < stale_before
+            received_at = getattr(event, "received_at", None) or event.occurred_at
+            is_stale = not is_processed and received_at and received_at < stale_before
             if is_stale:
                 stale += 1
             claim = session.execute(
@@ -310,6 +311,7 @@ def campaign_delivery_operations(
                 "provider_event_id": str(event.provider_event_id),
                 "event_type": str(event.event_type),
                 "occurred_at": event.occurred_at.isoformat() if event.occurred_at else None,
+                "received_at": received_at.isoformat() if received_at else None,
                 "processed": is_processed,
                 "state": "processed" if is_processed else ("stale" if is_stale else "pending"),
                 "attempts": event_attempts,
