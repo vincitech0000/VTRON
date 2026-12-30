@@ -4,6 +4,7 @@ from uuid import UUID, uuid1, uuid4
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 from .auth import current_user
+from .telemetry import record_analytics_event
 
 router = APIRouter()
 BUCKET_RE = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
@@ -120,6 +121,9 @@ def create_conversation(body: ConversationCreate, request: Request, user=Depends
             "UPDATE conversations_by_id SET last_message_preview=%s WHERE tenant_id=%s AND conversation_id=%s",
             (preview, tid, cid),
         )
+    record_analytics_event(s,tid,"conversations_created","conversation.created","conversation",cid,now,UUID(user["user_id"]))
+    if body.initial_message:
+        record_analytics_event(s,tid,"inbound_messages","message.inbound","message",mid,now,None)
     if contact_id:
         preview = body.initial_message[:500] if body.initial_message else None
         s.execute("INSERT INTO conversations_by_contact (tenant_id,contact_id,updated_at,conversation_id,channel,status,priority,subject,last_message_preview) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)", (tid, contact_id, now, cid, body.channel, status, priority, body.subject, preview))
@@ -249,6 +253,9 @@ def add_message(conversation_id: str, body: MessageCreate, request: Request, use
         "INSERT INTO messages_by_conversation (tenant_id,conversation_id,message_id,direction,content,message_type,provider_message_id,delivery_status,metadata,created_at,actor_id) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
         (tid, cid, mid, body.direction, body.content, body.message_type, body.provider_message_id, delivery, json.dumps(body.metadata), now, actor),
     )
+    if body.direction in ("inbound","outbound"):
+        metric="inbound_messages" if body.direction=="inbound" else "outbound_messages"
+        record_analytics_event(s,tid,metric,"message."+body.direction,"message",mid,now,actor)
     bucket = conversation.inbox_bucket
     preview = body.content[:500]
     s.execute(
