@@ -1,9 +1,9 @@
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from uuid import UUID, uuid4
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
-from .auth import current_user
+from .auth import current_user, owner
 from .telemetry import record_analytics_event
 from .segments import resolve_segment
 
@@ -233,6 +233,110 @@ def campaign_delivery_report(campaign_id: str, request: Request, user=Depends(cu
         "completion_rate": round(completed / total, 4) if total else 0.0,
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "notice": "Delivery metrics include only dispatch records and provider callbacks recorded by VYTRON.",
+    }
+
+
+@router.get("/campaigns/{campaign_id}/delivery-operations")
+def campaign_delivery_operations(
+    campaign_id: str,
+    request: Request,
+    user=Depends(owner),
+):
+    """Owner-only callback reconciliation diagnostics for one tenant campaign."""
+    try:
+        cid = UUID(campaign_id)
+    except ValueError:
+        raise HTTPException(400, "Invalid campaign id")
+    session, tid = request.app.state.cassandra_session, _tenant(user)
+    campaign = session.execute(
+        "SELECT campaign_id,name,channel,status FROM campaigns_by_tenant "
+        "WHERE tenant_id=%s AND campaign_id=%s",
+        (tid, cid),
+    ).one()
+    if not campaign:
+        raise HTTPException(404, "Campaign not found")
+
+    dispatches = list(session.execute(
+        "SELECT dispatch_id,status FROM campaign_dispatch_by_campaign "
+        "WHERE tenant_id=%s AND campaign_id=%s LIMIT 5001",
+        (tid, cid),
+    ))
+    if len(dispatches) > 5000:
+        raise HTTPException(
+            413,
+            "Campaign has more than 5,000 dispatches; narrow the campaign before inspecting callback diagnostics",
+        )
+
+    now = datetime.now(timezone.utc)
+    stale_before = now - timedelta(minutes=5)
+    pending = 0
+    stale = 0
+    processed = 0
+    errors = 0
+    attempts = 0
+    items = []
+    for dispatch in dispatches:
+        events = list(session.execute(
+            "SELECT provider_event_id,event_type,occurred_at,processed,attempts,last_error "
+            "FROM campaign_delivery_event_processing_by_dispatch "
+            "WHERE tenant_id=%s AND dispatch_id=%s",
+            (tid, dispatch.dispatch_id),
+        ))
+        for event in events:
+            event_attempts = int(event.attempts or 0)
+            attempts += event_attempts
+            is_processed = bool(event.processed)
+            if is_processed:
+                processed += 1
+            else:
+                pending += 1
+            last_error = str(event.last_error)[:500] if event.last_error else None
+            if last_error:
+                errors += 1
+            is_stale = not is_processed and event.occurred_at and event.occurred_at < stale_before
+            if is_stale:
+                stale += 1
+            claim = session.execute(
+                "SELECT worker_id,lease_until,attempts FROM campaign_delivery_event_claims_by_dispatch "
+                "WHERE tenant_id=%s AND dispatch_id=%s AND provider_event_id=%s",
+                (tid, dispatch.dispatch_id, event.provider_event_id),
+            ).one()
+            active_until = getattr(claim, "lease_until", None) if claim else None
+            if active_until and active_until <= now:
+                active_until = None
+            items.append({
+                "dispatch_id": str(dispatch.dispatch_id),
+                "dispatch_status": str(dispatch.status or "queued"),
+                "provider_event_id": str(event.provider_event_id),
+                "event_type": str(event.event_type),
+                "occurred_at": event.occurred_at.isoformat() if event.occurred_at else None,
+                "processed": is_processed,
+                "state": "processed" if is_processed else ("stale" if is_stale else "pending"),
+                "attempts": event_attempts,
+                "last_error": last_error,
+                "lease_owner": getattr(claim, "worker_id", None) if active_until else None,
+                "lease_until": active_until.isoformat() if active_until else None,
+            })
+    items.sort(
+        key=lambda item: item["occurred_at"] or "",
+        reverse=True,
+    )
+    return {
+        "campaign_id": str(cid),
+        "campaign_name": campaign.name,
+        "campaign_channel": campaign.channel,
+        "campaign_status": campaign.status,
+        "dispatch_count": len(dispatches),
+        "callback_event_count": processed + pending,
+        "processed_events": processed,
+        "pending_events": pending,
+        "stale_events": stale,
+        "events_with_errors": errors,
+        "total_processing_attempts": attempts,
+        "items": items[:100],
+        "generated_at": now.isoformat(),
+        "stale_after_seconds": 300,
+        "notice": "Diagnostics are tenant-scoped. Pending and stale events are not proof of provider delivery; they reflect callback processing state recorded by VYTRON.",
     }
 
 
