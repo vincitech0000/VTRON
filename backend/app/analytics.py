@@ -267,13 +267,17 @@ def customer_lifecycle_analytics(
                     stage = segment_stage_contacts.setdefault(
                         segment_id,
                         {
-                            event_name: set()
-                            for event_name in (
-                                "contact_created", "conversation_started",
-                                "deal_created", "deal_won",
-                            )
+                            "members": set(),
+                            **{
+                                event_name: set()
+                                for event_name in (
+                                    "contact_created", "conversation_started",
+                                    "deal_created", "deal_won",
+                                )
+                            },
                         },
                     )
+                    stage["members"].add(contact_id)
                     if event_type in stage:
                         stage[event_type].add(contact_id)
 
@@ -331,7 +335,7 @@ def customer_lifecycle_analytics(
 
     segment_performance = []
     for segment_id, counts in segment_stage_contacts.items():
-        members = len(counts["contact_created"])
+        members = len(counts["members"])
         conversations = len(counts["conversation_started"])
         deals = len(counts["deal_created"])
         wins = len(counts["deal_won"])
