@@ -543,8 +543,18 @@ def prepare_delivery_event_processing_record(
         occurred_at = datetime.fromisoformat(
             str(payload["occurred_at"]).replace("Z", "+00:00")
         )
+        received_at_value = payload.get("received_at")
+        received_at = (
+            datetime.fromisoformat(str(received_at_value).replace("Z", "+00:00"))
+            if received_at_value
+            else datetime.now(timezone.utc)
+        )
     except (KeyError, ValueError, TypeError) as exc:
         raise DispatchBlocked("Malformed verified delivery event") from exc
+    if occurred_at.tzinfo is None:
+        occurred_at = occurred_at.replace(tzinfo=timezone.utc)
+    if received_at.tzinfo is None:
+        received_at = received_at.replace(tzinfo=timezone.utc)
     normalized = str(payload.get("delivery_event_type", "")).casefold()
     if normalized not in DELIVERY_EVENT_STATUS:
         raise DispatchBlocked("Unsupported provider delivery event type")
@@ -569,11 +579,11 @@ def prepare_delivery_event_processing_record(
         event_batch = BatchStatement()
         event_batch.add(
             "INSERT INTO campaign_delivery_event_processing_by_dispatch "
-            "(tenant_id,dispatch_id,provider_event_id,provider,event_type,occurred_at,processed,attempts,last_error) "
-            "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s) IF NOT EXISTS",
+            "(tenant_id,dispatch_id,provider_event_id,provider,event_type,occurred_at,received_at,processed,attempts,last_error) "
+            "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) IF NOT EXISTS",
             (
                 tenant_id, dispatch_id, provider_event_id, provider, normalized,
-                occurred_at, False, 0, None,
+                occurred_at, received_at, False, 0, None,
             ),
         )
         event_batch.add(
