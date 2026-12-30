@@ -582,11 +582,22 @@ def schedule_dispatch_retry(
     delay = min(RETRY_BASE_SECONDS * (2 ** (attempt_count - 1)), RETRY_MAX_SECONDS)
     scheduled_at = (now or datetime.now(timezone.utc)) + timedelta(seconds=delay)
     shard = dispatch_retry_shard(tenant_id, dispatch_id)
+    created_at = now or datetime.now(timezone.utc)
     session.execute(
         "INSERT INTO campaign_dispatch_retry_by_shard "
         "(shard,due_at,tenant_id,campaign_id,dispatch_id,attempt_count,error_code,created_at) "
         "VALUES (%s,%s,%s,%s,%s,%s,%s,%s)",
         (shard, scheduled_at, tenant_id, campaign_id, dispatch_id, attempt_count, error_code,
-         now or datetime.now(timezone.utc)),
+         created_at),
+    )
+    session.execute(
+        "UPDATE campaign_dispatch_by_id SET status=%s,attempt_count=%s,last_error=%s,updated_at=%s "
+        "WHERE tenant_id=%s AND dispatch_id=%s",
+        ("queued", attempt_count, error_code, created_at, tenant_id, dispatch_id),
+    )
+    session.execute(
+        "UPDATE campaign_dispatch_by_campaign SET status=%s,attempt_count=%s,last_error=%s,updated_at=%s "
+        "WHERE tenant_id=%s AND campaign_id=%s AND dispatch_id=%s",
+        ("queued", attempt_count, error_code, created_at, tenant_id, campaign_id, dispatch_id),
     )
     return scheduled_at
