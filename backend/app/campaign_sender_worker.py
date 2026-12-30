@@ -99,15 +99,14 @@ def mark_dispatch_terminal(
             suppressed_at, tenant_id, campaign_id, dispatch_id, "queued",
         ),
     ).one()
-    applied = bool(getattr(by_id, "applied", False)) and bool(
-        getattr(by_campaign, "applied", False)
-    )
-    if applied and channel:
+    primary_applied = bool(getattr(by_id, "applied", False))
+    projection_applied = bool(getattr(by_campaign, "applied", False))
+    if primary_applied and channel:
         record_campaign_delivery_event(
             session, tenant_id, campaign_id, dispatch_id, channel,
             status, updated_at, error_code,
         )
-    return applied
+    return primary_applied and projection_applied
 
 
 def _load_dispatch_for_worker(session, tenant_id: UUID, dispatch_id: UUID):
