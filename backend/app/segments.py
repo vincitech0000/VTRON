@@ -29,7 +29,8 @@ def _matches(contact, definition):
         field, op, expected = condition["field"], condition["op"], condition["value"]
         actual = getattr(contact, field, None)
         if op == "exists":
-            result = (actual is not None and actual != "") is bool(expected)
+            expected_exists = expected is True or str(expected).casefold() == "true"
+            result = (actual is not None and actual != "") is expected_exists
         elif op == "contains" and field == "tags":
             result = expected in (actual or set())
         elif op == "eq":
