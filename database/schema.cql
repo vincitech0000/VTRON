@@ -288,6 +288,7 @@ CREATE TABLE IF NOT EXISTS vytron.analytics_report_schedules_by_tenant (
   last_status text,
   max_attempts int,
   retry_delay_seconds int,
+  report_config_json text,
   PRIMARY KEY ((tenant_id), report_id)
 );
 CREATE TABLE IF NOT EXISTS vytron.analytics_report_schedule_due_by_shard (
