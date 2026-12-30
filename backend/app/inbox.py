@@ -136,7 +136,7 @@ def update_conversation(conversation_id: str, body: ConversationUpdate, request:
         raise HTTPException(400, "Invalid conversation id")
     s, tid = session(request), tenant(user)
     current = s.execute(
-        "SELECT inbox_bucket,updated_at,status,channel,priority,contact_id,external_contact_id,subject,last_message_preview,created_at FROM conversations_by_id WHERE tenant_id=%s AND conversation_id=%s",
+        "SELECT inbox_bucket,updated_at,status,channel,priority,contact_id,external_contact_id,subject,last_message_preview,assignee_id,created_at FROM conversations_by_id WHERE tenant_id=%s AND conversation_id=%s",
         (tid, cid),
     ).one()
     if not current:
@@ -161,7 +161,7 @@ def update_conversation(conversation_id: str, body: ConversationUpdate, request:
     new_status = data.get("status", current.status)
     new_priority = data.get("priority", current.priority)
     new_subject = data.get("subject", current.subject)
-    assignee = data.get("assignee_id")
+    assignee = data.get("assignee_id", current.assignee_id)
     s.execute(
         "UPDATE conversations_by_id SET status=%s,priority=%s,subject=%s,assignee_id=%s,updated_at=%s WHERE tenant_id=%s AND conversation_id=%s",
         (new_status, new_priority, new_subject, assignee, now, tid, cid),
@@ -170,6 +170,14 @@ def update_conversation(conversation_id: str, body: ConversationUpdate, request:
     s.execute(
         "DELETE FROM conversations_by_status WHERE tenant_id=%s AND status=%s AND inbox_bucket=%s AND updated_at=%s AND conversation_id=%s",
         (tid, current.status, bucket, current.updated_at, cid),
+    )
+    s.execute(
+        "DELETE FROM conversations_by_tenant WHERE tenant_id=%s AND inbox_bucket=%s AND updated_at=%s AND conversation_id=%s",
+        (tid, bucket, current.updated_at, cid),
+    )
+    s.execute(
+        "INSERT INTO conversations_by_tenant (tenant_id,inbox_bucket,updated_at,conversation_id,channel,status,priority,contact_id,external_contact_id,subject,last_message_preview,created_at) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+        (tid, bucket, now, cid, current.channel, new_status, new_priority, current.contact_id, current.external_contact_id, new_subject, current.last_message_preview, current.created_at),
     )
     s.execute(
         "INSERT INTO conversations_by_status (tenant_id,status,inbox_bucket,updated_at,conversation_id,channel,priority,contact_id,external_contact_id,subject,last_message_preview,created_at) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
@@ -209,7 +217,7 @@ def add_message(conversation_id: str, body: MessageCreate, request: Request, use
         raise HTTPException(400, "Invalid conversation id")
     s, tid = session(request), tenant(user)
     conversation = s.execute(
-        "SELECT inbox_bucket,status,channel,updated_at FROM conversations_by_id WHERE tenant_id=%s AND conversation_id=%s",
+        "SELECT inbox_bucket,status,channel,updated_at,priority,contact_id,external_contact_id,subject,last_message_preview,created_at FROM conversations_by_id WHERE tenant_id=%s AND conversation_id=%s",
         (tid, cid),
     ).one()
     if not conversation:
@@ -237,6 +245,14 @@ def add_message(conversation_id: str, body: MessageCreate, request: Request, use
     )
     s.execute(
         "INSERT INTO conversations_by_tenant (tenant_id,inbox_bucket,updated_at,conversation_id,channel,status,priority,contact_id,external_contact_id,subject,last_message_preview,created_at) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
-        (tid, bucket, now, cid, conversation.channel, conversation.status, "normal", None, None, None, preview, now),
+        (tid, bucket, now, cid, conversation.channel, conversation.status, conversation.priority, conversation.contact_id, conversation.external_contact_id, conversation.subject, preview, conversation.created_at),
+    )
+    s.execute(
+        "DELETE FROM conversations_by_status WHERE tenant_id=%s AND status=%s AND inbox_bucket=%s AND updated_at=%s AND conversation_id=%s",
+        (tid, conversation.status, bucket, conversation.updated_at, cid),
+    )
+    s.execute(
+        "INSERT INTO conversations_by_status (tenant_id,status,inbox_bucket,updated_at,conversation_id,channel,priority,contact_id,external_contact_id,subject,last_message_preview,created_at) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+        (tid, conversation.status, bucket, now, cid, conversation.channel, conversation.priority, conversation.contact_id, conversation.external_contact_id, conversation.subject, preview, conversation.created_at),
     )
     return {"message_id": str(mid), "conversation_id": conversation_id, "delivery_status": delivery}
