@@ -78,3 +78,5 @@ Apply these migrations to an existing installation, one time each, after taking 
 - `database/workflows.cql` — workflow state, delayed wait queue, notifications, trigger mapping and outbox.
 
 Fresh installations receive these tables from `database/schema.cql`. The Customer 360 backfill procedure is in `docs/CUSTOMER_360.md`; the Kafka worker setup is in `docs/WORKFLOW_ENGINE.md`.
+
+Campaign dispatch foundation: Cassandra recipient/idempotency/outbox/delivery-event tables are defined in `database/campaign_dispatch.cql` (also included in fresh-install `database/schema.cql`). Safety primitives in `backend/app/campaign_dispatch.py` enforce explicit per-channel consent, tenant-owned approved templates and a default-disabled provider configuration gate. This is groundwork only: there is no sending worker, provider adapter or verified webhook receiver yet, and campaign launch remains HTTP 503. Existing installations must apply the new migration before dispatch development proceeds.
