@@ -10,12 +10,14 @@ type Conversation = {
   last_message_preview?: string | null; updated_at?: string; assignee_id?: string | null;
 };
 type Message = { message_id: string; direction: string; content: string; message_type: string; delivery_status: string; created_at: string; actor_id?: string | null };
+type Contact = {contact_id:string;full_name?:string;email?:string};
 
 const channelName: Record<string,string> = { whatsapp:"WhatsApp", telegram:"Telegram", email:"Email", sms:"SMS", webchat:"Web chat" };
 const stamp = (value?: string) => value ? new Date(value).toLocaleString([], { month:"short", day:"numeric", hour:"2-digit", minute:"2-digit" }) : "";
 
 export default function InboxPage() {
   const [items,setItems] = useState<Conversation[]>([]);
+  const [contacts,setContacts] = useState<Contact[]>([]);
   const [selected,setSelected] = useState<Conversation|null>(null);
   const [messages,setMessages] = useState<Message[]>([]);
   const [filter,setFilter] = useState("all");
@@ -54,6 +56,7 @@ export default function InboxPage() {
   },[headers]);
 
   useEffect(()=>{ void load(); },[filter]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(()=>{ if(token()) fetch(API+"/v1/contacts?limit=200",{headers:headers(),cache:"no-store"}).then(r=>r.ok?r.json():{items:[]}).then(d=>setContacts(d.items||[])).catch(()=>setContacts([])); },[headers,token]);
   useEffect(()=>{ if(selected?.conversation_id) { void loadMessages(selected.conversation_id); setAssignee(selected.assignee_id || ""); } else setMessages([]); },[selected?.conversation_id,loadMessages]);
 
   const counts=useMemo(()=>({all:items.length,open:items.filter(x=>x.status==="open").length,pending:items.filter(x=>x.status==="pending").length,resolved:items.filter(x=>x.status==="resolved").length}),[items]);
@@ -105,7 +108,7 @@ export default function InboxPage() {
       <section className="vy-thread-panel">
         {selected ? <>
           <div className="vy-thread-head"><div className="vy-customer-avatar"><UserRound size={19}/></div><div className="vy-thread-customer"><b>{selected.subject || selected.external_contact_id || "Customer conversation"}</b><small>{channelName[selected.channel]||selected.channel} · {selected.contact_id ? <a href={"/app/contacts/"+selected.contact_id} className="vy-customer-link">Open Customer 360 ↗</a> : "Contact not linked"}</small></div><label className="vy-status-select">Status<select value={selected.status} onChange={e=>void update({status:e.target.value})}><option value="open">Open</option><option value="pending">Pending</option><option value="resolved">Resolved</option><option value="closed">Closed</option></select></label></div>
-          <div className="vy-thread-toolbar"><span><ShieldCheck size={14}/> Team workspace</span><button className="vy-ai-suggest" onClick={()=>void suggestReply()} disabled={suggesting}>{suggesting?<Loader2 className="spin" size={14}/>:<MessageSquare size={14}/>} {suggesting?"Generating…":"Suggest AI reply"}</button><label>Priority<select value={selected.priority} onChange={e=>void update({priority:e.target.value})}><option value="low">Low</option><option value="normal">Normal</option><option value="high">High</option><option value="urgent">Urgent</option></select></label><label className="vy-assignee">Assignee ID<input value={assignee} onChange={e=>setAssignee(e.target.value)} placeholder="Workspace member UUID"/><button onClick={()=>void update({assignee_id:assignee || null})}>Assign</button></label></div>
+          <div className="vy-thread-toolbar"><span><ShieldCheck size={14}/> Team workspace</span><label className="vy-contact-picker">Contact<select value={selected.contact_id||""} onChange={e=>void update({contact_id:e.target.value||null})}><option value="">Not linked</option>{contacts.map(contact=><option key={contact.contact_id} value={contact.contact_id}>{contact.full_name||contact.email||contact.contact_id}</option>)}</select></label><button className="vy-ai-suggest" onClick={()=>void suggestReply()} disabled={suggesting}>{suggesting?<Loader2 className="spin" size={14}/>:<MessageSquare size={14}/>} {suggesting?"Generating…":"Suggest AI reply"}</button><label>Priority<select value={selected.priority} onChange={e=>void update({priority:e.target.value})}><option value="low">Low</option><option value="normal">Normal</option><option value="high">High</option><option value="urgent">Urgent</option></select></label><label className="vy-assignee">Assignee ID<input value={assignee} onChange={e=>setAssignee(e.target.value)} placeholder="Workspace member UUID"/><button onClick={()=>void update({assignee_id:assignee || null})}>Assign</button></label></div>
           <div className="vy-messages">
             {messages.length===0 ? <div className="vy-empty"><MessageSquare size={22}/>No messages in this conversation.</div> : messages.map(m=><article key={m.message_id} className={"vy-message "+m.direction}><div className="vy-message-kind">{m.direction==="internal"?"Internal team note":m.direction==="inbound"?"Customer":"Outbound record"}</div><p>{m.content}</p><time>{stamp(m.created_at)}{m.direction==="outbound" && m.delivery_status==="not_dispatched" ? " · Not sent (provider not connected)" : ""}</time></article>)}
           </div>
