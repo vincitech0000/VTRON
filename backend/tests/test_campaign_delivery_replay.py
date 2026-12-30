@@ -114,6 +114,7 @@ def test_replay_completion_records_outcome_before_conditional_queue_delete():
         tenant_id=tenant, dispatch_id=dispatch, replay_id=replay_id,
         shard=2, lease_token=uuid4(), provider_event_id="event-1",
         requested_by=actor, reason="owner request",
+        requested_at=datetime(2026, 12, 30, 12, 1, tzinfo=timezone.utc),
     )
     session = Session([
         SimpleNamespace(applied=True),
@@ -137,7 +138,9 @@ def test_worker_drains_replay_payload_without_rewinding_kafka(monkeypatch):
         shard=0, replay_id=replay_id, tenant_id=tenant, campaign_id=campaign,
         dispatch_id=dispatch, provider_event_id="event-1",
         payload_json=__import__("json").dumps(payload), requested_by=actor,
-        reason="manual review", worker_id="worker-a", lease_token=uuid4(),
+        reason="manual review",
+        requested_at=datetime(2026, 12, 30, 12, 1, tzinfo=timezone.utc),
+        worker_id="worker-a", lease_token=uuid4(),
         lease_until=datetime.now(timezone.utc) + timedelta(seconds=60), attempts=1,
     )
 
