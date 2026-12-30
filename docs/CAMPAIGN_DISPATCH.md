@@ -135,3 +135,21 @@ client or provider adapter is installed yet, and a saved/enabled provider is
 not dispatch-ready. Campaign launch remains HTTP 503. Existing installations
 must apply `database/campaign_provider_config.cql`; fresh installs receive
 the table from `database/schema.cql`.
+
+
+## Retry lease coordination
+
+The lease-claim migration is `database/campaign_retry_leases.cql`; apply it
+after `database/campaign_delivery_state.cql`. The claim table uses the same
+shard and clustering key as the due-retry table. Workers acquire a claim with
+a conditional insert (`IF NOT EXISTS`); only one worker wins. A worker may
+take over an expired lease using a compare-and-set update against the previous
+lease expiry. Claim release is conditional on the current worker ID, preventing
+one worker from clearing another worker's claim.
+
+The code exposes bounded claim, release and completion primitives with a
+default 90-second lease. This is not yet an active retry consumer: no sender is
+installed, and no worker currently drains or executes these claims. The sender
+must renew or finish work within its lease, recheck consent/campaign state
+before each attempt, and use provider idempotency where available. Multi-node
+Cassandra/Kafka failure testing is still required.
