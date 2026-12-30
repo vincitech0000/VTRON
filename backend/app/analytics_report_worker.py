@@ -69,7 +69,7 @@ def _member_emails(session, tenant_id, recipient_ids):
     return list(dict.fromkeys(emails))
 
 
-def _record_run_start(session, tenant_id, schedule, due_row, run_id, started_at, start, end, attempt):
+def _record_run_start(session, tenant_id, schedule, due_row, run_id, started_at, start, end, attempt, trigger_type):
     run_month = started_at.date().replace(day=1)
     session.execute(
         "INSERT INTO analytics_report_runs_by_tenant_month "
@@ -79,7 +79,7 @@ def _record_run_start(session, tenant_id, schedule, due_row, run_id, started_at,
         "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
         (
             tenant_id, run_month, started_at, run_id, due_row.report_id,
-            schedule.name, schedule.report_type, "scheduled", due_row.scheduled_for,
+            schedule.name, schedule.report_type, trigger_type, due_row.scheduled_for,
             start, end, "running", attempt, 0, None, None, None,
         ),
     )
@@ -118,11 +118,12 @@ def process_due_report(session, due_row, now=None):
     tenant_id, report_id = due_row.tenant_id, due_row.report_id
     schedule = session.execute(
         "SELECT name,report_type,frequency,timezone,local_time,weekday,month_day,"
-        "recipients_json,enabled,next_run_at FROM analytics_report_schedules_by_tenant "
+        "recipients_json,enabled,next_run_at,max_attempts,retry_delay_seconds FROM analytics_report_schedules_by_tenant "
         "WHERE tenant_id=%s AND report_id=%s",
         (tenant_id, report_id),
     ).one()
-    if not schedule or not schedule.enabled or schedule.next_run_at != due_row.scheduled_for:
+    trigger_type = getattr(due_row, "trigger_type", None) or "scheduled"
+    if not schedule or (trigger_type == "scheduled" and (not schedule.enabled or schedule.next_run_at != due_row.scheduled_for)):
         session.execute(
             "DELETE FROM analytics_report_schedule_due_by_shard "
             "WHERE shard=%s AND next_run_at=%s AND report_id=%s",
@@ -138,7 +139,7 @@ def process_due_report(session, due_row, now=None):
     run_id = uuid4()
     started_at = now
     _record_run_start(
-        session, tenant_id, schedule, due_row, run_id, started_at, start, end, attempt
+        session, tenant_id, schedule, due_row, run_id, started_at, start, end, attempt, trigger_type
     )
     recipient_count = 0
     try:
@@ -164,6 +165,19 @@ def process_due_report(session, due_row, now=None):
         session, tenant_id, due_row, run_id, started_at, completed_at,
         "sent", attempt, recipient_count,
     )
+    if trigger_type == "manual":
+        session.execute(
+            "UPDATE analytics_report_schedules_by_tenant SET last_run_at=%s,"
+            "last_status=%s,updated_at=%s WHERE tenant_id=%s AND report_id=%s",
+            (completed_at, "sent", completed_at, tenant_id, report_id),
+        )
+        session.execute(
+            "DELETE FROM analytics_report_schedule_due_by_shard "
+            "WHERE shard=%s AND next_run_at=%s AND report_id=%s",
+            (due_row.shard, due_row.next_run_at, report_id),
+        )
+        return "sent"
+
     next_run = _next_report_run(
         now, schedule.frequency, schedule.timezone, schedule.local_time,
         schedule.weekday, schedule.month_day,
@@ -180,9 +194,9 @@ def process_due_report(session, due_row, now=None):
     )
     session.execute(
         "INSERT INTO analytics_report_schedule_due_by_shard "
-        "(shard,next_run_at,report_id,tenant_id,scheduled_for,attempts) "
-        "VALUES (%s,%s,%s,%s,%s,%s)",
-        (due_row.shard, next_run, report_id, tenant_id, next_run, 0),
+        "(shard,next_run_at,report_id,tenant_id,scheduled_for,attempts,trigger_type) "
+        "VALUES (%s,%s,%s,%s,%s,%s,%s)",
+        (due_row.shard, next_run, report_id, tenant_id, next_run, 0, "scheduled"),
     )
     return "sent"
 
@@ -192,7 +206,7 @@ def poll_due_reports_once(session, now=None, limit=100):
     processed = 0
     for shard in range(REPORT_SHARDS):
         rows = list(session.execute(
-            "SELECT shard,next_run_at,report_id,tenant_id,scheduled_for,attempts "
+            "SELECT shard,next_run_at,report_id,tenant_id,scheduled_for,attempts,trigger_type "
             "FROM analytics_report_schedule_due_by_shard "
             "WHERE shard=%s AND next_run_at <= %s LIMIT %s",
             (shard, now, limit),
@@ -203,18 +217,38 @@ def poll_due_reports_once(session, now=None, limit=100):
                 processed += 1
             except Exception as exc:
                 attempts = int(row.attempts or 0) + 1
-                retry_at = now + timedelta(seconds=min(3600, 30 * (2 ** min(attempts, 7))))
+                schedule = session.execute(
+                    "SELECT max_attempts,retry_delay_seconds FROM analytics_report_schedules_by_tenant "
+                    "WHERE tenant_id=%s AND report_id=%s",
+                    (row.tenant_id, row.report_id),
+                ).one()
+                max_attempts = int(getattr(schedule, "max_attempts", None) or 5) if schedule else 1
+                retry_base = int(getattr(schedule, "retry_delay_seconds", None) or 30) if schedule else 30
                 session.execute(
                     "DELETE FROM analytics_report_schedule_due_by_shard "
                     "WHERE shard=%s AND next_run_at=%s AND report_id=%s",
                     (row.shard, row.next_run_at, row.report_id),
                 )
+                if attempts >= max_attempts:
+                    session.execute(
+                        "UPDATE analytics_report_schedules_by_tenant SET last_status=%s,updated_at=%s "
+                        "WHERE tenant_id=%s AND report_id=%s",
+                        ("failed", now, row.tenant_id, row.report_id),
+                    )
+                    log.error(
+                        "Scheduled report %s exhausted %s attempts; category=%s",
+                        row.report_id, attempts, report_delivery_error_code(exc),
+                    )
+                    continue
+                retry_at = now + timedelta(
+                    seconds=min(3600, retry_base * (2 ** min(attempts - 1, 7)))
+                )
                 session.execute(
                     "INSERT INTO analytics_report_schedule_due_by_shard "
-                    "(shard,next_run_at,report_id,tenant_id,scheduled_for,attempts) "
-                    "VALUES (%s,%s,%s,%s,%s,%s)",
+                    "(shard,next_run_at,report_id,tenant_id,scheduled_for,attempts,trigger_type) "
+                    "VALUES (%s,%s,%s,%s,%s,%s,%s)",
                     (row.shard, retry_at, row.report_id, row.tenant_id,
-                     row.scheduled_for, attempts),
+                     row.scheduled_for, attempts, getattr(row, "trigger_type", None) or "scheduled"),
                 )
                 session.execute(
                     "UPDATE analytics_report_schedules_by_tenant SET last_status=%s,updated_at=%s "
@@ -222,11 +256,55 @@ def poll_due_reports_once(session, now=None, limit=100):
                     ("retrying", now, row.tenant_id, row.report_id),
                 )
                 log.error(
-                    "Scheduled report %s failed; category=%s; retry %s at %s",
-                    row.report_id, report_delivery_error_code(exc), attempts, retry_at,
+                    "Scheduled report %s failed; category=%s; retry %s/%s at %s",
+                    row.report_id, report_delivery_error_code(exc), attempts,
+                    max_attempts, retry_at,
                 )
     return processed
 
+
+
+
+def purge_expired_report_files_once(session, now=None, limit=100):
+    """Delete archived artifacts and their metadata after tenant-configured expiry."""
+    now = now or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    processed = 0
+    root = Path(os.getenv("VYTRON_REPORT_STORAGE_DIR", "/tmp/vytron-report-archive")).resolve()
+    for shard in range(REPORT_SHARDS):
+        rows = list(session.execute(
+            "SELECT shard,expires_at,tenant_id,download_id,download_month,downloaded_at,storage_key "
+            "FROM analytics_report_expired_files_by_shard "
+            "WHERE shard=%s AND expires_at <= %s LIMIT %s",
+            (shard, now, limit),
+        ))
+        for row in rows:
+            storage_path = (root / str(row.storage_key)).resolve()
+            if root in storage_path.parents and storage_path.is_file():
+                storage_path.unlink()
+            session.execute(
+                "DELETE FROM analytics_report_downloads_by_tenant_month "
+                "WHERE tenant_id=%s AND download_month=%s AND downloaded_at=%s AND download_id=%s",
+                (row.tenant_id, row.download_month, row.downloaded_at, row.download_id),
+            )
+            session.execute(
+                "DELETE FROM analytics_report_downloads_by_id "
+                "WHERE tenant_id=%s AND download_id=%s",
+                (row.tenant_id, row.download_id),
+            )
+            session.execute(
+                "DELETE FROM analytics_report_expired_files_by_shard "
+                "WHERE shard=%s AND expires_at=%s AND download_id=%s",
+                (row.shard, row.expires_at, row.download_id),
+            )
+            record_report_audit_event(
+                session, row.tenant_id, now, "download_expired",
+                row.download_id, row.download_id, "expired",
+                attempt_count=0, recipient_count=0,
+            )
+            processed += 1
+    return processed
 
 def main():
     logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
@@ -242,8 +320,11 @@ def main():
         while True:
             try:
                 count = poll_due_reports_once(session)
+                expired = purge_expired_report_files_once(session)
                 if count:
                     log.info("Processed %s scheduled analytics report(s)", count)
+                if expired:
+                    log.info("Removed %s expired report artifact(s)", expired)
             except Exception:
                 log.exception("Scheduled analytics poll failed")
             time.sleep(max(5, int(os.getenv("VYTRON_REPORT_POLL_SECONDS", "30"))))
