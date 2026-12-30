@@ -3,6 +3,7 @@ from contextlib import asynccontextmanager
 from cassandra.cluster import Cluster
 from cassandra.auth import PlainTextAuthProvider
 from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
 from .auth import router as auth_router
 from .resources import router as resources_router
 from .inbox import router as inbox_router
@@ -46,6 +47,19 @@ async def lifespan(app: FastAPI):
             cluster = None
 
 app = FastAPI(title="VYTRON API", version="0.2.0", description="Multi-tenant customer engagement platform", lifespan=lifespan)
+
+# Explicit origins are required because mailbox sessions use credentialed HttpOnly cookies.
+cors_origins = [x.strip().rstrip("/") for x in os.getenv(
+    "VYTRON_CORS_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000"
+).split(",") if x.strip()]
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=cors_origins,
+    allow_credentials=True,
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type"],
+    expose_headers=["Content-Disposition"],
+)
 app.include_router(auth_router, prefix="/v1")
 app.include_router(inbox_router, prefix="/v1")
 app.include_router(workflows_router, prefix="/v1")
