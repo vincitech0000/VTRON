@@ -39,6 +39,7 @@ Acceptance: preview counts only eligible, consented recipients; a duplicate queu
 - [x] Add user notification center for workflow-generated in-app notifications.
 - [ ] Add operator-facing dead-letter handling, worker leases and retry controls.
 - [x] Emit supported domain events from contacts, inbox conversations and deal stage changes.
+- [x] Add user notification center for workflow-generated in-app notifications.
 - [ ] Add pause/resume/cancel and immutable workflow version snapshots.
 
 Acceptance: a worker restart resumes without silently losing a run; each step is idempotent; waits survive process restarts; failures are visible and retryable.
