@@ -41,11 +41,11 @@ def test_overview_csv_is_tenant_scoped_and_has_date_rows():
     tenant = uuid4()
     session = Session()
     response = export_overview_csv(
-        request(session), "2026-12-01", "2026-12-02", {"tenant_id": str(tenant)}
+        request(session), "2026-12-01", "2026-12-02", {"tenant_id": str(tenant), "user_id": str(uuid4())}
     )
     assert response.media_type == "text/csv; charset=utf-8"
     assert "2026-12-01" in response.headers["content-disposition"]
-    assert len(session.calls) == 16
+    assert len(session.calls) == 19
     assert all(params[0] == tenant for _query, params in session.calls)
 
 
