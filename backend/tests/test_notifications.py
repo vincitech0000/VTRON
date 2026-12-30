@@ -18,7 +18,9 @@ def test_mark_read_is_scoped_to_current_user():
     req=SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(cassandra_session=s)))
     result=mark_notification_read(str(nid),req,{"tenant_id":str(tid),"user_id":str(uid)})
     assert result["notification_id"]==str(nid)
-    assert all(p[0]==tid and p[1]==uid for _,p in s.calls)
+    assert s.calls[0][1][0]==tid and s.calls[0][1][1]==uid
+    assert s.calls[1][1][1]==tid and s.calls[1][1][2]==uid
+    assert s.calls[2][1][1]==tid and s.calls[2][1][2]==uid
 
 def test_mark_read_hides_other_users_notification():
     s=Session()
