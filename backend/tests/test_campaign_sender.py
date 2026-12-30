@@ -234,3 +234,39 @@ def test_claimed_sender_rejects_provider_result_without_contract_type(monkeypatc
         campaign_sender.send_claimed_campaign_dispatch(
             session, tenant, dispatch_id, claim, object()
         )
+
+
+
+def test_provider_acceptance_does_not_downgrade_callback_processed_status(monkeypatch):
+    tenant, campaign_id, dispatch_id = uuid4(), uuid4(), uuid4()
+    request = campaign_sender.ProviderSendRequest(
+        tenant_id=tenant, campaign_id=campaign_id, dispatch_id=dispatch_id,
+        contact_id=uuid4(), channel="email", template_id=uuid4(),
+        recipient="customer@example.com", variables={"subject": "Hello", "body": "Welcome"},
+    )
+    prepared = campaign_sender.PreparedCampaignDispatch(request, "resend", 1)
+    result = ProviderSendResult(
+        "re-message-callback-race",
+        datetime(2026, 12, 30, 12, 1, tzinfo=timezone.utc),
+    )
+    monkeypatch.setattr(campaign_sender, "register_provider_message", lambda *args: None)
+
+    class Session:
+        def __init__(self):
+            self.rows = iter([
+                SimpleNamespace(applied=False),
+                SimpleNamespace(status="delivered", provider=None, provider_message_id=None),
+                SimpleNamespace(applied=False),
+                SimpleNamespace(status="delivered", provider=None, provider_message_id=None),
+            ])
+            self.calls = []
+
+        def execute(self, query, params=None):
+            self.calls.append((query, params))
+            return SimpleNamespace(one=lambda: next(self.rows, None))
+
+    session = Session()
+    campaign_sender._mark_dispatch_provider_accepted(session, prepared, result)
+    assert len(session.calls) == 4
+    assert "IF status=%s" in session.calls[0][0]
+    assert "IF status=%s" in session.calls[2][0]
