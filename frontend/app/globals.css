@@ -63,3 +63,6 @@
 .analytics-pie-legend{display:grid;gap:5px;max-height:150px;overflow:auto;font-size:11px;color:#68758a}
 .analytics-share-link{overflow-wrap:anywhere;font-size:12px;padding:10px;background:#f5f7fb;border-radius:8px}
 .analytics-share-link a{color:#3159b7;text-decoration:underline}
+
+
+.analytics-progress-track{height:10px;overflow:hidden;border-radius:999px;background:var(--muted,#e5e7eb);margin:10px 0}.analytics-progress-track i{display:block;height:100%;border-radius:inherit;background:var(--accent,#2563eb);transition:width .25s ease}
