@@ -19,6 +19,7 @@ type Mailbox = {
   display_name: string;
   quota_bytes: number;
   status: string;
+  shared_inbox_sync_enabled?: boolean;
   created_at?: string | null;
 };
 
@@ -114,11 +115,22 @@ export default function MailHostingSettingsPage() {
           quota_bytes: Math.round(Number(quotaGiB) * 1024 * 1024 * 1024),
         }),
       });
-      setNotice("Mailbox " + result.email + " created. Save its password securely; VYTRON does not store it.");
+      setNotice("Mailbox " + result.email + " created. Shared Inbox sync: " + (result.shared_inbox_sync === "enabled" ? "enabled" : "not enabled") + ". Save its password securely; VYTRON does not store it.");
       setLocalPart(""); setDisplayName(""); setMailboxPassword("");
       await load();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not provision the mailbox.");
+    } finally { setBusy(false); }
+  }
+
+  async function enableSharedInbox(mailbox: Mailbox) {
+    setBusy(true); setError(""); setNotice("");
+    try {
+      await call("/v1/mailboxes/" + mailbox.mailbox_id + "/enable-inbox-sync", { method: "POST" });
+      setNotice("Shared Inbox synchronization enabled for " + mailbox.email + ".");
+      await load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not enable shared Inbox synchronization.");
     } finally { setBusy(false); }
   }
 
@@ -252,8 +264,10 @@ export default function MailHostingSettingsPage() {
               <div style={{ minWidth: 0, flex: 1 }}>
                 <b style={{ fontSize: 14 }}>{mailbox.email}</b>
                 <p style={subheadingStyle}>{mailbox.display_name} · {(mailbox.quota_bytes / (1024 ** 3)).toFixed(1)} GiB · {mailbox.status}</p>
+                <p style={subheadingStyle}>Shared Team Inbox: {mailbox.shared_inbox_sync_enabled ? "Connected" : "Not connected"}</p>
               </div>
               <div style={resetRow}>
+                {!mailbox.shared_inbox_sync_enabled && <button type="button" disabled={busy || !token} onClick={() => void enableSharedInbox(mailbox)} style={secondaryButton}>Enable shared Inbox</button>}
                 <input aria-label={"New password for " + mailbox.email} type="password" minLength={12} autoComplete="new-password" placeholder="New password (12+ chars)" value={resetDrafts[mailbox.mailbox_id] || ""} onChange={e => setResetDrafts(current => ({ ...current, [mailbox.mailbox_id]: e.target.value }))} style={{ ...inputStyle, minWidth: 210 }} />
                 <button type="button" disabled={busy || !token} onClick={() => void resetPassword(mailbox)} style={secondaryButton}>Reset password</button>
               </div>
