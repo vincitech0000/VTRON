@@ -164,11 +164,14 @@ def process_due_report(session, due_row, now=None):
             session, tenant_id, due_row, run_id, started_at, completed_at,
             "failed", attempt, recipient_count, error_code,
         )
-        alert_delivery_failure(
-            session, tenant_id, report_id, run_id,
-            getattr(schedule, "name", "Scheduled report"), error_code,
-            now=completed_at,
-        )
+        try:
+            alert_delivery_failure(
+                session, tenant_id, report_id, run_id,
+                getattr(schedule, "name", "Scheduled report"), error_code,
+                now=completed_at,
+            )
+        except Exception:
+            log.exception("Analytics delivery alert processing failed")
         raise
 
     completed_at = datetime.now(timezone.utc)
@@ -228,7 +231,10 @@ def poll_due_reports_once(session, now=None, limit=100):
                 due_at = due_at.replace(tzinfo=timezone.utc)
             lag_seconds = max(0, int((now - due_at).total_seconds()))
             if lag_seconds:
-                alert_queue_delay(session, row.tenant_id, lag_seconds, now=now)
+                try:
+                    alert_queue_delay(session, row.tenant_id, lag_seconds, now=now)
+                except Exception:
+                    log.exception("Analytics queue delay alert processing failed")
             try:
                 process_due_report(session, row, now=now)
                 processed += 1
