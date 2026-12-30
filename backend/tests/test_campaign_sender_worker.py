@@ -227,11 +227,12 @@ def test_materialize_repairs_both_missing_dispatch_projections():
         None,
     ])
     assert worker.materialize_dispatch_projections(session, event) is True
-    assert len(session.calls) == 4
+    assert len(session.calls) == 5
     assert "campaign_dispatch_idempotency_by_shard" in session.calls[0][0]
     assert "campaigns_by_tenant" in session.calls[1][0]
     assert "campaign_dispatch_by_campaign" in session.calls[2][0]
     assert "campaign_dispatch_by_id" in session.calls[3][0]
+    assert "campaign_delivery_analytics_by_tenant_day" in session.calls[4][0]
     assert "IF NOT EXISTS" in session.calls[2][0]
     assert "IF NOT EXISTS" in session.calls[3][0]
 
