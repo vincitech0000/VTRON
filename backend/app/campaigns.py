@@ -171,3 +171,27 @@ def launch_campaign(campaign_id: str, request: Request, user=Depends(current_use
         503,
         "Campaign dispatch is not enabled. Configure approved channel providers, per-channel consent enforcement, idempotent queueing and delivery webhooks first.",
     )
+
+@router.post("/campaigns/{campaign_id}/resume")
+def resume_campaign(campaign_id: str, request: Request, user=Depends(current_user)):
+    try:
+        cid = UUID(campaign_id)
+    except ValueError:
+        raise HTTPException(400, "Invalid campaign id")
+    session, tid = request.app.state.cassandra_session, _tenant(user)
+    row = session.execute(
+        "SELECT status,scheduled_at FROM campaigns_by_tenant WHERE tenant_id=%s AND campaign_id=%s",
+        (tid, cid),
+    ).one()
+    if not row:
+        raise HTTPException(404, "Campaign not found")
+    if row.status != "paused":
+        raise HTTPException(409, "Only paused campaigns can be resumed")
+    if row.scheduled_at is None or row.scheduled_at <= datetime.now(timezone.utc):
+        raise HTTPException(409, "The scheduled time has passed; choose a new schedule")
+    session.execute(
+        "UPDATE campaigns_by_tenant SET status=%s,updated_at=%s WHERE tenant_id=%s AND campaign_id=%s",
+        ("scheduled", datetime.now(timezone.utc), tid, cid),
+    )
+    return {"campaign_id": str(cid), "status": "scheduled", "dispatch_status": "not_dispatched"}
+
