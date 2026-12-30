@@ -10,6 +10,7 @@ from app.analytics import (
     list_analytics_report_runs,
     record_report_audit_event,
     report_delivery_error_code,
+    retry_analytics_report_run,
 )
 import app.analytics_report_worker as worker
 
@@ -172,3 +173,70 @@ def test_worker_records_failed_attempt_with_sanitized_error(monkeypatch):
     assert len(audit) == 2
     assert audit[-1][1][6] == "delivery_failed"
     assert "provider response contains private data" not in repr(session.calls)
+
+def test_owner_can_retry_failed_report_for_original_period():
+    tenant_id, report_id, run_id = uuid4(), uuid4(), uuid4()
+    started = datetime(2026, 12, 29, 9, tzinfo=timezone.utc)
+    scheduled_for = datetime(2026, 12, 29, 8, tzinfo=timezone.utc)
+
+    class RetrySession(HistorySession):
+        def execute(self, query, params=None):
+            self.calls.append((query, params))
+            if "FROM analytics_report_runs_by_tenant_month" in query:
+                return Rows(one=SimpleNamespace(
+                    report_id=report_id, scheduled_for=scheduled_for, status="failed"
+                ))
+            if "FROM analytics_report_schedules_by_tenant" in query:
+                return Rows(one=SimpleNamespace(enabled=False))
+            return Rows()
+
+    session = RetrySession()
+    result = retry_analytics_report_run(
+        str(run_id), request(session), date(2026, 12, 1),
+        user={"tenant_id": str(tenant_id), "user_id": str(uuid4()), "role": "owner"},
+    )
+    assert result["queued"] is True
+    assert result["trigger_type"] == "retry"
+    due_insert = next(
+        params for query, params in session.calls
+        if query.startswith("INSERT INTO analytics_report_schedule_due_by_shard")
+    )
+    assert due_insert[2] == report_id
+    assert due_insert[3] == tenant_id
+    assert due_insert[4] == scheduled_for
+    assert due_insert[6] == "retry"
+    audit = next(
+        params for query, params in session.calls
+        if query.startswith("INSERT INTO analytics_report_delivery_audit")
+    )
+    assert audit[6] == "retry_queued"
+
+
+def test_retry_rejects_non_failed_report_run():
+    tenant_id, run_id = uuid4(), uuid4()
+
+    class SentSession(HistorySession):
+        def execute(self, query, params=None):
+            self.calls.append((query, params))
+            if "FROM analytics_report_runs_by_tenant_month" in query:
+                return Rows(one=SimpleNamespace(
+                    report_id=uuid4(), scheduled_for=datetime.now(timezone.utc), status="sent"
+                ))
+            return Rows()
+
+    with pytest.raises(HTTPException) as caught:
+        retry_analytics_report_run(
+            str(run_id), request(SentSession()), date(2026, 12, 1),
+            user={"tenant_id": str(tenant_id), "user_id": str(uuid4()), "role": "owner"},
+        )
+    assert caught.value.status_code == 409
+
+
+def test_retry_requires_first_day_of_month():
+    with pytest.raises(HTTPException) as caught:
+        retry_analytics_report_run(
+            str(uuid4()), request(HistorySession()), date(2026, 12, 2),
+            user={"tenant_id": str(uuid4()), "user_id": str(uuid4()), "role": "owner"},
+        )
+    assert caught.value.status_code == 422
+
