@@ -154,6 +154,13 @@ def test_claimed_sender_rechecks_lease_preflight_and_records_provider_acceptance
     verifies = []
     registered = []
     sent = ProviderSendResult("re-message-1", datetime(2026, 12, 30, 12, 1, tzinfo=timezone.utc))
+    class IdempotentAdapter:
+        provider_name = "resend"
+        supports_idempotency = True
+        idempotency_window_seconds = 86400
+        def send_with_idempotency(self, request, idempotency_key):
+            return sent
+    adapter = IdempotentAdapter()
 
     monkeypatch.setattr(campaign_sender, "verify_dispatch_send_claim",
                         lambda *args, **kwargs: verifies.append(True) or True)
@@ -173,17 +180,22 @@ def test_claimed_sender_rechecks_lease_preflight_and_records_provider_acceptance
             self.calls.append((query, params))
             return SimpleNamespace(one=lambda: next(self.rows, None))
 
-    session = Session()
+    session = Session([
+        SimpleNamespace(applied=True),
+        SimpleNamespace(applied=True),
+        SimpleNamespace(applied=True),
+    ])
     result = campaign_sender.send_claimed_campaign_dispatch(
-        session, tenant, dispatch_id, claim, object(),
+        session, tenant, dispatch_id, claim, adapter,
         now=datetime(2026, 12, 30, 12, 0, tzinfo=timezone.utc),
     )
     assert result == sent
     assert len(verifies) == 2
     assert len(registered) == 1
-    assert "campaign_dispatch_by_id" in session.calls[0][0]
-    assert "campaign_dispatch_by_campaign" in session.calls[1][0]
-    assert session.calls[0][1][0] == "sent"
+    assert "campaign_provider_idempotency_windows_by_dispatch" in session.calls[0][0]
+    assert "campaign_dispatch_by_id" in session.calls[1][0]
+    assert "campaign_dispatch_by_campaign" in session.calls[2][0]
+    assert session.calls[1][1][0] == "sent"
 
 
 def test_claimed_sender_rejects_a_claim_for_another_tenant_or_dispatch():
