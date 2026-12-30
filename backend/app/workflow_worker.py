@@ -9,7 +9,7 @@ import logging
 import os
 import time
 from datetime import datetime, timedelta, timezone
-from uuid import NAMESPACE_URL, UUID, uuid5
+from uuid import NAMESPACE_URL, UUID, uuid1, uuid5
 
 from cassandra.auth import PlainTextAuthProvider
 from cassandra.cluster import Cluster
@@ -244,7 +244,7 @@ def process_trigger(session, event):
     for workflow in workflows:
         if workflow.status!="published" or workflow.trigger_type!=trigger_type:
             continue
-        candidate_run_id=__import__("uuid").uuid1()
+        candidate_run_id=uuid1()
         session.execute(
             "INSERT INTO workflow_trigger_runs_by_event (tenant_id,event_id,workflow_id,run_id,status,created_at) "
             "VALUES (%s,%s,%s,%s,%s,%s) IF NOT EXISTS",
@@ -277,6 +277,16 @@ def scheduler_loop(session, producer):
         now = datetime.now(timezone.utc)
         for shard in range(SHARDS):
             try:
+                pending = list(session.execute(
+                    "SELECT shard,created_at,event_id,payload_json FROM workflow_outbox_by_shard WHERE shard=%s LIMIT 100",
+                    (shard,),
+                ))
+                for item in pending:
+                    producer.send(TOPIC,key=str(item.event_id),value=json.loads(item.payload_json)).get(timeout=10)
+                    session.execute(
+                        "DELETE FROM workflow_outbox_by_shard WHERE shard=%s AND created_at=%s AND event_id=%s",
+                        (item.shard,item.created_at,item.event_id),
+                    )
                 rows = list(session.execute(
                     "SELECT shard,due_at,run_id,tenant_id,workflow_id FROM workflow_waits_by_shard WHERE shard=%s AND due_at<=%s LIMIT 100",
                     (shard,now),
