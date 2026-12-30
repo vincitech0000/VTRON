@@ -36,7 +36,10 @@ export default function AnalyticsPage(){
    try{
     const cr=await fetch(API+"/v1/analytics/campaign-delivery?days="+days,{headers:{Authorization:"Bearer "+token},cache:"no-store"});
     const cd=await cr.json().catch(()=>({}));
-    if(!cr.ok)throw new Error(cd.detail||"Campaign delivery analytics could not be loaded.");
+    if(!cr.ok){
+     const detail=cd.detail||"Campaign delivery analytics could not be loaded.";
+     throw new Error(cr.status===413?detail+" Choose a shorter date range.":detail+" Confirm the campaign delivery analytics migration has been applied.");
+    }
     setCampaignData(cd);
    }catch(e){
     setCampaignData(null);
@@ -69,7 +72,7 @@ export default function AnalyticsPage(){
   </>}
 
   <section className="analytics-section-head analytics-delivery-title"><div><h2>Campaign delivery analytics</h2><span>Delivery-state transitions recorded by VYTRON</span></div>{campaignData&&<small>{fmt(campaignData.scanned_events)} events scanned</small>}</section>
-  {campaignError&&<p className="analytics-error">{campaignError}. Apply <code>database/campaign_delivery_analytics.cql</code> to enable this report.</p>}
+  {campaignError&&<p className="analytics-error">{campaignError}</p>}
   {campaignData&&<>
    <section className="analytics-cards analytics-delivery-cards">
     {outcomeKeys.map(k=><article key={k}><span>{k.charAt(0).toUpperCase()+k.slice(1)}</span><b>{fmt(campaignData.totals[k])}</b></article>)}
@@ -90,7 +93,7 @@ export default function AnalyticsPage(){
    <div className="analytics-insight-grid">
     <section className="analytics-panel"><h2>Channel performance</h2><p>Outcome counts and delivered share of completed outcomes.</p><div className="analytics-table-wrap"><table className="analytics-table"><thead><tr><th>Channel</th><th>Sent</th><th>Delivered</th><th>Failed</th><th>Suppressed</th><th>Rate</th></tr></thead><tbody>{campaignData.channels.map(channel=><tr key={channel.channel}><td>{channel.channel}</td><td>{fmt(channel.sent)}</td><td>{fmt(channel.delivered)}</td><td>{fmt(channel.failed)}</td><td>{fmt(channel.suppressed)}</td><td>{(channel.delivered_rate*100).toFixed(1)}%</td></tr>)}</tbody></table></div></section>
     <section className="analytics-panel"><h2>Failure reasons</h2><p>Normalized categories only; raw provider messages are not exposed here.</p>
-     {campaignData.failure_reasons.length===0?<p className="analytics-empty">No failed dispatch transitions in this period.</p>:<div className="analytics-reason-list">{campaignData.failure_reasons.map(reason=><div key={reason.reason_code}><span>{reason.reason_code.replaceAll("_"," ")}</span><b>{fmt(reason.count)}</b></div>)}</div>}
+     {campaignData.failure_reasons.length===0?<p className="analytics-empty">No failed dispatch transitions in this period.</p>:<div className="analytics-reason-list">{campaignData.failure_reasons.map(reason=><div key={reason.reason_code}><span>{reason.reason_code.replace(/_/g," ")}</span><b>{fmt(reason.count)}</b></div>)}</div>}
     </section>
    </div>
 
