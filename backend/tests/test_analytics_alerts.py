@@ -11,6 +11,7 @@ from app.analytics_alerts import (
     alert_delivery_failure,
     alert_queue_delay,
     create_analytics_alert_rule,
+    delete_analytics_alert_rule,
     evaluate_metric_anomaly_rules,
 )
 
@@ -195,3 +196,36 @@ def test_metric_anomaly_compares_completed_day_to_prior_baseline():
     assert event_calls[0][7] == "warning"
     assert event_calls[0][11] == "30"
     assert event_calls[0][12] == "15.0"
+
+def test_delivery_retry_for_same_report_respects_cooldown():
+    tenant_id, report_id = uuid4(), uuid4()
+    now = datetime(2026, 12, 31, tzinfo=timezone.utc)
+    session = Session(
+        rules=[rule("delivery_failure", cooldown_seconds=900)],
+        previous=SimpleNamespace(last_triggered_at=now - timedelta(seconds=60)),
+    )
+    alert_delivery_failure(
+        session, tenant_id, report_id, uuid4(), "Weekly report", "smtp_connection", now=now
+    )
+    assert not any(
+        query.startswith("INSERT INTO analytics_alert_events_by_tenant_month")
+        or query.startswith("INSERT INTO notifications_by_tenant")
+        for query, _ in session.calls
+    )
+
+
+def test_deleting_last_alert_rule_removes_tenant_discovery_index():
+    tenant_id, rule_id = uuid4(), uuid4()
+    session = Session()
+    result = delete_analytics_alert_rule(
+        str(rule_id), request(session), owner(tenant_id)
+    )
+    assert result["deleted"] is True
+    assert any(
+        query.startswith("DELETE FROM analytics_alert_rules_by_tenant")
+        for query, _ in session.calls
+    )
+    assert any(
+        query.startswith("DELETE FROM analytics_alert_rule_tenants_by_shard")
+        for query, _ in session.calls
+    )
