@@ -19,7 +19,7 @@ Acceptance: a repeatable backfill produces the same profile cards after multiple
 
 ### Phase 2 — Campaign Studio
 - [x] Tenant-scoped campaign drafts, audience preview, timezone-aware scheduling and pause.
-- [x] Campaign draft/list/preview/schedule UI.
+- [x] Campaign draft/list/preview/schedule/pause/resume UI.
 - [x] Explicitly block launch until dispatch is safe.
 - [ ] Add consent records independently for WhatsApp, Telegram, Email and SMS.
 - [ ] Add audience segments and channel eligibility validation.
