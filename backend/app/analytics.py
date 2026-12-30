@@ -1800,7 +1800,7 @@ def list_analytics_report_runs(
     limit: int = Query(50, ge=1, le=REPORT_HISTORY_MAX_LIMIT),
     status: str | None = Query(None, pattern="^(running|sent|failed|retrying)$"),
     trigger_type: str | None = Query(None, pattern="^(scheduled|manual|retry)$"),
-    report_id: str | None = Query(None),
+    report_id: str | None = None,
     user=Depends(owner),
 ):
     """Return bounded, tenant-scoped report attempts with optional exact filters."""
