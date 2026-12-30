@@ -334,3 +334,29 @@ def test_old_sent_callback_cannot_downgrade_delivered_dispatch():
     assert update[0] == "delivered"
     query = next(query for query, _ in session.calls if isinstance(query, str) and query.startswith("UPDATE campaign_dispatch_by_id"))
     assert "delivered_at" not in query
+
+
+from app.campaign_dispatch import DispatchBlocked, schedule_dispatch_retry
+
+
+def test_retry_scheduler_uses_capped_exponential_backoff():
+    from datetime import timedelta
+    now = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    session = Session([])
+    due = schedule_dispatch_retry(
+        session, uuid4(), uuid4(), uuid4(), 3, "rate_limited", now
+    )
+    assert due == now + timedelta(seconds=120)
+    query, params = session.calls[0]
+    assert "campaign_dispatch_retry_by_shard" in query
+    assert params[1] == due
+    assert params[5] == 3
+
+
+def test_retry_scheduler_rejects_permanent_errors_and_exhausted_attempts():
+    session = Session([])
+    with pytest.raises(DispatchBlocked):
+        schedule_dispatch_retry(session, uuid4(), uuid4(), uuid4(), 1, "invalid_recipient")
+    with pytest.raises(DispatchBlocked):
+        schedule_dispatch_retry(session, uuid4(), uuid4(), uuid4(), 6, "timeout")
+    assert session.calls == []
