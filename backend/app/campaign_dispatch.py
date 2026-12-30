@@ -547,3 +547,46 @@ def apply_verified_delivery_event(session: Any, payload: dict[str, Any]) -> dict
         "dispatch_id": str(dispatch_id),
         "status": next_status,
     }
+
+
+# Bounded retry policy for transient provider failures. Permanent failures,
+# consent withdrawals, and missing configuration must never enter this queue.
+RETRY_BASE_SECONDS = 30
+RETRY_MAX_SECONDS = 3600
+RETRY_MAX_ATTEMPTS = 5
+
+
+def dispatch_retry_shard(tenant_id: UUID, dispatch_id: UUID, shard_count: int = IDEMPOTENCY_SHARDS) -> int:
+    raw = f"{tenant_id}:{dispatch_id}:retry".encode("utf-8")
+    return int(hashlib.sha256(raw).hexdigest()[:8], 16) % shard_count
+
+
+def schedule_dispatch_retry(
+    session: Any,
+    tenant_id: UUID,
+    campaign_id: UUID,
+    dispatch_id: UUID,
+    attempt_count: int,
+    error_code: str,
+    now: datetime | None = None,
+) -> datetime:
+    """Schedule a transient failure with capped exponential backoff.
+
+    Caller must classify the provider error as transient and must have already
+    rechecked tenant ownership, consent, and campaign state.
+    """
+    if attempt_count < 1 or attempt_count > RETRY_MAX_ATTEMPTS:
+        raise DispatchBlocked("Dispatch retry limit reached")
+    if error_code not in {"rate_limited", "timeout", "provider_unavailable", "temporary_network_error"}:
+        raise DispatchBlocked("This provider error is not retryable")
+    delay = min(RETRY_BASE_SECONDS * (2 ** (attempt_count - 1)), RETRY_MAX_SECONDS)
+    scheduled_at = (now or datetime.now(timezone.utc)) + __import__("datetime").timedelta(seconds=delay)
+    shard = dispatch_retry_shard(tenant_id, dispatch_id)
+    session.execute(
+        "INSERT INTO campaign_dispatch_retry_by_shard "
+        "(shard,due_at,tenant_id,campaign_id,dispatch_id,attempt_count,error_code,created_at) "
+        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s)",
+        (shard, scheduled_at, tenant_id, campaign_id, dispatch_id, attempt_count, error_code,
+         now or datetime.now(timezone.utc)),
+    )
+    return scheduled_at
