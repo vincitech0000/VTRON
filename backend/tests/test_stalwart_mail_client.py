@@ -129,6 +129,10 @@ def test_mail_event_ticket_is_signed_and_expires(monkeypatch):
     raw,signature=ticket.split(".",1)
     with pytest.raises(HTTPException):
         _verify_event_ticket(raw+"x."+signature)
+    monkeypatch.setattr("app.stalwart_mail_client.time.time", lambda: 4_000_000_000)
+    with pytest.raises(HTTPException) as exc:
+        _verify_event_ticket(ticket)
+    assert exc.value.status_code == 401
 
 
 def test_mail_event_ticket_requires_server_signing_secret(monkeypatch):
@@ -177,3 +181,20 @@ def test_jmap_event_stream_rejects_advertised_cross_origin_url():
     client=JmapClient("https://mail.example.test","box@example.test","secret",opener=opener)
     with pytest.raises(MailError,match="untrusted"):
         list(client.event_stream())
+
+
+
+def test_event_ticket_endpoint_requires_active_tenant_mailbox_and_returns_short_lived_ticket(monkeypatch):
+    from app.stalwart_mail_client import create_mail_events_ticket
+    tenant,mid=uuid4(),uuid4(); email="owner@example.test"; u=user(tenant)
+    s=Session(tenant,mid,email,"stalwart-acc")
+    fake=FakeClient(email,"secret")
+    monkeypatch.setenv("VYTRON_MAIL_SESSION_KEY",Fernet.generate_key().decode())
+    monkeypatch.setenv("VYTRON_TOKEN_SECRET","x"*48)
+    cookie=_seal({"tenant_id":str(tenant),"user_id":u["user_id"],"email":email,
+                  "password":"secret","account_id":"stalwart-acc"})
+    result=create_mail_events_ticket(make_req(s,lambda *_:fake,cookie),u)
+    claims=_verify_event_ticket(result["ticket"])
+    assert result["expires_in"]==20*60
+    assert claims["tenant_id"]==str(tenant)
+    assert claims["account_id"]=="stalwart-acc"
