@@ -272,12 +272,13 @@ def campaign_delivery_operations(
     pending = 0
     stale = 0
     processed = 0
+    terminal = 0
     errors = 0
     attempts = 0
     items = []
     for dispatch in dispatches:
         events = list(session.execute(
-            "SELECT provider_event_id,event_type,occurred_at,received_at,processed,attempts,last_error "
+            "SELECT provider_event_id,event_type,occurred_at,received_at,processed,terminal,attempts,last_error "
             "FROM campaign_delivery_event_processing_by_dispatch "
             "WHERE tenant_id=%s AND dispatch_id=%s",
             (tid, dispatch.dispatch_id),
@@ -294,8 +295,11 @@ def campaign_delivery_operations(
             )
             attempts += event_attempts
             is_processed = bool(event.processed)
+            is_terminal = bool(getattr(event, "terminal", False))
             if is_processed:
                 processed += 1
+            elif is_terminal:
+                terminal += 1
             else:
                 pending += 1
             last_error = str(event.last_error)[:500] if event.last_error else None
@@ -304,7 +308,7 @@ def campaign_delivery_operations(
             received_at = getattr(event, "received_at", None) or event.occurred_at
             if received_at and received_at.tzinfo is None:
                 received_at = received_at.replace(tzinfo=timezone.utc)
-            is_stale = not is_processed and received_at and received_at < stale_before
+            is_stale = not is_processed and not is_terminal and received_at and received_at < stale_before
             if is_stale:
                 stale += 1
             active_until = getattr(claim, "lease_until", None) if claim else None
@@ -320,7 +324,13 @@ def campaign_delivery_operations(
                 "occurred_at": event.occurred_at.isoformat() if event.occurred_at else None,
                 "received_at": received_at.isoformat() if received_at else None,
                 "processed": is_processed,
-                "state": "processed" if is_processed else ("stale" if is_stale else "pending"),
+                "terminal": is_terminal,
+                "state": (
+                    "processed" if is_processed
+                    else "dead_letter" if is_terminal
+                    else "stale" if is_stale
+                    else "pending"
+                ),
                 "attempts": event_attempts,
                 "last_error": last_error,
                 "lease_owner": getattr(claim, "worker_id", None) if active_until else None,
@@ -341,9 +351,10 @@ def campaign_delivery_operations(
         "campaign_channel": campaign.channel,
         "campaign_status": campaign.status,
         "dispatch_count": len(dispatches),
-        "callback_event_count": processed + pending,
+        "callback_event_count": processed + pending + terminal,
         "processed_events": processed,
         "pending_events": pending,
+        "terminal_events": terminal,
         "stale_events": stale,
         "events_with_errors": errors,
         "total_processing_attempts": attempts,
