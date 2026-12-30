@@ -176,6 +176,7 @@ CREATE TABLE IF NOT EXISTS vytron.campaign_delivery_event_processing_by_dispatch
   tenant_id uuid, dispatch_id uuid, provider_event_id text,
   provider text, event_type text, occurred_at timestamp, received_at timestamp,
   processed boolean, terminal boolean, attempts int, last_error text,
+  payload_json text, replay_count int, last_replayed_at timestamp,
   PRIMARY KEY ((tenant_id, dispatch_id), provider_event_id)
 );
 
@@ -187,6 +188,24 @@ CREATE TABLE IF NOT EXISTS vytron.campaign_delivery_event_claims_by_dispatch (
 );
 
 -- Due-time index for capped exponential retries of transient provider failures.
+
+
+-- Durable owner-requested callback replay commands and operator audit history.
+CREATE TABLE IF NOT EXISTS vytron.campaign_delivery_replay_requests_by_shard (
+  shard int, replay_id timeuuid, tenant_id uuid, campaign_id uuid, dispatch_id uuid,
+  provider_event_id text, payload_json text, requested_by uuid, reason text,
+  requested_at timestamp, worker_id text, lease_token uuid, lease_until timestamp,
+  attempts int, last_error text,
+  PRIMARY KEY ((shard), replay_id)
+) WITH CLUSTERING ORDER BY (replay_id ASC);
+
+CREATE TABLE IF NOT EXISTS vytron.campaign_delivery_replay_history_by_dispatch (
+  tenant_id uuid, dispatch_id uuid, replay_id timeuuid, provider_event_id text,
+  requested_by uuid, reason text, requested_at timestamp, status text,
+  completed_at timestamp, outcome text, last_error text,
+  PRIMARY KEY ((tenant_id, dispatch_id), replay_id)
+) WITH CLUSTERING ORDER BY (replay_id DESC);
+
 CREATE TABLE IF NOT EXISTS vytron.campaign_dispatch_retry_by_shard (
   shard int, due_at timestamp, tenant_id uuid, campaign_id uuid,
   dispatch_id uuid, attempt_count int, error_code text, created_at timestamp,
