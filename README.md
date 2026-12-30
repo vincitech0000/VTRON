@@ -8,7 +8,7 @@ Multi-tenant customer engagement platform. Cassandra is the operational source o
 - First-owner bootstrap protected by an operator secret.
 - PBKDF2-HMAC-SHA256 password hashing; short-lived HMAC-signed bearer tokens.
 - Email OTP login with 10-minute expiry and a five-attempt limit. OTPs are stored as salted hashes; SMTP must be configured.
-- Tenant-scoped CRUD API for contacts, deals, tasks, campaigns, templates and tags.
+- Tenant-scoped CRUD API for contacts, deals, tasks, campaigns, templates and tags.\n- Cassandra-backed shared inbox: conversation creation/list/detail, status/priority/assignee updates, and chronological message history across WhatsApp, Telegram, email, SMS and webchat channels.\n- Outbound message records are explicitly marked `not_dispatched` until an authorized channel provider adapter is configured; no fake delivery success.
 - Owner-only audit feed and role checks on privileged operations.
 - Existing frontend remains an initial dashboard shell and is not yet fully connected to these APIs.
 
@@ -25,7 +25,7 @@ Bootstrap first owner with POST `/v1/auth/bootstrap`:
 ```
 Then POST `/v1/auth/login`, read the email OTP and POST `/v1/auth/verify-otp`. Use returned bearer token in `Authorization: Bearer <token>`.
 
-CRUD resources: `/v1/contacts`, `/v1/deals`, `/v1/tasks`, `/v1/campaigns`, `/v1/templates`, `/v1/tags`. JSON bodies use `{"data":{...}}`.
+CRUD resources: `/v1/contacts`, `/v1/deals`, `/v1/tasks`, `/v1/campaigns`, `/v1/templates`, `/v1/tags`. JSON bodies use `{"data":{...}}`.\n\nInbox API: `GET/POST /v1/inbox/conversations`, `GET/PATCH /v1/inbox/conversations/{id}`, `GET/POST /v1/inbox/conversations/{id}/messages`. Conversation list queries use a `bucket=YYYY-MM` month and optional `status` filter. Message history is partitioned by tenant and conversation. Provider delivery, inbound webhooks and attachments are not yet connected.
 
 ## Not production-certified / remaining
 Frontend integration, inbox and message persistence, channel provider callbacks, campaign dispatch/workers, rate limiting, refresh/revocation, invitations and full RBAC, schema migrations, Kafka, Redis, MinIO, observability, backups/restore drills, TLS and production Cassandra NetworkTopologyStrategy remain. Meta/Telegram/email provider credentials and approvals are external prerequisites. Dev Compose uses SimpleStrategy/RF=1; never expose it publicly or use it for production records.
