@@ -53,7 +53,7 @@ def prepare_campaign_dispatch_attempt(
 ) -> PreparedCampaignDispatch:
     """Revalidate every dispatch gate and build a request without sending it."""
     dispatch = session.execute(
-        "SELECT campaign_id,contact_id,channel,status,attempt_count,template_id "
+        "SELECT campaign_id,contact_id,channel,status,attempt_count "
         "FROM campaign_dispatch_by_id WHERE tenant_id=%s AND dispatch_id=%s",
         (tenant_id, dispatch_id),
     ).one()
@@ -86,8 +86,6 @@ def prepare_campaign_dispatch_attempt(
         raise DispatchBlocked("Campaign content is invalid") from exc
     if not isinstance(content, dict):
         raise DispatchBlocked("Campaign content must be an object")
-    if dispatch.template_id and not content.get("template_id"):
-        content["template_id"] = str(dispatch.template_id)
     template = check_approved_template(session, tenant_id, dispatch.channel, content)
     if not template.eligible or not template.template_id:
         raise DispatchBlocked("Campaign template is not eligible: " + str(template.reason))
