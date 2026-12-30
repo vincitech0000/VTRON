@@ -531,6 +531,67 @@ def _load_alert_events_for_analytics(session, tenant_id, days, now, per_month_li
     return events, scan_truncated
 
 
+
+def load_alert_events_for_period(session, tenant_id, start_date, end_date, per_month_limit=MAX_ALERT_HISTORY_LIMIT):
+    """Load a bounded alert cohort for an explicit inclusive UTC date range."""
+    start = datetime.combine(start_date, datetime.min.time(), tzinfo=timezone.utc)
+    end_exclusive = datetime.combine(end_date + timedelta(days=1), datetime.min.time(), tzinfo=timezone.utc)
+    month = _report_month(start)
+    last_month = _report_month(end_exclusive - timedelta(microseconds=1))
+    months = []
+    while month <= last_month:
+        months.append(month)
+        month = _month_offset(month, 1)
+
+    columns = (
+        "event_id,rule_id,rule_name,alert_type,severity,title,occurred_at,status,"
+        "acknowledged_at,resolved_at,escalation_at,escalated_at,escalation_channels,"
+        "delivery_channels,ack_sla_seconds,resolution_sla_seconds"
+    )
+    events = []
+    scan_truncated = False
+    for event_month in months:
+        rows = list(session.execute(
+            f"SELECT {columns} FROM analytics_alert_events_by_tenant_month "
+            "WHERE tenant_id=%s AND event_month=%s LIMIT %s",
+            (tenant_id, event_month, per_month_limit),
+        ))
+        if len(rows) >= per_month_limit:
+            scan_truncated = True
+        for row in rows:
+            created = getattr(row, "occurred_at", None)
+            if created is None:
+                continue
+            created = created.replace(tzinfo=timezone.utc) if created.tzinfo is None else created.astimezone(timezone.utc)
+            if created < start or created >= end_exclusive:
+                continue
+
+            def as_utc(value):
+                if value is None:
+                    return None
+                return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
+
+            events.append({
+                "event_id": str(row.event_id),
+                "rule_id": str(row.rule_id),
+                "rule_name": row.rule_name,
+                "alert_type": row.alert_type,
+                "severity": row.severity,
+                "title": getattr(row, "title", "") or "",
+                "status": getattr(row, "status", None) or "open",
+                "_occurred_at": created,
+                "acknowledged_at": as_utc(getattr(row, "acknowledged_at", None)),
+                "resolved_at": as_utc(getattr(row, "resolved_at", None)),
+                "escalation_at": as_utc(getattr(row, "escalation_at", None)),
+                "escalated_at": as_utc(getattr(row, "escalated_at", None)),
+                "delivery_channels": getattr(row, "delivery_channels", "in_app"),
+                "escalation_channels": getattr(row, "escalation_channels", None),
+                "ack_sla_seconds": getattr(row, "ack_sla_seconds", None),
+                "resolution_sla_seconds": getattr(row, "resolution_sla_seconds", None),
+            })
+    events.sort(key=lambda item: item["_occurred_at"])
+    return events, scan_truncated
+
 def build_alert_analytics(events, now, days, scan_truncated=False):
     status_counts = {"open": 0, "acknowledged": 0, "resolved": 0}
     type_counts = {}
