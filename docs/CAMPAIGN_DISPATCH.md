@@ -310,3 +310,20 @@ campaign, contact, channel and deterministic idempotency key, confirms the
 campaign belongs to the same tenant and channel, and recreates both query
 projections with `IF NOT EXISTS`. Existing progress is never reset. Invalid
 or incomplete events are ignored and never sent.
+
+
+### Provider idempotency expiry protection
+
+The `campaign_provider_idempotency_windows_by_dispatch` table records the
+first attempt timestamp, provider identity, exact idempotency key and declared
+replay-window length before any external request. An adapter must explicitly
+declare `idempotency_window_seconds`; the Resend adapter declares 24 hours.
+Retries reuse the original recorded window and fail closed once it expires.
+The window begins conservatively before the first network request, so a crash
+before submission can shorten the usable retry period but cannot extend it
+past the provider's guarantee. Expired retries are marked failed for manual
+reconciliation; they are never automatically resubmitted with an expired key.
+
+Existing installations apply `database/campaign_provider_idempotency_windows.cql`
+after `database/campaign_send_claims.cql`. Fresh installs receive the same
+table from `database/schema.cql`.
