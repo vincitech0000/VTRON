@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+from decimal import Decimal
 from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from .auth import current_user
@@ -11,8 +12,10 @@ def _json_row(row):
     result = {}
     for key in row._fields:
         value = getattr(row, key)
-        if isinstance(value, (UUID, datetime)):
+        if isinstance(value, (UUID, datetime, Decimal)):
             value = str(value)
+        elif isinstance(value, set):
+            value = sorted(value)
         result[key] = value
     return result
 
