@@ -438,3 +438,23 @@ send a message, retry an outbound campaign or rewind a Kafka offset. Replays
 remain bounded by the existing callback retry policy; another terminal failure
 is visible in Operations and can be reviewed by an owner again. Replay history
 records the requesting owner, reason, requested time and outcome.
+
+
+
+## Exporting delivery operations
+
+Workspace owners can download a CSV page from
+`GET /v1/campaigns/{campaign_id}/delivery-operations.csv`. The export is
+scoped to the authenticated tenant and campaign, and accepts the same
+`state` filter as the Operations endpoint plus an `offset`. Each request
+exports at most 500 callback rows; use the returned row totals in the
+Operations view and move through offsets for larger histories. The export
+includes callback state, provider event and dispatch identifiers, timestamps,
+attempt and replay counts, active lease details, last error and replay
+history. Values beginning with spreadsheet formula characters are escaped
+before writing the CSV. Responses are marked `no-store`.
+
+This is an owner-only diagnostic export of callback-processing records. It
+does not export contact lists, recipient message content or provider secrets,
+and it never sends or replays a message. The same campaign dispatch and
+callback diagnostics size limits apply to the export.
