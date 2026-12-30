@@ -52,3 +52,39 @@ provider-message-to-dispatch correlation, state transition processing, and
 provider-specific signature adapters are still required before callbacks can
 change delivery status. Never accept a callback based only on its JSON body or
 provider message ID.
+
+
+## Delivery-state processor and worker
+
+The delivery-state migration is `database/campaign_delivery_state.cql`. It adds
+tenant/provider-scoped provider-message correlation and a per-dispatch callback
+processing ledger. Apply it after `campaign_dispatch.cql` and
+`campaign_dispatch_queue.cql`; fresh installations receive the same tables
+from `database/schema.cql`.
+
+When a provider adapter accepts a message, it must persist the returned provider
+message ID with `register_provider_message()`. The delivery worker relays
+durable Cassandra outbox records to Kafka, then applies only normalized
+`campaign.delivery.webhook.received` envelopes. Raw webhook requests must
+first pass the provider adapter's signature verification and
+`reserve_verified_webhook_event()`.
+
+Delivery callbacks are correlated by tenant, provider, and provider message ID.
+The processing ledger stays pending until the dispatch projections are updated,
+so a worker restart can replay an interrupted callback. Duplicate callbacks
+are ignored after completion. Delivery states are monotonic: an older `sent`
+callback cannot replace `delivered`, while a later `delivered` callback can
+correct a prior provider `failed` state.
+
+The Docker Compose service is `campaign-delivery-worker`. It is isolated from
+the API and workflow worker. The worker does not send messages; no provider
+adapter or real outbound sender is included. Unrecognized outbox events are
+published for other Kafka consumer groups and ignored by this delivery
+processor.
+
+The worker currently uses a single-process-per-consumer-group relay pattern.
+For multi-replica outbox relaying, add a Cassandra lease/claim protocol before
+scaling this service horizontally. Provider adapters must register provider
+message IDs after acceptance; provider credentials and public webhook routes
+remain unconfigured. Cassandra LWT behavior and end-to-end Kafka/Cassandra
+recovery still require integration testing against a real cluster.
