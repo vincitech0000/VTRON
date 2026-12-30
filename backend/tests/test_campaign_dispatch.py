@@ -590,6 +590,10 @@ def test_delivery_event_failure_persists_error_and_bounded_retry_delay():
         now + timedelta(seconds=60), 3,
     )
     session = Session([
+        SimpleNamespace(
+            lease_token=claim.lease_token,
+            lease_until=claim.lease_until,
+        ),
         SimpleNamespace(applied=True),
         None,
     ])
@@ -642,6 +646,7 @@ def test_prepare_delivery_event_reserves_pending_ledger_and_history_once(monkeyp
         "dispatch_id": dispatch,
         "provider_event_id": "svix-event-1",
         "processed": False,
+        "terminal": False,
         "campaign_id": campaign,
     }
     batch = session.calls[2][0]
