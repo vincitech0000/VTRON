@@ -1,3 +1,4 @@
+from datetime import datetime
 from types import SimpleNamespace
 from uuid import uuid4
 import pytest
@@ -12,7 +13,7 @@ class Session:
 
 def test_mark_read_is_scoped_to_current_user():
     tid,uid,nid=uuid4(),uuid4(),uuid4()
-    created=__import__("datetime").datetime.datetime(2026,12,30)
+    created=datetime(2026,12,30)
     s=Session(SimpleNamespace(created_at=created))
     req=SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(cassandra_session=s)))
     result=mark_notification_read(str(nid),req,{"tenant_id":str(tid),"user_id":str(uid)})
