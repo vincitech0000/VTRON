@@ -218,6 +218,7 @@ def process_due_report(session, due_row, now=None):
 def poll_due_reports_once(session, now=None, limit=100):
     now = now or datetime.now(timezone.utc)
     processed = 0
+    queue_alert_checked = set()
     for shard in range(REPORT_SHARDS):
         rows = list(session.execute(
             "SELECT shard,next_run_at,report_id,tenant_id,scheduled_for,attempts,trigger_type "
@@ -230,7 +231,8 @@ def poll_due_reports_once(session, now=None, limit=100):
             if due_at.tzinfo is None:
                 due_at = due_at.replace(tzinfo=timezone.utc)
             lag_seconds = max(0, int((now - due_at).total_seconds()))
-            if lag_seconds:
+            if lag_seconds and row.tenant_id not in queue_alert_checked:
+                queue_alert_checked.add(row.tenant_id)
                 try:
                     alert_queue_delay(session, row.tenant_id, lag_seconds, now=now)
                 except Exception:
@@ -341,21 +343,24 @@ def main():
     environment_id = os.getenv("VYTRON_ENVIRONMENT_ID", "default")[:80]
     poll_seconds = max(5, int(os.getenv("VYTRON_REPORT_POLL_SECONDS", "30")))
     log.info("VYTRON scheduled analytics report worker started")
+    last_anomaly_evaluation_day = None
     try:
         while True:
             now = datetime.now(timezone.utc)
             try:
                 count = poll_due_reports_once(session, now=now)
                 expired = purge_expired_report_files_once(session, now=now)
-                try:
-                    anomaly_result = evaluate_metric_anomaly_alerts_once(session, now=now)
-                    if anomaly_result["evaluated"]:
-                        log.info(
-                            "Evaluated analytics anomaly rules for %s tenant(s)",
-                            anomaly_result["evaluated"],
-                        )
-                except Exception:
-                    log.exception("Analytics anomaly evaluation failed")
+                if last_anomaly_evaluation_day != now.date():
+                    try:
+                        anomaly_result = evaluate_metric_anomaly_alerts_once(session, now=now)
+                        last_anomaly_evaluation_day = now.date()
+                        if anomaly_result["evaluated"]:
+                            log.info(
+                                "Evaluated analytics anomaly rules for %s tenant(s)",
+                                anomaly_result["evaluated"],
+                            )
+                    except Exception:
+                        log.exception("Analytics anomaly evaluation failed")
                 session.execute(
                     "INSERT INTO analytics_report_worker_heartbeat_by_environment "
                     "(environment_id,last_seen_at,last_success_at,last_error_code,processed_count,expired_files_count) "
