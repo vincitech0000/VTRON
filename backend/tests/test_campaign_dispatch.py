@@ -589,7 +589,7 @@ def test_delivery_event_failure_persists_error_and_bounded_retry_delay():
         tenant, dispatch, "event-1", "worker-a", uuid4(),
         now + timedelta(seconds=60), 3,
     )
-    session = Session([SimpleNamespace(applied=True)])
+    session = Session([None, SimpleNamespace(applied=True)])
     retry_at = defer_delivery_event_claim(
         session, claim, "temporary projection error", now=now
     )
