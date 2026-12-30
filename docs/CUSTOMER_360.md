@@ -9,6 +9,7 @@ Customer 360 is a tenant-scoped contact profile that combines the canonical cont
 - Requires the existing VYTRON bearer token.
 - The contact lookup is scoped by the authenticated tenant.
 - `limit` is bounded to 1–200 and applies to each related collection.
+- Activity uses Cassandra paging state: pass the returned `activity_next_cursor` as `activity_cursor` to load the next page. Cursors are opaque and should not be modified.
 - Returns `contact`, `deals`, `tasks`, `conversations`, and `activity`.
 - Invalid IDs return 400; a contact outside the current tenant returns 404.
 
