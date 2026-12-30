@@ -177,3 +177,10 @@ CREATE TABLE IF NOT EXISTS vytron.campaign_delivery_event_processing_by_dispatch
   provider text, event_type text, occurred_at timestamp, processed boolean,
   PRIMARY KEY ((tenant_id, dispatch_id), provider_event_id)
 );
+
+-- Due-time index for capped exponential retries of transient provider failures.
+CREATE TABLE IF NOT EXISTS vytron.campaign_dispatch_retry_by_shard (
+  shard int, due_at timestamp, tenant_id uuid, campaign_id uuid,
+  dispatch_id uuid, attempt_count int, error_code text, created_at timestamp,
+  PRIMARY KEY ((shard), due_at, tenant_id, dispatch_id)
+) WITH CLUSTERING ORDER BY (due_at ASC);
