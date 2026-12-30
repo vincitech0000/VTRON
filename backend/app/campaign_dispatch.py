@@ -509,7 +509,242 @@ def withdraw_email_consent_for_complaint(
     return bool(getattr(result, "applied", False))
 
 
-def apply_verified_delivery_event(session: Any, payload: dict[str, Any]) -> dict[str, Any]:
+DELIVERY_EVENT_LEASE_SECONDS = 60
+DELIVERY_EVENT_RETRY_BASE_SECONDS = 5
+DELIVERY_EVENT_RETRY_MAX_SECONDS = 300
+
+
+@dataclass(frozen=True)
+class DeliveryEventClaim:
+    tenant_id: UUID
+    dispatch_id: UUID
+    provider_event_id: str
+    worker_id: str
+    lease_token: UUID
+    lease_until: datetime
+    attempts: int
+
+
+def prepare_delivery_event_processing_record(
+    session: Any,
+    payload: dict[str, Any],
+) -> dict[str, Any]:
+    """Resolve the dispatch and durably create the pending event ledger row.
+
+    This phase is safe to run concurrently. The processing-row LWT is the
+    uniqueness gate; the event history row is appended in the same
+    same-partition conditional batch only by the first reserver.
+    """
+    try:
+        tenant_id = UUID(str(payload["tenant_id"]))
+        provider = str(payload["provider"])
+        provider_event_id = str(payload["provider_event_id"])
+        provider_message_id = str(payload["provider_message_id"])
+        occurred_at = datetime.fromisoformat(
+            str(payload["occurred_at"]).replace("Z", "+00:00")
+        )
+    except (KeyError, ValueError, TypeError) as exc:
+        raise DispatchBlocked("Malformed verified delivery event") from exc
+    normalized = str(payload.get("delivery_event_type", "")).casefold()
+    if normalized not in DELIVERY_EVENT_STATUS:
+        raise DispatchBlocked("Unsupported provider delivery event type")
+    if not provider or not provider_event_id or not provider_message_id:
+        raise DispatchBlocked("Verified delivery event is missing its provider identity")
+
+    mapping = session.execute(
+        "SELECT dispatch_id,campaign_id FROM provider_message_dispatch_by_provider "
+        "WHERE tenant_id=%s AND provider=%s AND provider_message_id=%s",
+        (tenant_id, provider, provider_message_id),
+    ).one()
+    if not mapping:
+        raise DispatchBlocked("Provider message is not correlated to a VYTRON dispatch")
+    dispatch_id = mapping.dispatch_id
+    event_key = (tenant_id, dispatch_id, provider_event_id)
+    existing = session.execute(
+        "SELECT processed FROM campaign_delivery_event_processing_by_dispatch "
+        "WHERE tenant_id=%s AND dispatch_id=%s AND provider_event_id=%s",
+        event_key,
+    ).one()
+    if not existing:
+        event_batch = BatchStatement()
+        event_batch.add(
+            "INSERT INTO campaign_delivery_event_processing_by_dispatch "
+            "(tenant_id,dispatch_id,provider_event_id,provider,event_type,occurred_at,processed,attempts,last_error) "
+            "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s) IF NOT EXISTS",
+            (
+                tenant_id, dispatch_id, provider_event_id, provider, normalized,
+                occurred_at, False, 0, None,
+            ),
+        )
+        event_batch.add(
+            "INSERT INTO campaign_delivery_events_by_dispatch "
+            "(tenant_id,dispatch_id,event_id,event_type,provider,provider_event_id,payload_json,occurred_at) "
+            "VALUES (%s,%s,%s,%s,%s,%s,%s,%s)",
+            (
+                tenant_id, dispatch_id, uuid1(), normalized, provider,
+                provider_event_id,
+                json.dumps(payload, separators=(",", ":"), sort_keys=True),
+                occurred_at,
+            ),
+        )
+        session.execute(event_batch).one()
+        existing = session.execute(
+            "SELECT processed FROM campaign_delivery_event_processing_by_dispatch "
+            "WHERE tenant_id=%s AND dispatch_id=%s AND provider_event_id=%s",
+            event_key,
+        ).one()
+    if not existing:
+        raise DispatchBlocked("Delivery event processing record could not be reserved")
+    return {
+        "tenant_id": tenant_id,
+        "dispatch_id": dispatch_id,
+        "provider_event_id": provider_event_id,
+        "processed": bool(existing.processed),
+        "campaign_id": mapping.campaign_id,
+    }
+
+
+def claim_delivery_event_processing(
+    session: Any,
+    tenant_id: UUID,
+    dispatch_id: UUID,
+    provider_event_id: str,
+    worker_id: str,
+    now: datetime | None = None,
+    lease_seconds: int = DELIVERY_EVENT_LEASE_SECONDS,
+) -> DeliveryEventClaim | None:
+    """Claim one pending event; concurrent workers and unexpired leases are excluded."""
+    if not worker_id or len(worker_id) > 160:
+        raise ValueError("worker_id must be between 1 and 160 characters")
+    if lease_seconds < 5 or lease_seconds > 900:
+        raise ValueError("lease_seconds must be between 5 and 900")
+    current_time = now or datetime.now(timezone.utc)
+    processing = session.execute(
+        "SELECT processed FROM campaign_delivery_event_processing_by_dispatch "
+        "WHERE tenant_id=%s AND dispatch_id=%s AND provider_event_id=%s",
+        (tenant_id, dispatch_id, provider_event_id),
+    ).one()
+    if not processing or bool(processing.processed):
+        return None
+
+    existing = session.execute(
+        "SELECT lease_token,lease_until,attempts FROM campaign_delivery_event_claims_by_dispatch "
+        "WHERE tenant_id=%s AND dispatch_id=%s AND provider_event_id=%s",
+        (tenant_id, dispatch_id, provider_event_id),
+    ).one()
+    lease_token = uuid4()
+    lease_until = current_time + timedelta(seconds=lease_seconds)
+    if not existing:
+        result = session.execute(
+            "INSERT INTO campaign_delivery_event_claims_by_dispatch "
+            "(tenant_id,dispatch_id,provider_event_id,worker_id,lease_token,lease_until,claimed_at,attempts) "
+            "VALUES (%s,%s,%s,%s,%s,%s,%s,%s) IF NOT EXISTS",
+            (
+                tenant_id, dispatch_id, provider_event_id, worker_id, lease_token,
+                lease_until, current_time, 1,
+            ),
+        ).one()
+        attempts = 1
+    else:
+        old_until = existing.lease_until
+        if old_until is not None and old_until > current_time:
+            return None
+        old_token = existing.lease_token
+        attempts = int(existing.attempts or 0) + 1
+        result = session.execute(
+            "UPDATE campaign_delivery_event_claims_by_dispatch "
+            "SET worker_id=%s,lease_token=%s,lease_until=%s,claimed_at=%s,attempts=%s "
+            "WHERE tenant_id=%s AND dispatch_id=%s AND provider_event_id=%s "
+            "IF lease_token=%s AND lease_until=%s",
+            (
+                worker_id, lease_token, lease_until, current_time, attempts,
+                tenant_id, dispatch_id, provider_event_id, old_token, old_until,
+            ),
+        ).one()
+    if not bool(getattr(result, "applied", False)):
+        return None
+    return DeliveryEventClaim(
+        tenant_id, dispatch_id, provider_event_id, worker_id,
+        lease_token, lease_until, attempts,
+    )
+
+
+def verify_delivery_event_claim(
+    session: Any,
+    claim: DeliveryEventClaim,
+    now: datetime | None = None,
+) -> bool:
+    current_time = now or datetime.now(timezone.utc)
+    row = session.execute(
+        "SELECT lease_token,lease_until FROM campaign_delivery_event_claims_by_dispatch "
+        "WHERE tenant_id=%s AND dispatch_id=%s AND provider_event_id=%s",
+        (claim.tenant_id, claim.dispatch_id, claim.provider_event_id),
+    ).one()
+    return bool(
+        row
+        and row.lease_token == claim.lease_token
+        and row.lease_until is not None
+        and row.lease_until > current_time
+    )
+
+
+def complete_delivery_event_claim(
+    session: Any,
+    claim: DeliveryEventClaim,
+    now: datetime | None = None,
+) -> bool:
+    """Release a successfully processed claim after the processing row is complete."""
+    result = session.execute(
+        "DELETE FROM campaign_delivery_event_claims_by_dispatch "
+        "WHERE tenant_id=%s AND dispatch_id=%s AND provider_event_id=%s IF lease_token=%s",
+        (
+            claim.tenant_id, claim.dispatch_id, claim.provider_event_id,
+            claim.lease_token,
+        ),
+    ).one()
+    return bool(getattr(result, "applied", False))
+
+
+def defer_delivery_event_claim(
+    session: Any,
+    claim: DeliveryEventClaim,
+    error: str,
+    now: datetime | None = None,
+) -> datetime | None:
+    """Persist failure details and hold the row through bounded exponential backoff."""
+    current_time = now or datetime.now(timezone.utc)
+    delay = min(
+        DELIVERY_EVENT_RETRY_BASE_SECONDS * (2 ** max(0, claim.attempts - 1)),
+        DELIVERY_EVENT_RETRY_MAX_SECONDS,
+    )
+    retry_at = current_time + timedelta(seconds=delay)
+    session.execute(
+        "UPDATE campaign_delivery_event_processing_by_dispatch "
+        "SET attempts=%s,last_error=%s "
+        "WHERE tenant_id=%s AND dispatch_id=%s AND provider_event_id=%s",
+        (
+            claim.attempts, str(error)[:1000], claim.tenant_id,
+            claim.dispatch_id, claim.provider_event_id,
+        ),
+    )
+    result = session.execute(
+        "UPDATE campaign_delivery_event_claims_by_dispatch "
+        "SET lease_until=%s "
+        "WHERE tenant_id=%s AND dispatch_id=%s AND provider_event_id=%s "
+        "IF lease_token=%s",
+        (
+            retry_at, claim.tenant_id, claim.dispatch_id,
+            claim.provider_event_id, claim.lease_token,
+        ),
+    ).one()
+    return retry_at if bool(getattr(result, "applied", False)) else None
+
+
+def apply_verified_delivery_event(
+    session: Any,
+    payload: dict[str, Any],
+    claim: DeliveryEventClaim | None = None,
+) -> dict[str, Any]:
     """Apply a normalized, previously signature-verified provider callback.
 
     The processing row remains pending until both dispatch projections are
@@ -544,6 +779,13 @@ def apply_verified_delivery_event(session: Any, payload: dict[str, Any]) -> dict
     ).one()
     if existing and existing.processed:
         return {"applied": False, "duplicate": True, "dispatch_id": str(dispatch_id)}
+    if claim is not None and (
+        claim.tenant_id != tenant_id
+        or claim.dispatch_id != dispatch_id
+        or claim.provider_event_id != provider_event_id
+        or not verify_delivery_event_claim(session, claim)
+    ):
+        raise DispatchBlocked("Delivery event lease expired or is no longer owned")
 
     if not existing:
         event_batch = BatchStatement()
@@ -621,11 +863,33 @@ def apply_verified_delivery_event(session: Any, payload: dict[str, Any]) -> dict
         + " WHERE tenant_id=%s AND campaign_id=%s AND dispatch_id=%s",
         tuple(campaign_values),
     )
-    session.execute(
-        "UPDATE campaign_delivery_event_processing_by_dispatch SET processed=%s "
-        "WHERE tenant_id=%s AND dispatch_id=%s AND provider_event_id=%s",
-        (True, tenant_id, dispatch_id, provider_event_id),
-    )
+    if claim is None:
+        session.execute(
+            "UPDATE campaign_delivery_event_processing_by_dispatch SET processed=%s "
+            "WHERE tenant_id=%s AND dispatch_id=%s AND provider_event_id=%s",
+            (True, tenant_id, dispatch_id, provider_event_id),
+        )
+    else:
+        if not verify_delivery_event_claim(session, claim):
+            raise DispatchBlocked("Delivery event lease expired before completion")
+        completed = session.execute(
+            "UPDATE campaign_delivery_event_processing_by_dispatch "
+            "SET processed=%s,attempts=%s,last_error=%s "
+            "WHERE tenant_id=%s AND dispatch_id=%s AND provider_event_id=%s IF processed=%s",
+            (
+                True, claim.attempts, None, tenant_id, dispatch_id,
+                provider_event_id, False,
+            ),
+        ).one()
+        if not bool(getattr(completed, "applied", False)):
+            current_processing = session.execute(
+                "SELECT processed FROM campaign_delivery_event_processing_by_dispatch "
+                "WHERE tenant_id=%s AND dispatch_id=%s AND provider_event_id=%s",
+                (tenant_id, dispatch_id, provider_event_id),
+            ).one()
+            if not current_processing or not current_processing.processed:
+                raise DispatchBlocked("Delivery event processing completion lost its conditional update")
+        complete_delivery_event_claim(session, claim)
     return {
         "applied": True,
         "duplicate": False,
