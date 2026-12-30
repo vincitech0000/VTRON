@@ -24,6 +24,7 @@ from .campaign_send_claims import (
     dispatch_send_shard,
     verify_dispatch_send_claim,
 )
+from .campaign_idempotency_windows import reserve_provider_idempotency_window
 
 
 class DispatchReconciliationError(DispatchBlocked):
@@ -284,6 +285,31 @@ def send_claimed_campaign_dispatch(
         raise DispatchBlocked("Prepared dispatch does not match its send claim")
     if not verify_dispatch_send_claim(session, claim, now=now):
         raise DispatchBlocked("Dispatch send claim expired during preflight")
+
+    if (
+        str(getattr(adapter, "provider_name", "")).casefold()
+        != prepared.provider.casefold()
+        or not bool(getattr(adapter, "supports_idempotency", False))
+        or not callable(getattr(adapter, "send_with_idempotency", None))
+    ):
+        raise DispatchBlocked("Provider adapter does not satisfy the idempotent send contract")
+    idempotency_key = recipient_idempotency_key(
+        prepared.request.tenant_id,
+        prepared.request.campaign_id,
+        prepared.request.contact_id,
+        prepared.request.channel,
+    )
+    reserve_provider_idempotency_window(
+        session,
+        tenant_id,
+        dispatch_id,
+        prepared.provider,
+        idempotency_key,
+        getattr(adapter, "idempotency_window_seconds", 0),
+        now=now,
+    )
+    if not verify_dispatch_send_claim(session, claim, now=now):
+        raise DispatchBlocked("Dispatch send claim expired before provider submission")
 
     result = send_prepared_campaign_dispatch(prepared, adapter)
     if not isinstance(result, ProviderSendResult):
