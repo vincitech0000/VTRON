@@ -1,7 +1,9 @@
 import os
+import json
 from contextlib import asynccontextmanager
 from cassandra.cluster import Cluster
 from cassandra.auth import PlainTextAuthProvider
+from kafka import KafkaProducer
 from fastapi import FastAPI, HTTPException
 from .auth import router as auth_router
 from .resources import router as resources_router
@@ -25,6 +27,7 @@ async def lifespan(app: FastAPI):
     if username and password:
         auth = PlainTextAuthProvider(username=username, password=password)
     cluster = Cluster(contact_points=hosts, port=int(os.getenv("CASSANDRA_PORT", "9042")), auth_provider=auth)
+    producer = None
     try:
         session = cluster.connect()
         keyspace = os.getenv("CASSANDRA_KEYSPACE", "vytron")
@@ -32,8 +35,23 @@ async def lifespan(app: FastAPI):
             raise RuntimeError(f"Cassandra keyspace {keyspace!r} is missing; apply database/schema.cql")
         session.set_keyspace(keyspace)
         app.state.cassandra_session = session
+        brokers=os.getenv("KAFKA_BOOTSTRAP_SERVERS")
+        if brokers:
+            producer=KafkaProducer(
+                bootstrap_servers=[item.strip() for item in brokers.split(",") if item.strip()],
+                key_serializer=lambda value: value.encode("utf-8"),
+                value_serializer=lambda value: json.dumps(value).encode("utf-8"),
+                acks="all",
+                retries=5,
+            )
+            app.state.kafka_producer=producer
+        else:
+            app.state.kafka_producer=None
         yield
     finally:
+        if producer:
+            producer.flush(timeout=10)
+            producer.close(timeout=10)
         if cluster:
             cluster.shutdown()
             cluster = None
