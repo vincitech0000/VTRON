@@ -426,8 +426,13 @@ def export_overview_csv(
         day += timedelta(days=1)
 
     filename = f"vytron-workspace-analytics-{start.isoformat()}-to-{end.isoformat()}.csv"
+    content = output.getvalue()
+    _record_report_download(
+        session, tenant_id, UUID(user["user_id"]), "overview",
+        start, end, filename, content.encode("utf-8"),
+    )
     return StreamingResponse(
-        iter([output.getvalue()]),
+        iter([content]),
         media_type="text/csv; charset=utf-8",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
@@ -656,17 +661,12 @@ def _validate_pdf_report_request(report_type, start_date, end_date):
     return start, end
 
 
-def _generate_report_download(request, user, report_type, start_date, end_date):
-    start, end = _validate_pdf_report_request(report_type, start_date, end_date)
-    session = request.app.state.cassandra_session
-    tenant_id, actor_id = UUID(user["tenant_id"]), UUID(user["user_id"])
-    try:
-        content = generate_analytics_pdf(session, tenant_id, report_type, start, end)
-    except ValueError as exc:
-        raise HTTPException(413, str(exc))
+def _record_report_download(
+    session, tenant_id, actor_id, report_type, start, end, filename, content,
+):
+    """Record a successfully generated file before its attachment response is returned."""
     generated_at = datetime.now(timezone.utc)
     download_id = uuid4()
-    filename = f"vytron-{report_type}-{start.isoformat()}-to-{end.isoformat()}.pdf"
     session.execute(
         "INSERT INTO analytics_report_downloads_by_tenant_month "
         "(tenant_id,download_month,downloaded_at,download_id,report_type,period_start,"
@@ -693,7 +693,22 @@ def _generate_report_download(request, user, report_type, start_date, end_date):
         session, tenant_id, generated_at, "manual_download_generated",
         download_id, download_id, "generated", attempt_count=1,
     )
-    return content, filename, generated_at
+    return download_id, generated_at
+
+
+def _generate_report_download(request, user, report_type, start_date, end_date):
+    start, end = _validate_pdf_report_request(report_type, start_date, end_date)
+    session = request.app.state.cassandra_session
+    tenant_id, actor_id = UUID(user["tenant_id"]), UUID(user["user_id"])
+    try:
+        content = generate_analytics_pdf(session, tenant_id, report_type, start, end)
+    except ValueError as exc:
+        raise HTTPException(413, str(exc))
+    filename = f"vytron-{report_type}-{start.isoformat()}-to-{end.isoformat()}.pdf"
+    _record_report_download(
+        session, tenant_id, actor_id, report_type, start, end, filename, content
+    )
+    return content, filename
 
 
 @router.get("/analytics/export/{report_type}.pdf")
@@ -755,6 +770,7 @@ def list_analytics_report_downloads(
             items.append({
                 "download_id": str(row.download_id),
                 "report_type": row.report_type,
+                "file_format": (row.file_name.rsplit(".", 1)[-1].lower() if row.file_name and "." in row.file_name else "unknown"),
                 "period_start": row.period_start.isoformat() if row.period_start else None,
                 "period_end": row.period_end.isoformat() if row.period_end else None,
                 "file_name": row.file_name,
