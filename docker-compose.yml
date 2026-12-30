@@ -127,6 +127,29 @@ services:
       kafka:
         condition: service_healthy
 
+  campaign-sender-worker:
+    build:
+      context: ./backend
+    container_name: vytron-campaign-sender-worker
+    profiles: ["campaign-sender"]
+    restart: on-failure
+    command: ["python", "-m", "app.campaign_sender_worker"]
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      CASSANDRA_HOSTS: cassandra
+      CASSANDRA_PORT: 9042
+      CASSANDRA_KEYSPACE: vytron
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      VYTRON_CAMPAIGN_SENDER_ENABLED: ${VYTRON_CAMPAIGN_SENDER_ENABLED:-false}
+    depends_on:
+      schema-init:
+        condition: service_completed_successfully
+      kafka:
+        condition: service_healthy
+
+
 volumes:
   cassandra_data:
   kafka_data:
