@@ -18,13 +18,13 @@ def _json(value):
 class WorkflowCreate(BaseModel):
     name: str=Field(min_length=2,max_length=160)
     description: str|None=Field(default=None,max_length=2000)
-    trigger_type: str=Field(pattern="^(manual|contact.created|contact.updated|conversation.created|conversation.resolved|deal.stage_changed|task.overdue|campaign.completed|schedule)$")
+    trigger_type: str=Field(pattern="^(manual|contact.created|contact.updated|conversation.created|conversation.resolved|deal.stage_changed)$")
     trigger_config: dict=Field(default_factory=dict)
     steps: list[dict]=Field(min_length=1,max_length=50)
 class WorkflowUpdate(BaseModel):
     name: str|None=Field(default=None,min_length=2,max_length=160)
     description: str|None=Field(default=None,max_length=2000)
-    trigger_type: str|None=Field(default=None,pattern="^(manual|contact.created|contact.updated|conversation.created|conversation.resolved|deal.stage_changed|task.overdue|campaign.completed|schedule)$")
+    trigger_type: str|None=Field(default=None,pattern="^(manual|contact.created|contact.updated|conversation.created|conversation.resolved|deal.stage_changed)$")
     trigger_config: dict|None=None
     steps: list[dict]|None=Field(default=None,min_length=1,max_length=50)
 
