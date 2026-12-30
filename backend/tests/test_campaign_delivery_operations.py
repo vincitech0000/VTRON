@@ -123,3 +123,30 @@ def test_campaign_delivery_operations_is_tenant_scoped_and_returns_404():
     assert caught.value.status_code == 404
     assert session.calls[0][1][0] == tenant
     assert len(session.calls) == 1
+
+
+def test_campaign_delivery_operations_counts_dead_letter_callbacks():
+    tenant, campaign_id, dispatch_id = uuid4(), uuid4(), uuid4()
+    campaign = SimpleNamespace(
+        campaign_id=campaign_id, name="Needs review", channel="email", status="sending"
+    )
+    dispatch = SimpleNamespace(dispatch_id=dispatch_id, status="sent")
+    event = SimpleNamespace(
+        provider_event_id="svix-terminal",
+        event_type="email.delivered",
+        occurred_at=datetime.now(timezone.utc) - timedelta(hours=1),
+        received_at=datetime.now(timezone.utc) - timedelta(hours=1),
+        processed=False,
+        terminal=True,
+        attempts=10,
+        last_error="retry limit exhausted",
+    )
+    session = Session(campaign, [dispatch], {dispatch_id: [event]}, [None])
+    result = campaign_delivery_operations(
+        str(campaign_id), _request(session), {"tenant_id": str(tenant), "role": "owner"}
+    )
+    assert result["terminal_events"] == 1
+    assert result["pending_events"] == 0
+    assert result["stale_events"] == 0
+    assert result["items"][0]["state"] == "dead_letter"
+    assert result["items"][0]["terminal"] is True
