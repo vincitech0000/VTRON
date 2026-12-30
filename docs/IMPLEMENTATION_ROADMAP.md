@@ -24,7 +24,7 @@ Acceptance: a repeatable backfill produces the same profile cards after multiple
 - [x] Explicitly block launch until dispatch is safe.
 - [x] Add explicit consent records independently for WhatsApp, Telegram, Email and SMS.
 - [x] Exclude non-consented contacts from campaign audience previews.
-- [ ] Add dynamic audience segments and template eligibility validation.
+- [x] Add dynamic audience segments with tenant-scoped create/list/preview and campaign preview integration.\n- [ ] Add approved template eligibility validation.
 - [ ] Add approved template validation and provider adapters.
 - [ ] Add Kafka dispatch queue, rate limits, retries, idempotency, delivery webhooks and unsubscribe handling.
 - [ ] Add resume, approval workflow, send windows and campaign analytics.
@@ -37,10 +37,10 @@ Acceptance: preview counts only eligible, consented recipients; a duplicate queu
 - [x] Implement create_task, add_tag, send_notification, wait and nested conditions.
 - [x] Add bounded retries, idempotent task/notification actions and execution history.
 - [x] Add user notification center for workflow-generated in-app notifications.
-- [ ] Add operator-facing dead-letter handling, worker leases and retry controls.
+- [x] Add owner-only workflow run pause/resume/cancel/retry controls.\n- [ ] Add operator-facing dead-letter queue dashboard and worker leases/heartbeat.
 - [x] Emit supported domain events from contacts, inbox conversations and deal stage changes.
 - [x] Add user notification center for workflow-generated in-app notifications.
-- [ ] Add pause/resume/cancel and immutable workflow version snapshots.
+- [x] Add pause/resume/cancel controls and immutable published workflow version snapshots.
 
 Acceptance: a worker restart resumes without silently losing a run; each step is idempotent; waits survive process restarts; failures are visible and retryable.
 
@@ -76,7 +76,7 @@ Acceptance: every displayed metric has a defined event source, timezone, aggrega
 
 ## Current implemented scope
 
-Customer 360 includes a tenant-scoped profile, contacts directory, inbox linking, channel consent controls, paged activity and a repeatable tenant backfill. Campaign Studio supports drafts, consent-filtered explicit-contact preview, schedule, pause and resume; it does not dispatch messages. Local Ollama reply suggestions are available and never send. The Kafka worker supports manual and selected domain triggers, durable waits, idempotent actions and in-app notifications. Analytics includes an idempotent tenant/day event ledger and live 7/14/30-day reporting. Provider dispatch, dynamic segments, Customer 360 index outbox/reconciliation, workflow operator controls/version snapshots, analytics rollups, and production certification remain pending.
+Customer 360 includes a tenant-scoped profile, contacts directory, inbox linking, channel consent controls, paged activity and a repeatable tenant backfill. Campaign Studio supports drafts, consent-filtered explicit-contact preview, schedule, pause and resume; it does not dispatch messages. Local Ollama reply suggestions are available and never send. The Kafka worker supports manual and selected domain triggers, durable waits, idempotent actions and in-app notifications. Analytics includes an idempotent tenant/day event ledger and live 7/14/30-day reporting. Provider dispatch and approved-template validation, Customer 360 index outbox/reconciliation, workflow dead-letter dashboard/leases and scheduled triggers, analytics rollups, and production certification remain pending.
 
 ## Safety and rollout constraints
 
