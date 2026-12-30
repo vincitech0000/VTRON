@@ -430,6 +430,7 @@ def evaluate_metric_anomaly_rules(session, tenant_id, now=None):
     if marker:
         return 0
     triggered = 0
+    evaluation_failed = False
     for rule in rules:
         config = rule["config"]
         metric = config.get("metric")
@@ -470,7 +471,10 @@ def evaluate_metric_anomaly_rules(session, tenant_id, now=None):
             if event_id:
                 triggered += 1
         except Exception:
+            evaluation_failed = True
             log.exception("Could not persist metric anomaly alert for tenant %s", tenant_id)
+    if evaluation_failed:
+        return triggered
     session.execute(
         "INSERT INTO analytics_alert_anomaly_evaluations_by_tenant_day "
         "(tenant_id,evaluation_day,evaluated_at) VALUES (%s,%s,%s)",
@@ -479,7 +483,7 @@ def evaluate_metric_anomaly_rules(session, tenant_id, now=None):
     return triggered
 
 
-def evaluate_metric_anomaly_alerts_once(session, now=None, tenant_limit=500):
+def evaluate_metric_anomaly_alerts_once(session, now=None, tenant_limit=25):
     """Discover only tenants that have saved alert rules, using sharded index partitions."""
     tenants = 0
     evaluated = 0
