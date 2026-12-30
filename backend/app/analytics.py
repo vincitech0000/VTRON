@@ -211,10 +211,12 @@ def _rate(numerator, denominator):
 @router.get("/analytics/customer-lifecycle")
 def customer_lifecycle_analytics(
     request: Request,
-    months: int = Query(12, ge=1, le=12),
+    months: int = 12,
     user=Depends(current_user),
 ):
     """Tenant-scoped lifecycle funnel, monthly cohort retention and segment performance."""
+    if months < 1 or months > 12:
+        raise HTTPException(422, "months must be between 1 and 12")
     session = request.app.state.cassandra_session
     tenant_id = UUID(user["tenant_id"])
     current_month = _month_start(datetime.now(timezone.utc).date())
