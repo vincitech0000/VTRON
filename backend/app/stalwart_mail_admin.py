@@ -430,21 +430,14 @@ def create_mailbox(body: MailboxInput, request: FastAPIRequest, user=Depends(own
     if not domain_claim or domain_claim.tenant_id != tenant_id or domain_claim.status != "active" or not domain_claim.stalwart_domain_id:
         raise HTTPException(404, "Verified mail domain not found")
     now = datetime.now(timezone.utc)
+    proposed_mailbox_id = uuid4()
     claim_insert = session.execute(
         "INSERT INTO mailbox_claims_by_email (email,tenant_id,mailbox_id,status,created_at,updated_at) "
         "VALUES (%s,%s,%s,%s,%s,%s) IF NOT EXISTS",
-        (email, tenant_id, uuid4(), "provisioning", now, now),
+        (email, tenant_id, proposed_mailbox_id, "provisioning", now, now),
     ).one()
     if _lwt_applied(claim_insert):
-        mailbox_id = claim_insert.mailbox_id if hasattr(claim_insert, "mailbox_id") else None
-        # LWT responses normally return only [applied]; use the generated ID
-        # captured from the write parameters rather than depending on driver metadata.
-        mailbox_id = claim_insert[1] if mailbox_id is None and len(claim_insert) > 1 else mailbox_id
-        if not mailbox_id:
-            # Re-read by email to obtain the canonical ID written by Cassandra.
-            existing_claim = _mailbox_claim(session, email)
-            mailbox_id = existing_claim.mailbox_id
-        status = "provisioning"
+        mailbox_id = proposed_mailbox_id
         session.execute(
             "INSERT INTO mailboxes_by_tenant "
             "(tenant_id,mailbox_id,email,domain_name,stalwart_account_id,display_name,quota_bytes,status,created_at,updated_at) "
