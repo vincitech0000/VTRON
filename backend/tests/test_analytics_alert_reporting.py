@@ -80,7 +80,7 @@ def test_acknowledgement_and_resolution_sla_metrics_count_met_breached_and_pendi
             "escalation_at": None, "escalated_at": None,
         },
         {
-            "_occurred_at": created, "ack_sla_seconds": 600, "resolution_sla_seconds": 3600,
+            "_occurred_at": now - timedelta(minutes=30), "ack_sla_seconds": 600, "resolution_sla_seconds": 3600,
             "acknowledged_at": None, "resolved_at": None,
             "status": "open", "alert_type": "queue_delay",
             "escalation_at": None, "escalated_at": None,
