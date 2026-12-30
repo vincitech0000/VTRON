@@ -14,6 +14,13 @@ type CampaignDeliveryData={
  campaigns:({campaign_id:string;name:string;channel:string}&OutcomeCounts)[];
  scanned_events:number;generated_at:string;note:string;
 };
+type LifecycleData={
+ months:number;timezone:string;range_start:string;range_end:string;
+ funnel:{stage:string;event_type:string;contacts:number;conversion_from_previous:number|null;conversion_from_contacts:number}[];
+ cohorts:{cohort_month:string;cohort_size:number;activity:{age_month:number;activity_month:string;active_contacts:number;retention_rate:number}[]}[];
+ segments:{segment_id:string;name:string;contacts:number;conversations:number;deals:number;won_deals:number;conversation_rate:number;deal_rate:number;win_rate:number}[];
+ scanned_events:number;generated_at:string;note:string;
+};
 const keys:MetricKey[]=["contacts_created","deals_created","tasks_created","conversations_created","inbound_messages","outbound_messages","campaigns_created","campaigns_scheduled"];
 const outcomeKeys:OutcomeKey[]=["queued","sent","delivered","failed","suppressed"];
 
@@ -22,12 +29,15 @@ export default function AnalyticsPage(){
  const [days,setDays]=useState(7);
  const [data,setData]=useState<Data|null>(null);
  const [campaignData,setCampaignData]=useState<CampaignDeliveryData|null>(null);
+ const [lifecycleData,setLifecycleData]=useState<LifecycleData|null>(null);
+ const [lifecycleMonths,setLifecycleMonths]=useState(12);
  const [error,setError]=useState("");
  const [campaignError,setCampaignError]=useState("");
+ const [lifecycleError,setLifecycleError]=useState("");
  const [loading,setLoading]=useState(false);
  const load=useCallback(async()=>{
   if(!token)return;
-  setLoading(true);setError("");setCampaignError("");
+  setLoading(true);setError("");setCampaignError("");setLifecycleError("");
   try{
    const r=await fetch(API+"/v1/analytics/overview?days="+days,{headers:{Authorization:"Bearer "+token},cache:"no-store"});
    const d=await r.json().catch(()=>({}));
@@ -45,12 +55,24 @@ export default function AnalyticsPage(){
     setCampaignData(null);
     setCampaignError(e instanceof Error?e.message:"Campaign delivery analytics are unavailable.");
    }
+   try{
+    const lr=await fetch(API+"/v1/analytics/customer-lifecycle?months="+lifecycleMonths,{headers:{Authorization:"Bearer "+token},cache:"no-store"});
+    const ld=await lr.json().catch(()=>({}));
+    if(!lr.ok){
+     const detail=ld.detail||"Customer lifecycle analytics could not be loaded.";
+     throw new Error(lr.status===413?detail+" Choose a shorter month range.":detail);
+    }
+    setLifecycleData(ld);
+   }catch(e){
+    setLifecycleData(null);
+    setLifecycleError(e instanceof Error?e.message:"Customer lifecycle analytics are unavailable.");
+   }
   }catch(e){
    setError(e instanceof Error?e.message:"Analytics could not be loaded.");
   }finally{
    setLoading(false);
   }
- },[token,days]);
+ },[token,days,lifecycleMonths]);
  useEffect(()=>{setToken(localStorage.getItem("vytron_token")||"");},[]);
  useEffect(()=>{if(token)void load();},[token,load]);
 
@@ -101,6 +123,39 @@ export default function AnalyticsPage(){
     {campaignData.campaigns.length===0?<p className="analytics-empty">No campaign delivery transitions have been recorded in this period.</p>:<div className="analytics-table-wrap"><table className="analytics-table analytics-campaign-table"><thead><tr><th>Campaign</th><th>Channel</th><th>Queued</th><th>Sent</th><th>Delivered</th><th>Failed</th><th>Suppressed</th><th>Delivered rate</th></tr></thead><tbody>{campaignData.campaigns.map(campaign=><tr key={campaign.campaign_id}><td><strong>{campaign.name}</strong><small>{campaign.campaign_id.slice(0,8)}</small></td><td>{campaign.channel}</td><td>{fmt(campaign.queued)}</td><td>{fmt(campaign.sent)}</td><td>{fmt(campaign.delivered)}</td><td>{fmt(campaign.failed)}</td><td>{fmt(campaign.suppressed)}</td><td>{(campaign.delivered_rate*100).toFixed(1)}%</td></tr>)}</tbody></table></div>}
    </section>
    <p className="analytics-note">{campaignData.note}</p>
+  </>}
+  <section className="analytics-section-head analytics-lifecycle-title">
+   <div><h2>Customer lifecycle analytics</h2><span>Conversion funnels, monthly retention cohorts and segment performance</span></div>
+   <label className="analytics-month-range">Cohort range<select value={lifecycleMonths} onChange={e=>setLifecycleMonths(Number(e.target.value))}><option value={3}>Last 3 months</option><option value={6}>Last 6 months</option><option value={12}>Last 12 months</option></select></label>
+  </section>
+  {lifecycleError&&<p className="analytics-error">{lifecycleError}. Apply <code>database/customer_lifecycle_analytics.cql</code> to enable this report.</p>}
+  {lifecycleData&&<>
+   <div className="analytics-insight-grid">
+    <section className="analytics-panel"><h2>Lifecycle conversion funnel</h2><p>Unique linked contacts reaching each recorded lifecycle stage.</p>
+     <div className="analytics-funnel">{lifecycleData.funnel.map((stage,index)=>{
+      const maxContacts=Math.max(1,lifecycleData.funnel[0]?.contacts||0);
+      return <div className="analytics-funnel-row" key={stage.event_type}>
+       <div><strong>{stage.stage}</strong><span>{fmt(stage.contacts)} contacts</span></div>
+       <div className="analytics-funnel-track"><i style={{width:(stage.contacts/maxContacts*100)+"%"}}/></div>
+       <small>{index===0?"Baseline":(stage.conversion_from_contacts*100).toFixed(1)+"% of contacts"}</small>
+      </div>;
+     })}</div>
+     <p className="analytics-note">Stage counts use distinct contacts. A contact may advance through the funnel after their first recorded qualifying event.</p>
+    </section>
+    <section className="analytics-panel"><h2>Lifecycle coverage</h2><p>Data available for {lifecycleData.range_start} through {lifecycleData.range_end} (UTC).</p>
+     <div className="analytics-lifecycle-stats"><div><b>{fmt(lifecycleData.funnel[0]?.contacts||0)}</b><span>Contacts observed</span></div><div><b>{fmt(lifecycleData.funnel[1]?.contacts||0)}</b><span>Conversation started</span></div><div><b>{fmt(lifecycleData.funnel[2]?.contacts||0)}</b><span>Deal created</span></div><div><b>{fmt(lifecycleData.funnel[3]?.contacts||0)}</b><span>Deal won</span></div></div>
+     <p className="analytics-note">{fmt(lifecycleData.scanned_events)} lifecycle events scanned.</p>
+    </section>
+   </div>
+
+   <section className="analytics-panel"><h2>Cohort retention</h2><p>Each row is a contact creation month. Cells show the share of that cohort with a recorded conversation, deal or inbound-message activity in each month.</p>
+    {lifecycleData.cohorts.length===0?<p className="analytics-empty">No contact cohorts have been recorded in this range yet.</p>:<div className="analytics-table-wrap"><table className="analytics-table analytics-cohort-table"><thead><tr><th>Cohort</th><th>Contacts</th>{Array.from({length:lifecycleMonths},(_,i)=><th key={i}>M{i}</th>)}</tr></thead><tbody>{lifecycleData.cohorts.map(cohort=><tr key={cohort.cohort_month}><td>{new Date(cohort.cohort_month+"T00:00:00Z").toLocaleDateString(undefined,{month:"short",year:"numeric",timeZone:"UTC"})}</td><td>{fmt(cohort.cohort_size)}</td>{Array.from({length:lifecycleMonths},(_,age)=>{const cell=cohort.activity.find(x=>x.age_month===age);return <td key={age}>{cell?(cell.retention_rate*100).toFixed(1)+"%":"—"}</td>;})}</tr>)}</tbody></table></div>}
+   </section>
+
+   <section className="analytics-panel"><h2>Segment performance</h2><p>Contacts are attributed to user-defined segments using membership snapshots taken when each lifecycle event is recorded.</p>
+    {lifecycleData.segments.length===0?<p className="analytics-empty">No segment-attributed lifecycle events are available yet. New qualifying contact activity will populate this report.</p>:<div className="analytics-table-wrap"><table className="analytics-table analytics-segment-table"><thead><tr><th>Segment</th><th>Contacts</th><th>Conversations</th><th>Deals</th><th>Won deals</th><th>Conversation rate</th><th>Deal rate</th><th>Win rate</th></tr></thead><tbody>{lifecycleData.segments.map(segment=><tr key={segment.segment_id}><td><strong>{segment.name}</strong><small>{segment.segment_id.slice(0,8)}</small></td><td>{fmt(segment.contacts)}</td><td>{fmt(segment.conversations)}</td><td>{fmt(segment.deals)}</td><td>{fmt(segment.won_deals)}</td><td>{(segment.conversation_rate*100).toFixed(1)}%</td><td>{(segment.deal_rate*100).toFixed(1)}%</td><td>{(segment.win_rate*100).toFixed(1)}%</td></tr>)}</tbody></table></div>}
+   </section>
+   <p className="analytics-note">{lifecycleData.note}</p>
   </>}
  </main>;
 }
