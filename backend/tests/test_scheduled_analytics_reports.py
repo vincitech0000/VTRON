@@ -120,3 +120,37 @@ def test_next_report_run_is_future_and_period_is_previous_period(
     else:
         assert start.day == 1
         assert end.day in range(28, 32)
+
+
+def test_schedule_recipient_email_must_resolve_inside_same_tenant():
+    tenant_id, owner_id, member_id = uuid4(), uuid4(), uuid4()
+
+    class EmailSession(Session):
+        def execute(self, query, params=None):
+            self.calls.append((query, params))
+            if "FROM users_by_email" in query:
+                return Result(SimpleNamespace(tenant_id=tenant_id, user_id=member_id))
+            return Result()
+
+    session = EmailSession()
+    created = create_analytics_report_schedule(
+        req(session),
+        {
+            "name": "Monthly lifecycle",
+            "report_type": "customer_lifecycle",
+            "frequency": "monthly",
+            "timezone": "UTC",
+            "local_time": "08:00",
+            "month_day": 5,
+            "recipient_emails": ["member@example.com"],
+        },
+        {"tenant_id": str(tenant_id), "user_id": str(owner_id), "role": "owner"},
+    )
+    assert created["report_id"]
+    insert = next(params for query, params in session.calls if query.startswith("INSERT INTO analytics_report_schedules"))
+    assert str(member_id) in insert[9]
+
+
+def test_monthly_report_period_is_the_immediately_previous_calendar_month():
+    due = datetime(2027, 1, 15, 9, tzinfo=timezone.utc)
+    assert _report_period(due, "monthly", "UTC") == (date(2026, 12, 1), date(2026, 12, 31))
