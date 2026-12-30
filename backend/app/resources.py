@@ -96,7 +96,7 @@ def create_resource(resource:str,body:ResourceInput,request:Request,user=Depends
             request.app.state.cassandra_session.execute("INSERT INTO tasks_by_contact (tenant_id,contact_id,task_id,title,description,assignee_id,due_at,priority,status,updated_at) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",(tid,contact_id,rid,data.get("title"),data.get("description"),_coerce("assignee_id",data.get("assignee_id")) if data.get("assignee_id") else None,_coerce("due_at",data.get("due_at")) if data.get("due_at") else None,data.get("priority"),data.get("status"),now))
         from .customer360 import record_activity
         record_activity(request.app.state.cassandra_session,tid,contact_id,resource[:-1]+"_created",data.get("title") or ("Deal created" if resource=="deals" else "Task created"),related_id=rid)
-    _audit(request.app.state.cassandra_session,str(tid),str(uid),"create",resource,str(rid))
+    if resource=="contacts":\n        from .customer360 import record_activity\n        record_activity(request.app.state.cassandra_session,tid,rid,"contact_created","Contact created",data.get("full_name"),rid,actor_id=uid)\n    _audit(request.app.state.cassandra_session,str(tid),str(uid),"create",resource,str(rid))
     return {"id":str(rid),"resource":resource,"data":data}
 @router.get("/{resource}/{resource_id}")
 def get_resource(resource:str,resource_id:str,request:Request,user=Depends(current_user)):
