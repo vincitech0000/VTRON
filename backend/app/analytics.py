@@ -1642,6 +1642,48 @@ def run_analytics_report_schedule_now(report_id: str, request: Request, user=Dep
     return {"report_id": report_id, "queued": True, "trigger_type": "manual"}
 
 
+@router.post("/analytics/report-runs/{run_id}/retry", status_code=202)
+def retry_analytics_report_run(
+    run_id: str, request: Request, run_month: date, user=Depends(owner)
+):
+    """Queue a failed report for an owner-requested retry of its original period."""
+    try:
+        rid = UUID(run_id)
+    except ValueError:
+        raise HTTPException(400, "Invalid report run ID")
+    if run_month.day != 1:
+        raise HTTPException(422, "run_month must be the first day of a month")
+    tenant_id = UUID(user["tenant_id"])
+    session = request.app.state.cassandra_session
+    run = session.execute(
+        "SELECT report_id,scheduled_for,status FROM analytics_report_runs_by_tenant_month "
+        "WHERE tenant_id=%s AND run_month=%s AND run_id=%s LIMIT 1",
+        (tenant_id, run_month, rid),
+    ).one()
+    if not run:
+        raise HTTPException(404, "Report run not found")
+    if str(run.status or "").casefold() != "failed":
+        raise HTTPException(409, "Only failed report runs can be retried")
+    schedule = session.execute(
+        "SELECT enabled FROM analytics_report_schedules_by_tenant WHERE tenant_id=%s AND report_id=%s",
+        (tenant_id, run.report_id),
+    ).one()
+    if not schedule:
+        raise HTTPException(404, "The report schedule no longer exists")
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    session.execute(
+        "INSERT INTO analytics_report_schedule_due_by_shard "
+        "(shard,next_run_at,report_id,tenant_id,scheduled_for,attempts,trigger_type) "
+        "VALUES (%s,%s,%s,%s,%s,%s,%s)",
+        (tenant_id.int % REPORT_SHARDS, now, run.report_id, tenant_id,
+         run.scheduled_for, 0, "retry"),
+    )
+    record_report_audit_event(
+        session, tenant_id, now, "retry_queued", rid, run.report_id, "queued",
+        attempt_count=0, recipient_count=0,
+    )
+    return {"run_id": run_id, "report_id": str(run.report_id), "queued": True, "trigger_type": "retry"}
+
 @router.delete("/analytics/report-schedules/{report_id}")
 def delete_analytics_report_schedule(report_id: str, request: Request, user=Depends(owner)):
     try:
