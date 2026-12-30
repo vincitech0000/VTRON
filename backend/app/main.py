@@ -13,6 +13,7 @@ from .campaigns import router as campaigns_router
 from .ai import router as ai_router
 from .analytics import router as analytics_router
 from .consent import router as consent_router
+from .notifications import router as notifications_router
 
 cluster = None
 
@@ -43,6 +44,7 @@ app.include_router(auth_router, prefix="/v1")
 app.include_router(inbox_router, prefix="/v1")
 app.include_router(workflows_router, prefix="/v1")
 app.include_router(billing_router, prefix="/v1")
+app.include_router(notifications_router, prefix="/v1")
 app.include_router(consent_router, prefix="/v1")
 app.include_router(analytics_router, prefix="/v1")
 app.include_router(ai_router, prefix="/v1")
