@@ -125,9 +125,9 @@ def drain_delivery_replays_once(session, worker_id, limit=50):
     """Apply durable owner replay commands without rewinding committed Kafka offsets."""
     completed = 0
     for shard in range(SHARDS):
-        # Replay requests remain in this table only while active. Read the
-        # whole bounded active partition so delayed older leases do not starve
-        # newer owner requests at the head of a limited clustering scan.
+        # Replay requests remain in this table only while active. Scan the
+        # active shard so delayed older leases do not starve newer owner
+        # requests at the head of a limited clustering scan.
         rows = list(session.execute(
             "SELECT shard,replay_id FROM campaign_delivery_replay_requests_by_shard "
             "WHERE shard=%s",
