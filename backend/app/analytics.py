@@ -1,4 +1,4 @@
-from datetime import date, timedelta
+from datetime import datetime, timedelta, timezone
 from uuid import UUID
 from fastapi import APIRouter, Depends, Query, Request
 from .auth import current_user
@@ -24,7 +24,7 @@ def analytics_overview(
 ):
     session=request.app.state.cassandra_session
     tenant_id=UUID(user["tenant_id"])
-    today=date.today()
+    today=datetime.now(timezone.utc).date()
     series=[]
     totals={key:0 for key in METRICS}
     for offset in reversed(range(days)):
