@@ -4,7 +4,8 @@ from cassandra.cluster import Cluster
 from cassandra.auth import PlainTextAuthProvider
 from fastapi import FastAPI, HTTPException
 from .auth import router as auth_router
-from .resources import router as resources_router\nfrom .inbox import router as inbox_router
+from .resources import router as resources_router
+from .inbox import router as inbox_router
 
 cluster = None
 
@@ -32,7 +33,8 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="VYTRON API", version="0.2.0", description="Multi-tenant customer engagement platform", lifespan=lifespan)
 app.include_router(auth_router, prefix="/v1")
-app.include_router(resources_router, prefix="/v1")\napp.include_router(inbox_router, prefix="/v1")
+app.include_router(resources_router, prefix="/v1")
+app.include_router(inbox_router, prefix="/v1")
 
 @app.get("/")
 def root():
