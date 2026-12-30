@@ -68,3 +68,8 @@ python backend/scripts/backfill_customer360.py --tenant-id <TENANT_UUID>
 ```
 
 For authenticated Cassandra, also set `CASSANDRA_USERNAME` and `CASSANDRA_PASSWORD`. Repeat once per tenant. The script indexes linked deals, linked tasks and linked conversations; it skips records without a contact association. It does not delete canonical data or invent historical activity.
+
+
+## Channel consent
+
+Consent is stored in `contact_channel_consent_by_contact`, partitioned by tenant and contact with a separate row for WhatsApp, Telegram, Email and SMS. API: `GET /v1/contacts/{contact_id}/consent` and `PUT /v1/contacts/{contact_id}/consent`. A grant for one channel never implies consent for another. Customer 360 exposes grant/withdraw controls. Existing installations must apply `database/consent.cql`.
