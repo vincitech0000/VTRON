@@ -98,7 +98,7 @@ def main():
                             log.info("Delivery state updated: %s", result)
                         consumer.commit({
                             TopicPartition(message.topic, message.partition):
-                                OffsetAndMetadata(message.offset + 1, None)
+                                OffsetAndMetadata(message.offset + 1, "")
                         })
                     except Exception:
                         log.exception("Delivery event failed; retrying Kafka offset")
