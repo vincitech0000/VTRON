@@ -5,6 +5,7 @@ from uuid import UUID, uuid1, uuid4
 from fastapi import APIRouter, Depends, HTTPException, Request, Query
 from pydantic import BaseModel, Field
 from .auth import current_user, owner
+from .telemetry import record_analytics_event
 
 router=APIRouter()
 JSON_FIELDS={"custom_fields","audience_json","content_json","stages_json","options_json","checklist_json","dependencies_json","notifications_json","recurrence_json","trigger_config_json","conditions_json","actions_json","metadata_json"}
@@ -123,6 +124,9 @@ def create_resource(resource:str,body:ResourceInput,request:Request,user=Depends
     if resource=="contacts":
         _customer_event(session,tid,rid,"created",data.get("full_name") or "Contact created","Contact created","contact",rid,uid)
     _maintain_customer_index(session,resource,tid,rid,prepared,now,uid,"created")
+    metric={"contacts":"contacts_created","deals":"deals_created","tasks":"tasks_created"}.get(resource)
+    if metric:
+        record_analytics_event(session,tid,metric,resource+".created",resource,rid,now,uid)
     _audit(session,str(tid),str(uid),"create",resource,str(rid))
     return {"id":str(rid),"resource":resource,"data":data}
 @router.get("/{resource}/{resource_id}")
@@ -163,6 +167,8 @@ def update_resource(resource:str,resource_id:str,body:ResourceInput,request:Requ
         merged={key:getattr(found,key,None) for key in found._fields}
         merged.update(prepared)
         _maintain_customer_index(s,resource,tid,rid,merged,datetime.now(timezone.utc),UUID(user["user_id"]),"updated")
+    if resource in ("contacts","deals","tasks"):
+        record_analytics_event(s,tid,resource+"_updated",resource+".updated",resource,rid,datetime.now(timezone.utc),UUID(user["user_id"]))
     _audit(s,user["tenant_id"],user["user_id"],"update",resource,resource_id)
     return {"id":resource_id,"status":"updated"}
 @router.delete("/{resource}/{resource_id}")
@@ -181,5 +187,7 @@ def delete_resource(resource:str,resource_id:str,request:Request,user=Depends(cu
         s.execute(f"DELETE FROM {index_table} WHERE tenant_id=%s AND contact_id=%s AND updated_at=%s AND {index_id}=%s",(tid,found.contact_id,found.updated_at,rid))
         _customer_event(s,tid,found.contact_id,"deleted",getattr(found,"title",resource.title()),resource+" deleted",resource,rid,UUID(user["user_id"]))
     s.execute(f"DELETE FROM {table} WHERE tenant_id=%s AND {idcol}=%s",(tid,rid))
+    if resource in ("contacts","deals","tasks"):
+        record_analytics_event(s,tid,resource+"_deleted",resource+".deleted",resource,rid,datetime.now(timezone.utc),UUID(user["user_id"]))
     _audit(s,user["tenant_id"],user["user_id"],"delete",resource,resource_id)
     return {"id":resource_id,"status":"deleted"}
