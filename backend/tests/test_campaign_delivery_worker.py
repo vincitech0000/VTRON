@@ -144,3 +144,29 @@ def test_process_event_records_failure_and_defers_callback(monkeypatch):
     assert result["busy"] is True
     assert result["retry_at"] == retry_at.isoformat()
     assert deferred == [(claim, "projection failed")]
+
+
+def test_process_event_ignores_verified_callback_without_vytron_mapping(monkeypatch):
+    monkeypatch.setattr(
+        campaign_delivery_worker,
+        "prepare_delivery_event_processing_record",
+        lambda *_: {
+            "tenant_id": uuid4(),
+            "dispatch_id": None,
+            "provider_event_id": "event-external",
+            "processed": True,
+            "unmatched": True,
+        },
+    )
+    monkeypatch.setattr(
+        campaign_delivery_worker, "claim_delivery_event_processing",
+        lambda *args: (_ for _ in ()).throw(AssertionError("must not claim an unmatched event")),
+    )
+    result = campaign_delivery_worker.process_event(
+        None,
+        {"event_type": "campaign.delivery.webhook.received", "provider": "resend"},
+        "worker-a",
+    )
+    assert result == {
+        "ignored": True, "reason": "unmatched_provider_message"
+    }
