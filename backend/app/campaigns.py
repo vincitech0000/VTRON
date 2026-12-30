@@ -248,10 +248,14 @@ def campaign_delivery_operations(
     campaign_id: str,
     request: Request,
     user=Depends(owner),
-    limit: int = Query(100, ge=1, le=500),
-    offset: int = Query(0, ge=0, le=100000),
+    limit: int = 100,
+    offset: int = 0,
 ):
     """Owner-only callback reconciliation diagnostics for one tenant campaign."""
+    if limit < 1 or limit > 500:
+        raise HTTPException(422, "limit must be between 1 and 500")
+    if offset < 0 or offset > 100000:
+        raise HTTPException(422, "offset must be between 0 and 100000")
     try:
         cid = UUID(campaign_id)
     except ValueError:
