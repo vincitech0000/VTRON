@@ -173,11 +173,11 @@ def resume_workflow_run(workflow_id:str,run_id:str,request:Request,user=Depends(
     row=_load_run(s,tid,wid,rid)
     if row.status!="paused": raise HTTPException(409,"Only paused runs can be resumed")
     state=s.execute("SELECT step_index,payload_json,actor_id FROM workflow_run_state_by_id WHERE tenant_id=%s AND run_id=%s",(tid,rid)).one()
-    if not state: raise HTTPException(409,"Run state is unavailable; resume is not safe")
     now=datetime.now(timezone.utc)
-    s.execute("UPDATE workflow_run_state_by_id SET status=%s,updated_at=%s WHERE tenant_id=%s AND run_id=%s",("queued",now,tid,rid))
+    if state:
+        s.execute("UPDATE workflow_run_state_by_id SET status=%s,updated_at=%s WHERE tenant_id=%s AND run_id=%s",("queued",now,tid,rid))
     s.execute("UPDATE workflow_runs_by_workflow SET status=%s,finished_at=%s,error_text=%s WHERE tenant_id=%s AND workflow_id=%s AND run_id=%s",("queued",None,None,tid,wid,rid))
-    event={"kind":"manual_run","tenant_id":str(tid),"workflow_id":str(wid),"run_id":str(rid),"workflow_version":row.workflow_version,"payload":_json(state.payload_json),"actor_id":str(state.actor_id) if state.actor_id else None}
+    event={"kind":"manual_run","tenant_id":str(tid),"workflow_id":str(wid),"run_id":str(rid),"workflow_version":row.workflow_version,"payload":_json(state.payload_json) if state else _json(row.payload_json),"actor_id":str(state.actor_id) if state and state.actor_id else None}
     enqueue_workflow_event(s,tid,event,f"resume:{tid}:{rid}:{now.isoformat()}",now)
     return {"run_id":run_id,"status":"queued"}
 
