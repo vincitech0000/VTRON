@@ -455,6 +455,10 @@ def _sla_summary(events, target_field, completion_field, now):
                 met += 1
             else:
                 breached += 1
+        elif completion_field == "acknowledged_at" and event.get("resolved_at") is not None:
+            # A directly resolved alert that was never acknowledged missed its
+            # acknowledgement commitment even when it was closed quickly.
+            breached += 1
         elif created and (now - created).total_seconds() > target:
             breached += 1
         else:
