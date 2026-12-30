@@ -288,6 +288,7 @@ def test_provider_acceptance_does_not_downgrade_callback_processed_status(monkey
 
     session = Session()
     campaign_sender._mark_dispatch_provider_accepted(session, prepared, result)
-    assert len(session.calls) == 4
+    assert len(session.calls) == 5
+    assert "campaign_delivery_analytics_by_tenant_day" in session.calls[4][0]
     assert "IF status=%s" in session.calls[0][0]
     assert "IF status=%s" in session.calls[2][0]
