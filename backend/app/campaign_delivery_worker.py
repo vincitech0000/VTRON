@@ -96,7 +96,10 @@ def main():
                         result = process_event(session, message.value)
                         if result.get("applied"):
                             log.info("Delivery state updated: %s", result)
-                        consumer.commit({\n                            TopicPartition(message.topic, message.partition):\n                                OffsetAndMetadata(message.offset + 1, None)\n                        })
+                        consumer.commit({
+                            TopicPartition(message.topic, message.partition):
+                                OffsetAndMetadata(message.offset + 1, None)
+                        })
                     except Exception:
                         log.exception("Delivery event failed; retrying Kafka offset")
                         consumer.seek(TopicPartition(message.topic, message.partition), message.offset)
