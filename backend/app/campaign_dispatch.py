@@ -415,13 +415,21 @@ def register_provider_message(
     ).one()
     if not dispatch:
         raise DispatchBlocked("Dispatch does not exist in this tenant")
-    session.execute(
+    result = session.execute(
         "INSERT INTO provider_message_dispatch_by_provider "
         "(tenant_id,provider,provider_message_id,dispatch_id,campaign_id,created_at) "
         "VALUES (%s,%s,%s,%s,%s,%s) IF NOT EXISTS",
         (tenant_id, provider, provider_message_id, dispatch_id, dispatch.campaign_id,
          now or datetime.now(timezone.utc)),
-    )
+    ).one()
+    if result is not None and not bool(getattr(result, "applied", True)):
+        existing = session.execute(
+            "SELECT dispatch_id FROM provider_message_dispatch_by_provider "
+            "WHERE tenant_id=%s AND provider=%s AND provider_message_id=%s",
+            (tenant_id, provider, provider_message_id),
+        ).one()
+        if not existing or existing.dispatch_id != dispatch_id:
+            raise DispatchBlocked("Provider message ID is already mapped to another dispatch")
 
 
 def apply_verified_delivery_event(session: Any, payload: dict[str, Any]) -> dict[str, Any]:
