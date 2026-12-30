@@ -456,5 +456,7 @@ before writing the CSV. Responses are marked `no-store`.
 
 This is an owner-only diagnostic export of callback-processing records. It
 does not export contact lists, recipient message content or provider secrets,
-and it never sends or replays a message. The same campaign dispatch and
-callback diagnostics size limits apply to the export.
+and it never sends or replays a message. The diagnostics and export scan at most 5,000 dispatches, 10,000 callback
+processing rows and 10,000 replay-history rows per request. Requests that
+exceed one of these scan budgets fail with HTTP 413 rather than attempting an
+unbounded in-memory report.
