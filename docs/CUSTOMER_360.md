@@ -18,7 +18,6 @@ The implementation uses partition-key lookups; it does not use `ALLOW FILTERING`
 
 - `deals_by_contact`: deal cards keyed by tenant and contact.
 - `tasks_by_contact`: linked task cards keyed by tenant and contact.
-- `task_contact_by_id`: task-to-contact mapping used to update and delete the materialized task card.
 - `conversations_by_contact`: linked inbox conversations.
 - `customer_activity_by_contact`: newest-first activity timeline.
 
@@ -39,12 +38,12 @@ If Cassandra authentication is not enabled, omit `-u` and `-p`. Run this from a 
 ## Index maintenance
 
 - Creating a contact writes its first timeline event.
-- Creating/updating/deleting a deal or linked task maintains its contact index.
-- Creating a linked conversation and adding messages/notes updates the conversation index and activity timeline.
-- Existing contacts and related records are not automatically backfilled. Existing deals are visible after they are updated or re-saved with their contact link; existing tasks need an explicit contact link. Existing conversations need to be linked to the contact and re-saved or re-created through the inbox API.
+- Creating/updating/deleting a deal or linked task maintains its contact index. Tasks accept an optional `contact_id`.
+- Creating a linked conversation, changing its status/priority/assignee, and adding messages/notes updates the conversation index and activity timeline.
+- Existing contacts and related records are not automatically backfilled. Existing deals are visible after they are updated or re-saved with their contact link; existing tasks need an explicit `contact_id` and an update/re-save. Existing conversations need to be linked to the contact and re-saved or re-created through the inbox API.
 
 Cassandra does not provide a multi-table transaction for these writes. The API currently writes the canonical row and its materialized index sequentially; production hardening should move index maintenance to an idempotent outbox/Kafka consumer with reconciliation before high-volume use.
 
 ## Current scope
 
-This release is a read-oriented profile view. It does not dispatch WhatsApp/Telegram messages, merge duplicate contacts, or create deals/tasks from this screen. Provider delivery remains governed by the existing inbox adapter status.
+This release provides a read-oriented profile view and a contacts directory/profile UI at `/app/contacts` and `/app/contacts/{contact_id}`. It does not dispatch WhatsApp/Telegram messages, merge duplicate contacts, or create deals/tasks from this screen. Provider delivery remains governed by the existing inbox adapter status.
