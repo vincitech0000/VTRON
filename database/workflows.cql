@@ -32,3 +32,9 @@ CREATE TABLE IF NOT EXISTS vytron.workflow_outbox_by_shard (
   shard int, created_at timestamp, event_id uuid, payload_json text,
   PRIMARY KEY ((shard), created_at, event_id)
 ) WITH CLUSTERING ORDER BY (created_at ASC);
+
+CREATE TABLE IF NOT EXISTS vytron.notifications_by_id (
+  tenant_id uuid, user_id uuid, notification_id uuid, created_at timestamp,
+  title text, body text, read_at timestamp,
+  PRIMARY KEY ((tenant_id, user_id), notification_id)
+);
