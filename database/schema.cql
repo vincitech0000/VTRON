@@ -156,3 +156,12 @@ CREATE TABLE IF NOT EXISTS vytron.campaign_dispatch_idempotency_by_shard (
   dispatch_id uuid, created_at timestamp,
   PRIMARY KEY ((shard), tenant_id, campaign_id, idempotency_key)
 );
+
+-- Verified provider callbacks are deduplicated and appended to the shared
+-- outbox in one conditional batch using the same shard partition key.
+CREATE TABLE IF NOT EXISTS vytron.campaign_webhook_events_by_shard (
+  shard int, tenant_id uuid, provider text, provider_event_id text,
+  provider_message_id text, event_type text, occurred_at timestamp,
+  received_at timestamp, payload_json text,
+  PRIMARY KEY ((shard), tenant_id, provider, provider_event_id)
+);
