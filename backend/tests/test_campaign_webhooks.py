@@ -104,7 +104,7 @@ def test_resend_webhook_requires_tenant_configuration(monkeypatch):
         campaign_webhooks, "create_tenant_resend_email_adapter",
         lambda *args: (_ for _ in ()).throw(campaign_webhooks.DispatchBlocked("not configured")),
     )
-    request = FakeRequest(b'{"type":"email.delivered"}')
+    request = FakeRequest(b'{"type":"email.delivered"}', session=object())
     with pytest.raises(HTTPException) as caught:
         asyncio.run(campaign_webhooks.receive_resend_webhook(str(uuid4()), request))
     assert caught.value.status_code == 503
