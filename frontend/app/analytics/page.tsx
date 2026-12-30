@@ -96,12 +96,16 @@ export default function AnalyticsPage(){
   <section className="analytics-panel analytics-export-panel"><h2>Dashboard layout</h2><p>Choose which analytics sections appear in this workspace. Saving layout is restricted to the workspace owner.</p><div className="analytics-controls">{[["workspace_activity","Workspace activity"],["campaign_delivery","Campaign delivery"],["customer_lifecycle","Customer lifecycle"]].map(([key,label])=><label key={key}><input type="checkbox" checked={dashboardWidgets.includes(key)} onChange={e=>setDashboardWidgets(current=>e.target.checked?[...current,key]:current.filter(item=>item!==key))}/> {label}</label>)}<button onClick={()=>void saveDashboard()} disabled={!token||dashboardWidgets.length===0}>Save layout</button></div>{preferencesMessage&&<p className="analytics-note">{preferencesMessage}</p>}</section>
   {error&&<p className="analytics-error">{error}</p>}
   {!token&&<p>Sign in to view workspace analytics.</p>}
+  {dashboardWidgets.includes("workspace_activity")&&<>
   {loading&&!data?<p>Loading analytics…</p>:data&&<>
    <section className="analytics-section-head"><h2>Workspace activity</h2><span>Last {data.days} days · UTC</span></section>
    <section className="analytics-cards">{keys.map(k=><article key={k}><span>{data.labels[k]}</span><b>{fmt(data.totals[k])}</b></article>)}</section>
    <section className="analytics-panel"><h2>Daily workspace activity</h2><p>Event counts by day. Bar height is scaled to the largest daily metric in this period.</p><div className="analytics-chart">{data.series.map(day=><div className="analytics-day" key={day.date}><div className="analytics-bars">{keys.map(k=><i key={k} title={data.labels[k]+": "+day[k]} style={{height:Math.max(2,(day[k]/activityMax)*140)+"px"}}/>)}</div><small>{new Date(day.date+"T00:00:00Z").toLocaleDateString(undefined,{month:"short",day:"numeric",timeZone:"UTC"})}</small></div>)}</div><div className="analytics-legend">{keys.map(k=><span key={k}><i/> {data.labels[k]}</span>)}</div><p className="analytics-note">{data.note}</p></section>
   </>}
 
+  </>}
+
+  {dashboardWidgets.includes("campaign_delivery")&&<>
   <section className="analytics-section-head analytics-delivery-title"><div><h2>Campaign delivery analytics</h2><span>Delivery-state transitions recorded by VYTRON</span></div>{campaignData&&<small>{fmt(campaignData.scanned_events)} events scanned</small>}</section>
   {campaignError&&<p className="analytics-error">{campaignError}</p>}
   {campaignData&&<>
@@ -133,6 +137,8 @@ export default function AnalyticsPage(){
    </section>
    <p className="analytics-note">{campaignData.note}</p>
   </>}
+  </>}
+  {dashboardWidgets.includes("customer_lifecycle")&&<>
   <section className="analytics-section-head analytics-lifecycle-title">
    <div><h2>Customer lifecycle analytics</h2><span>Conversion funnels, monthly retention cohorts and segment performance</span></div>
    <label className="analytics-month-range">Cohort range<select value={lifecycleMonths} onChange={e=>setLifecycleMonths(Number(e.target.value))}><option value={3}>Last 3 months</option><option value={6}>Last 6 months</option><option value={12}>Last 12 months</option></select></label>
@@ -165,6 +171,7 @@ export default function AnalyticsPage(){
     {lifecycleData.segments.length===0?<p className="analytics-empty">No segment-attributed lifecycle events are available yet. New qualifying contact activity will populate this report.</p>:<div className="analytics-table-wrap"><table className="analytics-table analytics-segment-table"><thead><tr><th>Segment</th><th>Contacts</th><th>Conversations</th><th>Deals</th><th>Won deals</th><th>Conversation rate</th><th>Deal rate</th><th>Win rate</th></tr></thead><tbody>{lifecycleData.segments.map(segment=><tr key={segment.segment_id}><td><strong>{segment.name}</strong><small>{segment.segment_id.slice(0,8)}</small></td><td>{fmt(segment.contacts)}</td><td>{fmt(segment.conversations)}</td><td>{fmt(segment.deals)}</td><td>{fmt(segment.won_deals)}</td><td>{(segment.conversation_rate*100).toFixed(1)}%</td><td>{(segment.deal_rate*100).toFixed(1)}%</td><td>{(segment.win_rate*100).toFixed(1)}%</td></tr>)}</tbody></table></div>}
    </section>
    <p className="analytics-note">{lifecycleData.note}</p>
+  </>}
   </>}
  </main>;
 }
