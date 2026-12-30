@@ -148,3 +148,11 @@ CREATE TABLE IF NOT EXISTS vytron.campaign_dispatch_outbox_by_shard (
   campaign_id uuid, dispatch_id uuid, payload_json text,
   PRIMARY KEY ((shard), created_at, event_id)
 ) WITH CLUSTERING ORDER BY (created_at ASC);
+
+-- Sharded idempotency reservations. Keep this partition key aligned with the
+-- outbox table so a conditional batch can append both atomically.
+CREATE TABLE IF NOT EXISTS vytron.campaign_dispatch_idempotency_by_shard (
+  shard int, tenant_id uuid, campaign_id uuid, idempotency_key text,
+  dispatch_id uuid, created_at timestamp,
+  PRIMARY KEY ((shard), tenant_id, campaign_id, idempotency_key)
+);
