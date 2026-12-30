@@ -124,3 +124,14 @@ def test_resend_webhook_enforces_body_size_limit_before_verification(monkeypatch
         asyncio.run(campaign_webhooks.receive_resend_webhook(str(tenant), request))
     assert caught.value.status_code == 413
     assert adapter.seen is None
+
+
+def test_resend_webhook_provider_config_storage_error_returns_503(monkeypatch):
+    monkeypatch.setattr(
+        campaign_webhooks, "create_tenant_resend_email_adapter",
+        lambda *args: (_ for _ in ()).throw(RuntimeError("database connection failed")),
+    )
+    request = FakeRequest(b'{"type":"email.delivered"}', session=object())
+    with pytest.raises(HTTPException) as caught:
+        asyncio.run(campaign_webhooks.receive_resend_webhook(str(uuid4()), request))
+    assert caught.value.status_code == 503
