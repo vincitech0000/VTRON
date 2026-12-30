@@ -167,7 +167,7 @@ def test_escalation_worker_notifies_once_for_open_due_event(monkeypatch):
             self.calls.append((query, params))
             if query.startswith("SELECT shard,escalation_at,event_id"):
                 return Result(rows=[due] if params[0] == due.shard else [])
-            if query.startswith("SELECT status,title,body,rule_name"):
+            if query.startswith("SELECT rule_id,status,title,body,rule_name"):
                 return Result(row=SimpleNamespace(
                     status="open", title="Queue delay", body="Queue is delayed.",
                     rule_name="Queue delay", escalation_recipients_json="[]", escalated_at=None,
@@ -201,7 +201,7 @@ def test_escalation_worker_discards_acknowledged_event_without_notifying(monkeyp
         def execute(self, query, params=None):
             if query.startswith("SELECT shard,escalation_at,event_id"):
                 return Result(rows=[due] if params[0] == due.shard else [])
-            if query.startswith("SELECT status,title,body,rule_name"):
+            if query.startswith("SELECT rule_id,status,title,body,rule_name"):
                 return Result(row=SimpleNamespace(status="acknowledged", escalated_at=None))
             if query.startswith("DELETE FROM analytics_alert_escalations_by_shard"):
                 self.deleted = True
