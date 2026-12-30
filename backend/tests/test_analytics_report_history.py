@@ -1,4 +1,4 @@
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -71,7 +71,7 @@ def test_report_delivery_audit_is_tenant_scoped_and_has_no_recipient_address_fie
     event = SimpleNamespace(
         event_id=uuid4(), run_id=uuid4(), report_id=uuid4(),
         event_type="delivery_failed", status="failed", attempt_count=2,
-        recipient_count=1, error_code="smtp_delivery", occurred_at=occurred,
+        recipient_count=1, error_code="smtp_delivery", occurred_at=occurred, expires_at=occurred + timedelta(days=30),
     )
     session = HistorySession([event])
     result = list_analytics_report_delivery_audit(
