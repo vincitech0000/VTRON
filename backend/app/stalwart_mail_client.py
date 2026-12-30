@@ -4,7 +4,7 @@ Mailbox credentials remain encrypted in a short-lived HttpOnly cookie. Every
 API request also requires the VYTRON bearer token and a current tenant mailbox
 mapping. The Stalwart management token is never used for end-user mail access.
 """
-import base64, json, os, re
+import base64, hmac, json, os, re, time
 from datetime import datetime, timezone
 from email.message import EmailMessage
 from email.utils import formatdate
@@ -15,9 +15,9 @@ from uuid import UUID
 from typing import Any
 
 from cryptography.fernet import Fernet, InvalidToken
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Request as FastAPIRequest, Response, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request as FastAPIRequest, Response, UploadFile
 from pydantic import EmailStr, TypeAdapter, ValidationError
-from starlette.responses import Response as RawResponse
+from starlette.responses import Response as RawResponse, StreamingResponse
 
 from .auth import owner
 from .stalwart_mail_admin import _tenant_id
@@ -96,6 +96,48 @@ class JmapClient:
 
     def folders(self):
         return self.call("Mailbox/get", {"properties": ["id","name","role","parentId","totalEmails","unreadEmails"]}).get("list", [])
+
+    def event_stream(self):
+        session = self.authenticate()
+        advertised = session.get("eventSourceUrl")
+        if not isinstance(advertised, str) or not advertised:
+            raise MailError("Stalwart did not advertise JMAP push notifications")
+        event_url = (advertised.replace("{types}", "Email,Mailbox")
+                     .replace("{closeafter}", "state")
+                     .replace("{ping}", "45"))
+        parsed = urlsplit(event_url)
+        base = urlsplit(self.base_url)
+        if parsed.scheme != "https" or parsed.netloc.casefold() != base.netloc.casefold():
+            raise MailError("Stalwart advertised an untrusted event stream URL")
+        req = Request(event_url, headers={
+            "Authorization": self.auth,
+            "Accept": "text/event-stream",
+            "Cache-Control": "no-cache",
+        })
+        stream = None
+        try:
+            stream = self.opener(req, timeout=75)
+            while True:
+                line = stream.readline(64 * 1024 + 1)
+                if not line:
+                    break
+                if len(line) > 64 * 1024:
+                    yield b"event: sync-error\\ndata: {}\\n\\n"
+                    break
+                yield line
+        except HTTPError as exc:
+            if exc.code == 401:
+                yield b"event: auth-error\\ndata: {}\\n\\n"
+            else:
+                yield b"event: sync-error\\ndata: {}\\n\\n"
+        except (URLError, TimeoutError, OSError):
+            yield b"event: sync-error\\ndata: {}\\n\\n"
+        finally:
+            if stream is not None:
+                try:
+                    stream.close()
+                except Exception:
+                    pass
 
     def message(self, message_id):
         result = self.call("Email/get", {
@@ -240,6 +282,55 @@ def context(request, user):
     return client,email
 
 
+def _event_ticket_secret():
+    secret = os.getenv("VYTRON_TOKEN_SECRET", "")
+    if len(secret) < 32:
+        raise HTTPException(503, "VYTRON_TOKEN_SECRET is not configured")
+    return secret.encode("utf-8")
+
+
+def _issue_event_ticket(tenant_id: str, user_id: str, email: str, account_id: str) -> str:
+    payload = {
+        "tenant_id": tenant_id,
+        "user_id": user_id,
+        "email": email,
+        "account_id": account_id,
+        "exp": int(time.time()) + 20 * 60,
+    }
+    raw = base64.urlsafe_b64encode(json.dumps(payload, separators=(",", ":")).encode()).rstrip(b"=").decode()
+    signature = base64.urlsafe_b64encode(
+        hmac.new(_event_ticket_secret(), raw.encode(), "sha256").digest()
+    ).rstrip(b"=").decode()
+    return raw + "." + signature
+
+
+def _verify_event_ticket(ticket: str) -> dict:
+    try:
+        raw, signature = ticket.split(".", 1)
+        expected = base64.urlsafe_b64encode(
+            hmac.new(_event_ticket_secret(), raw.encode(), "sha256").digest()
+        ).rstrip(b"=").decode()
+        if not hmac.compare_digest(signature, expected):
+            raise ValueError()
+        payload = json.loads(base64.urlsafe_b64decode(raw + "=" * ((4 - len(raw) % 4) % 4)))
+        if not isinstance(payload, dict) or int(payload.get("exp", 0)) < int(time.time()):
+            raise ValueError()
+        return payload
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(401, "Mailbox event ticket is expired or invalid") from exc
+
+
+def _mail_event_context(request: FastAPIRequest, ticket: str):
+    claims = _verify_event_ticket(ticket)
+    user = {"tenant_id": claims.get("tenant_id"), "user_id": claims.get("user_id"), "role": "owner"}
+    client, email = context(request, user)
+    if email != claims.get("email") or str(client.account_id) != str(claims.get("account_id")):
+        raise HTTPException(403, "Mailbox event ticket does not match the active mailbox session")
+    return client
+
+
 @router.post("/mail/session")
 def login_mailbox(body: dict, request: FastAPIRequest, response: Response, user=Depends(owner)):
     email = str(body.get("email","")).strip().casefold()
@@ -269,6 +360,31 @@ def logout_mailbox(response: Response, user=Depends(owner)):
 def get_mail_session(request: FastAPIRequest, user=Depends(owner)):
     _client,email = context(request,user)
     return {"email":email,"status":"connected","protocol":"JMAP"}
+
+
+@router.post("/mail/events-ticket")
+def create_mail_events_ticket(request: FastAPIRequest, user=Depends(owner)):
+    client, email = context(request, user)
+    return {
+        "ticket": _issue_event_ticket(
+            str(_tenant_id(user)), str(UUID(user["user_id"])), email, str(client.account_id)
+        ),
+        "expires_in": 20 * 60,
+    }
+
+
+@router.get("/mail/events")
+def mail_events(request: FastAPIRequest, ticket: str = Query(min_length=20, max_length=4096)):
+    client = _mail_event_context(request, ticket)
+    return StreamingResponse(
+        client.event_stream(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache, no-transform",
+            "X-Accel-Buffering": "no",
+            "Connection": "keep-alive",
+        },
+    )
 
 
 @router.get("/mail/folders")
