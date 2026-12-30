@@ -4,7 +4,7 @@ from types import SimpleNamespace
 from uuid import uuid4
 import pytest
 from fastapi import HTTPException
-from app.campaigns import schedule_campaign, preview_campaign
+from app.campaigns import schedule_campaign, preview_campaign, campaign_delivery_report
 
 class Result:
     def __init__(self, row=None): self.row=row
@@ -43,3 +43,37 @@ def test_preview_is_tenant_scoped_and_never_dispatches():
     assert result["ineligible_count"]==0
     assert result["dispatch_ready"] is False
     assert all(call[1][0]==tid for call in session.calls)
+
+
+def test_campaign_report_is_tenant_scoped_and_aggregates_dispatch_statuses():
+    tid, cid = uuid4(), uuid4()
+    class ReportSession:
+        def __init__(self): self.calls=[]
+        def execute(self, query, params):
+            self.calls.append((query, params))
+            if "FROM campaigns_by_tenant" in query:
+                return Result(SimpleNamespace(campaign_id=cid,name="Launch",channel="email",status="completed"))
+            return [
+                SimpleNamespace(status="delivered",attempt_count=1),
+                SimpleNamespace(status="failed",attempt_count=3),
+                SimpleNamespace(status="queued",attempt_count=0),
+                SimpleNamespace(status="sending",attempt_count=1),
+            ]
+    session=ReportSession()
+    request=SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(cassandra_session=session)))
+    report=campaign_delivery_report(str(cid),request,{"tenant_id":str(tid)})
+    assert report["total_recipients"] == 4
+    assert report["pending"] == 2
+    assert report["attempts"] == 5
+    assert report["counts"]["delivered"] == 1
+    assert report["counts"]["failed"] == 1
+    assert report["delivered_rate"] == 0.25
+    assert all(params[0] == tid for _,params in session.calls)
+
+
+def test_campaign_report_returns_404_for_campaign_outside_tenant():
+    session=Session([None])
+    request=SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(cassandra_session=session)))
+    with pytest.raises(HTTPException) as exc:
+        campaign_delivery_report(str(uuid4()),request,{"tenant_id":str(uuid4())})
+    assert exc.value.status_code == 404
