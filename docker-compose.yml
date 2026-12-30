@@ -32,6 +32,22 @@ services:
     entrypoint: ["/bin/bash", "-ec"]
     command: ["cqlsh cassandra 9042 -f /schema/schema.cql"]
 
+  stalwart:
+    image: stalwartlabs/stalwart:v1
+    container_name: vytron-stalwart
+    profiles: ["mail"]
+    init: true
+    restart: unless-stopped
+    ports:
+      - "${STALWART_SMTP_PORT:-25}:25"
+      - "${STALWART_SUBMISSION_PORT:-465}:465"
+      - "${STALWART_IMAPS_PORT:-993}:993"
+      - "${STALWART_HTTPS_PORT:-8443}:443"
+      - "127.0.0.1:${STALWART_SETUP_PORT:-8080}:8080"
+    volumes:
+      - stalwart_etc:/etc/stalwart
+      - stalwart_data:/var/lib/stalwart
+
   kafka:
     image: apache/kafka:4.1.1
     container_name: vytron-kafka-dev
@@ -178,3 +194,5 @@ volumes:
   cassandra_data:
   kafka_data:
   report_data:
+  stalwart_etc:
+  stalwart_data:
