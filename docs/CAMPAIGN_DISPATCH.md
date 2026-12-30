@@ -181,7 +181,7 @@ delivered. Campaign launch remains disabled.
 
 The sender preflight module re-reads the tenant dispatch row, campaign state, channel consent, approved tenant template, provider configuration and recipient address immediately before an attempt. Only queued dispatches belonging to a campaign explicitly in sending/running state pass. Email uses the contact email field; WhatsApp/SMS use phone. Telegram fails closed until a tenant contact-to-chat binding resolver is supplied. The module returns a prepared request but does not itself submit it.
 
-The send wrapper requires an adapter to explicitly declare provider-side idempotency and implement send_with_idempotency(request, idempotency_key). The stable tenant/campaign/contact/channel key is reused on retries. The existing SMTP adapter does not provide that guarantee and is therefore blocked from this send wrapper. No sender worker or launch path is enabled; campaign launch remains HTTP 503. Lease-backed send claims now exist as a primitive, but an idempotent provider, failure reconciliation, a sender consumer and integration tests are still required.
+The send wrapper requires an adapter to explicitly declare provider-side idempotency and implement send_with_idempotency(request, idempotency_key). The stable tenant/campaign/contact/channel key is reused on retries. The existing SMTP adapter does not provide that guarantee and is therefore blocked from this send wrapper. No sender worker or launch path is enabled; campaign launch remains HTTP 503. The optional Resend Email adapter now supplies provider-side idempotency for email, but it is not globally registered or invoked. Sender orchestration, delivery webhook verification, failure reconciliation and integration tests are still required.
 
 
 ## Lease-backed claims for normal outbound sends
@@ -212,3 +212,27 @@ no provider with verified idempotency support, no automatic lease reaper, and
 no live sending path. Campaign launch remains HTTP 503. Real multi-node
 Cassandra LWT behavior and crash-after-acceptance recovery still require
 integration testing before activation.
+
+
+## Optional Resend Email adapter
+
+`backend/app/campaign_email_resend.py` adds an opt-in Email API adapter.
+It is constructed per tenant from the enabled `email/resend` provider row and
+a tenant-bound secret reference. The secret is JSON containing `api_key` and
+`from_email`, with an optional bounded request timeout. It is never stored in
+the provider row or returned by the settings API.
+
+The adapter sends over HTTPS to Resend's Email API and supplies the stable
+VYTRON recipient idempotency key in the `Idempotency-Key` header. Resend
+documents a 24-hour idempotency replay window; the adapter advertises that
+window for future retry coordination. A 429, 5xx, timeout or network error is
+classified as transient. Other HTTP errors, including 409 idempotency
+conflicts, fail closed and require reconciliation rather than blind retries.
+A successful response must contain a provider message ID.
+
+The adapter is not globally registered, no tenant is changed or enabled, and
+no sender worker invokes it. Resend delivery webhook signature verification
+and callback intake are not included. The 24-hour provider window must be
+respected by a future retry worker; after that window, it must reconcile
+before resubmitting. WhatsApp, Telegram and SMTP remain blocked by the
+provider-idempotency send gate.
