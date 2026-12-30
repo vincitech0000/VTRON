@@ -122,15 +122,20 @@ class JmapClient:
                 if not line:
                     break
                 if len(line) > 64 * 1024:
-                    yield b"event: sync-error\\ndata: {}\\n\\n"
+                    yield b"event: sync-error\ndata: {}\n\n"
                     break
                 yield line
         except MailAuthError:
-            yield b"event: auth-error\\ndata: {}\\n\\n"
-        except (HTTPError, URLError, TimeoutError, OSError):
-            yield b"event: sync-error\\ndata: {}\\n\\n"
+            yield b"event: auth-error\ndata: {}\n\n"
+        except HTTPError as exc:
+            if exc.code == 401:
+                yield b"event: auth-error\ndata: {}\n\n"
+            else:
+                yield b"event: sync-error\ndata: {}\n\n"
+        except (URLError, TimeoutError, OSError):
+            yield b"event: sync-error\ndata: {}\n\n"
         except MailError:
-            yield b"event: sync-error\\ndata: {}\\n\\n"
+            yield b"event: sync-error\ndata: {}\n\n"
         finally:
             if stream is not None:
                 try:
