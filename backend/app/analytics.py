@@ -479,7 +479,7 @@ from email.message import EmailMessage
 from email.utils import formatdate
 import smtplib
 from reportlab.lib import colors
-from reportlab.lib.pagesizes import A4
+from reportlab.lib.pagesizes import A4, landscape
 from reportlab.lib.styles import getSampleStyleSheet
 from reportlab.lib.units import mm
 from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle
@@ -514,6 +514,8 @@ def _next_report_run(now, frequency, timezone_name, local_time, weekday=0, month
 
 def _report_period(scheduled_for, frequency, timezone_name):
     zone = ZoneInfo(timezone_name)
+    if scheduled_for.tzinfo is None:
+        scheduled_for = scheduled_for.replace(tzinfo=timezone.utc)
     local = scheduled_for.astimezone(zone)
     end = local.date() - timedelta(days=1)
     if frequency == "weekly":
@@ -532,7 +534,7 @@ def generate_analytics_pdf(session, tenant_id, report_type, start, end):
 
     buffer = io.BytesIO()
     document = SimpleDocTemplate(
-        buffer, pagesize=A4, rightMargin=16 * mm, leftMargin=16 * mm,
+        buffer, pagesize=landscape(A4), rightMargin=16 * mm, leftMargin=16 * mm,
         topMargin=16 * mm, bottomMargin=16 * mm,
         title="VYTRON Analytics Report",
         author="VYTRON",
@@ -794,6 +796,8 @@ def set_analytics_report_schedule_enabled(
         raise HTTPException(404, "Report schedule not found")
     now = datetime.now(timezone.utc)
     next_run = row.next_run_at
+    if next_run is not None and next_run.tzinfo is None:
+        next_run = next_run.replace(tzinfo=timezone.utc)
     if enabled and not next_run or (enabled and next_run <= now):
         next_run = _next_report_run(
             now, row.frequency, row.timezone, row.local_time, row.weekday, row.month_day
