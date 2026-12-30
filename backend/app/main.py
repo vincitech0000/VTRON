@@ -33,8 +33,8 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="VYTRON API", version="0.2.0", description="Multi-tenant customer engagement platform", lifespan=lifespan)
 app.include_router(auth_router, prefix="/v1")
-app.include_router(resources_router, prefix="/v1")
 app.include_router(inbox_router, prefix="/v1")
+app.include_router(resources_router, prefix="/v1")
 
 @app.get("/")
 def root():
