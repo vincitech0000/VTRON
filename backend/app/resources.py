@@ -13,7 +13,7 @@ RESOURCE={
  "tasks":("tasks_by_tenant","task_id",{"title","description","assignee_id","due_at","priority","status"}),
  "campaigns":("campaigns_by_tenant","campaign_id",{"name","channel","status","audience_json","content_json","scheduled_at"}),
  "templates":("templates_by_tenant","template_id",{"name","channel","category","body","status"}),
- "tags":("tags_by_tenant","tag_id",{"name","color"}),
+ "tags":("tags_by_tenant","tag_id",{"name","color"}),\n "task_templates":("task_templates_by_tenant","task_template_id",{"name","category","description","priority","default_assignee_id","due_in_minutes","checklist_json","dependencies_json","notifications_json","recurrence_json","trigger_config_json","approval_required","metadata_json"}),\n "canned_replies":("canned_replies_by_tenant","reply_id",{"title","body","shortcut","category"}),\n "custom_fields":("custom_fields_by_tenant","field_id",{"name","field_type","required","options_json","visibility"}),\n "pipelines":("pipelines_by_tenant","pipeline_id",{"name","stages_json","is_default"}),\n "automations":("automations_by_tenant","automation_id",{"name","trigger_type","trigger_config_json","conditions_json","actions_json","status"}),
 }
 class ResourceInput(BaseModel): data: dict=Field(default_factory=dict)
 def _serialize(row):
@@ -23,7 +23,7 @@ def _serialize(row):
         if isinstance(v,(UUID,datetime,Decimal)): v=str(v)
         elif isinstance(v,set): v=sorted(v)
         result[k]=v
-    for k in ("custom_fields","audience_json","content_json"):
+    for k in JSON_FIELDS:
         if result.get(k):
             try: result[k]=json.loads(result[k])
             except Exception: pass
@@ -51,7 +51,7 @@ def create_resource(resource:str,body:ResourceInput,request:Request,user=Depends
     rid,tid,uid=uuid4(),UUID(user["tenant_id"]),UUID(user["user_id"]); now=datetime.now(timezone.utc)
     columns=["tenant_id",idcol]; values=[tid,rid]
     for key,value in data.items():
-        if key in ("custom_fields","audience_json","content_json") and isinstance(value,(dict,list)): value=json.dumps(value)
+        if key in JSON_FIELDS and isinstance(value,(dict,list)): value=json.dumps(value)
         if key=="tags" and isinstance(value,list): value=set(value)
         if key in ("contact_id","assignee_id") and value: value=UUID(str(value))
         if key=="value" and value is not None:
