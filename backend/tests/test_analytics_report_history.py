@@ -5,6 +5,8 @@ from uuid import uuid4
 import pytest
 import smtplib
 
+from fastapi import HTTPException
+
 from app.analytics import (
     list_analytics_report_delivery_audit,
     list_analytics_report_runs,
