@@ -133,3 +133,15 @@ def test_renew_retry_claim_rejects_foreign_worker():
         session, 4, now, uuid4(), uuid4(), "worker-a", now
     ) is False
     assert len(session.calls) == 1
+
+
+def test_claim_reclaims_expired_naive_cassandra_timestamp():
+    now = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    row = _due_row(now)
+    naive_expiry = (now - timedelta(seconds=5)).replace(tzinfo=None)
+    session = LeaseSession(
+        [row], [False, True],
+        SimpleNamespace(worker_id="old-worker", lease_until=naive_expiry),
+    )
+    claims = claim_due_dispatch_retries(session, 4, "worker-b", now)
+    assert len(claims) == 1
