@@ -5,7 +5,7 @@ const API=process.env.NEXT_PUBLIC_API_BASE_URL||"http://localhost:8000";
 type Contact={contact_id:string;full_name?:string;email?:string;phone?:string;status?:string;tags?:string[]};
 export default function ContactsPage(){
  const [items,setItems]=useState<Contact[]>([]),[query,setQuery]=useState(""),[notice,setNotice]=useState(""),[loading,setLoading]=useState(true);
- const headers=useCallback(()=>{const token=typeof window!=="undefined"?localStorage.getItem("vytron_token"):null;return token?{Authorization:"Bearer "+token}:{};},[]);
+ const headers=useCallback(():Record<string,string>=>{const token=typeof window!=="undefined"?localStorage.getItem("vytron_token"):null;return token?{Authorization:"Bearer "+token}:{};},[]);
  const load=useCallback(async()=>{setLoading(true);setNotice("");try{const r=await fetch(API+"/v1/contacts?limit=200",{headers:headers(),cache:"no-store"});const d=await r.json();if(!r.ok)throw new Error(d.detail||"Could not load contacts. Sign in and try again.");setItems(d.items||[]);}catch(e){setNotice(e instanceof Error?e.message:"Could not load contacts.");}finally{setLoading(false);}},[headers]);
  useEffect(()=>{void load();},[load]);
  const visible=items.filter(c=>[c.full_name,c.email,c.phone,...(c.tags||[])].join(" ").toLowerCase().includes(query.toLowerCase()));
