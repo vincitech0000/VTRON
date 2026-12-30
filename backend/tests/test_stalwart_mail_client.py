@@ -173,14 +173,18 @@ def test_jmap_event_stream_uses_advertised_same_origin_url_and_basic_auth():
 
 
 def test_jmap_event_stream_rejects_advertised_cross_origin_url():
+    calls=[]
     def opener(request,timeout):
+        calls.append(request.full_url)
         return HttpResponse(json.dumps({
             "primaryAccounts":{MAIL:"acc1"},"accounts":{"acc1":{}},
             "eventSourceUrl":"https://attacker.example/jmap/eventsource/?types={types}&closeafter={closeafter}&ping={ping}",
         }).encode())
     client=JmapClient("https://mail.example.test","box@example.test","secret",opener=opener)
-    with pytest.raises(MailError,match="untrusted"):
-        list(client.event_stream())
+    events=list(client.event_stream())
+    assert events == [b"event: sync-error\\ndata: {}\\n\\n"]
+    # Only the authenticated JMAP session request is made; no credentials go to attacker.example.
+    assert calls == ["https://mail.example.test/jmap/session"]
 
 
 
