@@ -5,6 +5,7 @@ campaign.dispatch.queued events from the existing campaign topic under a
 separate consumer group, claims each queued dispatch, and sends only through a
 tenant-configured provider that passes the sender's idempotency gate.
 """
+import json
 import logging
 import os
 import socket
@@ -19,7 +20,6 @@ from kafka.structs import OffsetAndMetadata, TopicPartition
 
 from app.campaign_dispatch import (
     DispatchBlocked,
-    RETRY_MAX_ATTEMPTS,
     claim_due_dispatch_retries,
     complete_dispatch_retry,
     release_dispatch_retry_claim,
@@ -287,7 +287,7 @@ def main():
         group_id=GROUP,
         enable_auto_commit=False,
         auto_offset_reset="earliest",
-        value_deserializer=lambda value: __import__("json").loads(value.decode("utf-8")),
+        value_deserializer=lambda value: json.loads(value.decode("utf-8")),
         max_poll_interval_ms=600000,
     )
     worker_id = os.getenv("VYTRON_CAMPAIGN_SENDER_ID") or (
@@ -311,11 +311,23 @@ def main():
 
             records = consumer.poll(timeout_ms=500, max_records=50)
             for partition, messages in records.items():
+                deferred_partition = False
                 for message in messages:
                     try:
                         result = process_dispatch_event(
                             session, message.value, worker_id
                         )
+                        if result.get("status") == "claim_unavailable":
+                            # Another worker may own a still-live lease. Keep
+                            # this Kafka event uncommitted so an expired/crashed
+                            # owner cannot strand the queued dispatch.
+                            consumer.seek(
+                                TopicPartition(message.topic, message.partition),
+                                message.offset,
+                            )
+                            time.sleep(1)
+                            deferred_partition = True
+                            break
                         if result.get("status") not in (None, "already_progressed"):
                             log.info("Campaign dispatch event processed: %s", result)
                         consumer.commit({
@@ -329,7 +341,10 @@ def main():
                             message.offset,
                         )
                         time.sleep(2)
+                        deferred_partition = True
                         break
+                if deferred_partition:
+                    break
     finally:
         consumer.close()
         cluster.shutdown()
