@@ -969,6 +969,7 @@ class DeliveryReplayClaim:
     payload_json: str
     requested_by: UUID
     reason: str | None
+    requested_at: datetime
     worker_id: str
     lease_token: UUID
     lease_until: datetime
@@ -1003,7 +1004,7 @@ def enqueue_delivery_event_replay(
     replay_id = uuid1()
     replay_reason = str(reason).strip()[:500] if reason else None
     payload_json = json.dumps(payload, separators=(",", ":"), sort_keys=True)
-    session.execute(
+    queue_result = session.execute(
         "INSERT INTO campaign_delivery_replay_requests_by_shard "
         "(shard,replay_id,tenant_id,campaign_id,dispatch_id,provider_event_id,payload_json,"
         "requested_by,reason,requested_at,worker_id,lease_token,lease_until,attempts,last_error) "
@@ -1014,6 +1015,8 @@ def enqueue_delivery_event_replay(
             DELIVERY_REPLAY_ZERO_TOKEN, current_time - timedelta(seconds=1), 0, None,
         ),
     ).one()
+    if not bool(getattr(queue_result, "applied", False)):
+        raise DispatchBlocked("Delivery replay request could not be reserved")
     session.execute(
         "INSERT INTO campaign_delivery_replay_history_by_dispatch "
         "(tenant_id,dispatch_id,replay_id,provider_event_id,requested_by,reason,requested_at,status) "
@@ -1070,7 +1073,7 @@ def claim_delivery_replay_request(
     return DeliveryReplayClaim(
         shard, replay_id, row.tenant_id, row.campaign_id, row.dispatch_id,
         str(row.provider_event_id), str(row.payload_json), row.requested_by,
-        row.reason, worker_id, token, lease_until, attempts,
+        row.reason, row.requested_at, worker_id, token, lease_until, attempts,
     )
 
 
@@ -1147,7 +1150,7 @@ def defer_delivery_replay_claim(
         (
             claim.tenant_id, claim.dispatch_id, claim.replay_id,
             claim.provider_event_id, claim.requested_by, claim.reason,
-            current_time, "retrying", message,
+            claim.requested_at, "retrying", message,
         ),
     )
     session.execute(
@@ -1179,7 +1182,7 @@ def complete_delivery_replay_claim(
         (
             claim.tenant_id, claim.dispatch_id, claim.replay_id,
             claim.provider_event_id, claim.requested_by, claim.reason,
-            completed_at, status,
+            claim.requested_at, status,
         ),
     )
     session.execute(
