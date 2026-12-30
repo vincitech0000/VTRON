@@ -519,8 +519,7 @@ def _report_period(scheduled_for, frequency, timezone_name):
     if frequency == "weekly":
         start = end - timedelta(days=6)
     elif frequency == "monthly":
-        first_this_month = end.replace(day=1)
-        end = first_this_month - timedelta(days=1)
+        end = local.date().replace(day=1) - timedelta(days=1)
         start = end.replace(day=1)
     else:
         start = end
