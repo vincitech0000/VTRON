@@ -57,6 +57,7 @@ def test_report_delivery_failure_emits_alert_without_swallowing_original_error(m
         timezone="UTC", local_time="09:00", weekday=0, month_day=1,
         recipients_json='["' + str(member_id) + '"]', enabled=True,
         next_run_at=now, max_attempts=3, retry_delay_seconds=60,
+        report_config_json='{"sections":["summary","escalation_performance"]}',
     )
     due = SimpleNamespace(
         tenant_id=tenant_id, report_id=report_id, scheduled_for=now,
@@ -72,7 +73,8 @@ def test_report_delivery_failure_emits_alert_without_swallowing_original_error(m
                 return Result(row=SimpleNamespace(email="owner@example.com", status="active"))
             return Result()
 
-    monkeypatch.setattr(worker, "generate_analytics_pdf", lambda *args: b"%PDF-test")
+    generated = []
+    monkeypatch.setattr(worker, "generate_analytics_pdf", lambda *args: generated.append(args) or b"%PDF-test")
     monkeypatch.setattr(worker, "send_report_email", lambda *args: (_ for _ in ()).throw(RuntimeError("SMTP unavailable")))
     captured = []
     monkeypatch.setattr(worker, "alert_delivery_failure", lambda *args, **kwargs: captured.append((args, kwargs)))
@@ -85,3 +87,4 @@ def test_report_delivery_failure_emits_alert_without_swallowing_original_error(m
     assert captured[0][0][2] == report_id
     assert captured[0][0][4] == "Daily report"
     assert captured[0][0][5] == "delivery_error"
+    assert generated[0][-1] == {"sections": ["summary", "escalation_performance"]}
