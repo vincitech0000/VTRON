@@ -142,7 +142,7 @@ def test_jmap_event_stream_uses_advertised_same_origin_url_and_basic_auth():
     captured={}
     class StreamResponse:
         def __init__(self):
-            self.lines=iter([b"event: StateChange\\n",b'data: {"changed":{}}\\n',b"\\n",b""])
+            self.lines=iter([b"event: StateChange\n",b'data: {"changed":{}}\n',b"\n",b""])
             self.closed=False
         def readline(self,limit): return next(self.lines)
         def close(self): self.closed=True
@@ -159,7 +159,7 @@ def test_jmap_event_stream_uses_advertised_same_origin_url_and_basic_auth():
         return stream
     client=JmapClient("https://mail.example.test","box@example.test","secret",opener=opener)
     rows=list(client.event_stream())
-    assert rows==[b"event: StateChange\\n",b'data: {"changed":{}}\\n',b"\\n"]
+    assert rows==[b"event: StateChange\n",b'data: {"changed":{}}\n',b"\n"]
     assert "types=Email,Mailbox" in captured["url"]
     assert "closeafter=state" in captured["url"]
     assert "ping=45" in captured["url"]
