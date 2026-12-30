@@ -74,6 +74,7 @@ For existing installations, apply these migrations in order:
 5. `database/analytics_alerts.cql`
 6. `database/analytics_alert_lifecycle.cql`
 7. `database/analytics_alert_reporting.cql`
+8. `database/analytics_alert_management_reports.cql`
 
 Fresh installations receive the complete table definitions through `database/schema.cql`. This repository change does not run production migrations or deploy services. The worker must be updated and restarted before its heartbeat will appear; existing saved reports and downloads are not backfilled into shared links.
 
@@ -144,3 +145,39 @@ Append-only audit endpoints:
 The audit captures alert creation, acknowledgement, resolution, escalation dispatch and rule creation/update/deletion. Each entry records action, actor when known, timestamp, resulting status and minimal structured details. It deliberately excludes recipient email addresses, SMTP configuration and provider error text. Event-level audit history is partitioned by tenant and event; workspace reporting is partitioned by tenant and month. Only events created after this migration receive a creation entry; prior audit history is not backfilled.
 
 For existing installations, apply `database/analytics_alert_reporting.cql` after `database/analytics_alert_lifecycle.cql`, then update/restart the API. The analytics report worker does not need a schema-specific code change for these metrics; its existing escalation loop writes the new audit entries. Fresh installations receive the complete schema from `database/schema.cql`. This repository change does not apply migrations or deploy services.
+
+## Alert exports, scheduled SLA summaries and management reports
+
+Owners can export event-level alert/SLA data and append-only alert audit activity as CSV:
+
+- `GET /v1/analytics/export/alerts.csv?start_date=YYYY-MM-DD&end_date=YYYY-MM-DD`
+- `GET /v1/analytics/export/alert-audit.csv?start_date=YYYY-MM-DD&end_date=YYYY-MM-DD`
+
+Both exports are tenant-scoped and limited to 90 inclusive UTC days. The alert-event export accepts an optional comma-separated `fields` allowlist; supported columns cover event/rule references, alert type/severity/state, created/acknowledged/resolved timestamps, acknowledgement/resolution durations and SLA outcomes, escalation scheduling/delivery timing and delivery channels. The audit export includes event/rule/audit references, action, actor, state, timestamp and structured details. Neither export includes notification recipient addresses, SMTP credentials or alert message bodies. Generated CSV files are recorded in report download history and retained according to the workspace report-retention policy. Monthly export reads are bounded to 200 rows per month partition; a trailing note is included if a partition reaches the cap.
+
+A new PDF report type, `alert_sla`, is available through `POST /v1/analytics/reports/generate` and through the existing scheduled report service. Alert SLA PDF ranges are limited to 90 days. The optional `report_config` object controls which sections are included:
+
+```json
+{
+  "report_type": "alert_sla",
+  "start_date": "2026-12-01",
+  "end_date": "2026-12-31",
+  "report_config": {
+    "sections": [
+      "summary",
+      "acknowledgement_sla",
+      "resolution_sla",
+      "escalation_performance",
+      "daily_trend",
+      "recent_events",
+      "audit_log"
+    ]
+  }
+}
+```
+
+Supported sections are `summary`, `acknowledgement_sla`, `resolution_sla`, `escalation_performance`, `daily_trend`, `recent_events` and `audit_log`. At least one supported section must be selected; unknown or duplicate sections are rejected. If omitted, all sections are included. The PDF contains aggregate performance and limited recent audit/event references; it excludes message bodies and recipient addresses.
+
+Scheduled report definitions now persist `report_config_json`. For an `alert_sla` schedule, `report_config: {"sections":[...]}` saves the selected sections. The existing daily, weekly and monthly scheduler, retry policy, tenant-validated recipients, archive and delivery history are reused. The single report worker reads the stored configuration at execution time so edits apply to the next scheduled run.
+
+For existing installations, apply `database/analytics_alert_management_reports.cql` after `database/analytics_alert_reporting.cql`, then update/restart the API and report worker. Fresh installs receive the schedule configuration column through `database/schema.cql`. Existing schedules default to the complete alert SLA report when their configuration column is null. Historical alerts and audit entries are not backfilled or rewritten.
