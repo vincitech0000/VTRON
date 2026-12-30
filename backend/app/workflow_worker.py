@@ -231,6 +231,47 @@ def process_run(session, event):
         raise
 
 
+def process_trigger(session, event):
+    tenant_id=UUID(event["tenant_id"])
+    event_id=UUID(event["event_id"])
+    trigger_type=event["trigger_type"]
+    actor_id=UUID(event["actor_id"]) if event.get("actor_id") else None
+    occurred_at=datetime.fromisoformat(event["occurred_at"].replace("Z","+00:00"))
+    workflows=session.execute(
+        "SELECT workflow_id,status,trigger_type,version FROM workflows_by_tenant WHERE tenant_id=%s LIMIT 500",
+        (tenant_id,),
+    )
+    for workflow in workflows:
+        if workflow.status!="published" or workflow.trigger_type!=trigger_type:
+            continue
+        candidate_run_id=__import__("uuid").uuid1()
+        session.execute(
+            "INSERT INTO workflow_trigger_runs_by_event (tenant_id,event_id,workflow_id,run_id,status,created_at) "
+            "VALUES (%s,%s,%s,%s,%s,%s) IF NOT EXISTS",
+            (tenant_id,event_id,workflow.workflow_id,candidate_run_id,"queued",occurred_at),
+        )
+        mapping=session.execute(
+            "SELECT run_id FROM workflow_trigger_runs_by_event WHERE tenant_id=%s AND event_id=%s AND workflow_id=%s",
+            (tenant_id,event_id,workflow.workflow_id),
+        ).one()
+        run_id=mapping.run_id
+        payload=event.get("payload") or {}
+        session.execute(
+            "INSERT INTO workflow_runs_by_workflow (tenant_id,workflow_id,run_id,status,trigger_source,payload_json,workflow_version,started_at,finished_at,error_text) "
+            "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) IF NOT EXISTS",
+            (tenant_id,workflow.workflow_id,run_id,"queued",trigger_type,json.dumps(payload),workflow.version,occurred_at,None,None),
+        )
+        process_run(session,{
+            "kind":"manual_run",
+            "tenant_id":str(tenant_id),
+            "workflow_id":str(workflow.workflow_id),
+            "run_id":str(run_id),
+            "workflow_version":workflow.version,
+            "payload":payload,
+            "actor_id":str(actor_id) if actor_id else None,
+        })
+
+
 def scheduler_loop(session, producer):
     while True:
         now = datetime.now(timezone.utc)
@@ -284,6 +325,8 @@ def main():
             try:
                 if message.value.get("kind") in ("manual_run","resume"):
                     process_run(session,message.value)
+                elif message.value.get("kind") == "trigger":
+                    process_trigger(session,message.value)
                 consumer.commit()
             except Exception:
                 log.exception("Workflow event failed; retrying Kafka offset")
