@@ -262,3 +262,107 @@ def evaluate_recipient(
     if not consent.eligible:
         return consent
     return check_approved_template(session, tenant_id, channel, content)
+
+
+import hmac
+import time
+
+
+def verify_hmac_sha256_webhook(
+    secret: str,
+    headers: dict[str, str],
+    body: bytes,
+    *,
+    signature_header: str = "x-vytron-signature",
+    timestamp_header: str = "x-vytron-timestamp",
+    tolerance_seconds: int = 300,
+    now_epoch: int | None = None,
+) -> bool:
+    """Verify timestamped HMAC-SHA256 callbacks using constant-time comparison.
+
+    Provider adapters must translate their native header names and signing
+    format before using this helper. It is not a universal provider signature
+    format and must not be enabled without provider-specific documentation.
+    """
+    if not secret or not body or tolerance_seconds < 1:
+        return False
+    normalized = {str(k).casefold(): str(v).strip() for k, v in headers.items()}
+    signature = normalized.get(signature_header.casefold(), "")
+    timestamp = normalized.get(timestamp_header.casefold(), "")
+    if signature.startswith("sha256="):
+        signature = signature[7:]
+    if not signature or not timestamp.isdigit():
+        return False
+    timestamp_value = int(timestamp)
+    current = int(time.time()) if now_epoch is None else int(now_epoch)
+    if abs(current - timestamp_value) > tolerance_seconds:
+        return False
+    signed = timestamp.encode("ascii") + b"." + body
+    expected = hmac.new(secret.encode("utf-8"), signed, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(expected, signature.casefold())
+
+
+def webhook_event_shard(
+    tenant_id: UUID, provider: str, provider_event_id: str,
+    shard_count: int = IDEMPOTENCY_SHARDS,
+) -> int:
+    if shard_count < 1:
+        raise ValueError("shard_count must be positive")
+    raw = f"{tenant_id}:{provider}:{provider_event_id}".encode("utf-8")
+    digest = hashlib.sha256(raw).hexdigest()
+    return int(digest[:8], 16) % shard_count
+
+
+def reserve_verified_webhook_event(
+    session: Any,
+    tenant_id: UUID,
+    provider: str,
+    event: VerifiedDeliveryEvent,
+    now: datetime | None = None,
+) -> bool:
+    """Persist one verified callback and its outbox event atomically.
+
+    Duplicate provider event IDs do not append another outbox event. The
+    adapter must verify the raw request before constructing this event.
+    """
+    if not provider.strip() or not event.provider_event_id.strip():
+        raise DispatchBlocked("Webhook provider and event ID are required")
+    if not event.event_type.strip():
+        raise DispatchBlocked("Webhook event type is required")
+    shard = webhook_event_shard(tenant_id, provider, event.provider_event_id)
+    created_at = now or datetime.now(timezone.utc)
+    event_id = uuid4()
+    payload = {
+        "event_type": "campaign.delivery.webhook.received",
+        "tenant_id": str(tenant_id),
+        "provider": provider,
+        "provider_event_id": event.provider_event_id,
+        "provider_message_id": event.provider_message_id,
+        "delivery_event_type": event.event_type,
+        "occurred_at": event.occurred_at.isoformat(),
+        "received_at": created_at.isoformat(),
+        "raw_payload": event.raw_payload,
+    }
+    batch = BatchStatement()
+    batch.add(
+        "INSERT INTO campaign_webhook_events_by_shard "
+        "(shard, tenant_id, provider, provider_event_id, provider_message_id, "
+        "event_type, occurred_at, received_at, payload_json) "
+        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s) IF NOT EXISTS",
+        (
+            shard, tenant_id, provider, event.provider_event_id,
+            event.provider_message_id, event.event_type, event.occurred_at,
+            created_at, json.dumps(payload, separators=(",", ":"), sort_keys=True),
+        ),
+    )
+    batch.add(
+        "INSERT INTO campaign_dispatch_outbox_by_shard "
+        "(shard, created_at, event_id, tenant_id, campaign_id, dispatch_id, payload_json) "
+        "VALUES (%s,%s,%s,%s,%s,%s,%s)",
+        (
+            shard, created_at, event_id, tenant_id, UUID(int=0), UUID(int=0),
+            json.dumps(payload, separators=(",", ":"), sort_keys=True),
+        ),
+    )
+    result = session.execute(batch).one()
+    return bool(getattr(result, "applied", None))
