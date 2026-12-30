@@ -101,6 +101,7 @@ def test_mail_session_rejects_expired_or_invalid_cookie(monkeypatch):
 def test_send_message_imports_into_drafts_before_submission():
     class FakeSend(JmapClient):
         def __init__(self):
+            self.base_url="https://mail.example.test"
             self.email="owner@example.test"; self.account_id="acc"; self.calls=[]; self.upload=None
         def call(self,method,args,submission=False):
             self.calls.append((method,args,submission))
