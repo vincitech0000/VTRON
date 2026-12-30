@@ -195,6 +195,10 @@ def update_conversation(conversation_id: str, body: ConversationUpdate, request:
         "INSERT INTO conversations_by_status (tenant_id,status,inbox_bucket,updated_at,conversation_id,channel,priority,contact_id,external_contact_id,subject,last_message_preview,created_at) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
         (tid, new_status, bucket, now, cid, current.channel, new_priority, current.contact_id, current.external_contact_id, new_subject, current.last_message_preview, current.created_at),
     )
+    if current.contact_id:
+        s.execute("DELETE FROM conversations_by_contact WHERE tenant_id=%s AND contact_id=%s AND updated_at=%s AND conversation_id=%s", (tid, current.contact_id, current.updated_at, cid))
+        s.execute("INSERT INTO conversations_by_contact (tenant_id,contact_id,updated_at,conversation_id,channel,status,priority,subject,last_message_preview) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)", (tid, current.contact_id, now, cid, current.channel, new_status, new_priority, new_subject, current.last_message_preview))
+        s.execute("INSERT INTO customer_activity_by_contact (tenant_id,contact_id,event_id,occurred_at,event_type,title,description,resource_type,resource_id,actor_id) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)", (tid, current.contact_id, uuid1(), now, "conversation_updated", "Conversation updated", "Conversation status, priority, or assignment changed", "conversation", cid, UUID(user["user_id"])))
     return {"conversation_id": conversation_id, "status": "updated"}
 
 @router.get("/inbox/conversations/{conversation_id}/messages")
