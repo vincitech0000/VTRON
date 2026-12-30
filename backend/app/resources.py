@@ -59,7 +59,7 @@ def create_resource(resource:str,body:ResourceInput,request:Request,user=Depends
     for key,value in data.items():
         if key in JSON_FIELDS and isinstance(value,(dict,list)): value=json.dumps(value)
         if key=="tags" and isinstance(value,list): value=set(value)
-        if key in ("contact_id","assignee_id") and value: value=UUID(str(value))
+        if key in ("contact_id","assignee_id","default_assignee_id") and value: value=UUID(str(value))
         if key=="value" and value is not None:
             try: value=Decimal(str(value))
             except InvalidOperation: raise HTTPException(422,"value must be numeric")
@@ -90,7 +90,7 @@ def update_resource(resource:str,resource_id:str,body:ResourceInput,request:Requ
     for key,value in data.items():
         if key in JSON_FIELDS and isinstance(value,(dict,list)): value=json.dumps(value)
         if key=="tags" and isinstance(value,list): value=set(value)
-        if key in ("contact_id","assignee_id") and value: value=UUID(str(value))
+        if key in ("contact_id","assignee_id","default_assignee_id") and value: value=UUID(str(value))
         if key=="value" and value is not None: value=Decimal(str(value))
         assignments.append(f"{key}=%s"); values.append(value)
     if resource!="tags": assignments.append("updated_at=%s"); values.append(datetime.now(timezone.utc))
