@@ -19,7 +19,7 @@ export default function ContactsPage() {
     <section className="customer-panel">
       {loading?<p>Loading contacts…</p>:error?<p className="customer-error">{error}</p>:items.length===0?<p>No contacts found in this workspace yet.</p>:
       <div className="customer-table"><div className="customer-table-head"><span>Name</span><span>Email</span><span>Phone</span><span>Status</span></div>
-      {items.map(c=><Link className="customer-table-row" href={"/app/contacts/"+c.contact_id} key={c.contact_id}><strong>{c.full_name||"Unnamed contact"}</strong><span>{c.email||"—"}</span><span>{c.phone||"—"}</span><span>{c.status||"Active"}</span></Link>)}</div>}
+      {items.map(c=><Link className="customer-table-row" href={"/contacts/"+c.contact_id} key={c.contact_id}><strong>{c.full_name||"Unnamed contact"}</strong><span>{c.email||"—"}</span><span>{c.phone||"—"}</span><span>{c.status||"Active"}</span></Link>)}</div>}
     </section>
   </main>;
 }
