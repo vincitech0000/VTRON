@@ -316,19 +316,35 @@ def main():
         hosts, port=int(os.getenv("CASSANDRA_PORT", "9042")), auth_provider=auth
     )
     session = cluster.connect(os.getenv("CASSANDRA_KEYSPACE", "vytron"))
+    environment_id = os.getenv("VYTRON_ENVIRONMENT_ID", "default")[:80]
+    poll_seconds = max(5, int(os.getenv("VYTRON_REPORT_POLL_SECONDS", "30")))
     log.info("VYTRON scheduled analytics report worker started")
     try:
         while True:
+            now = datetime.now(timezone.utc)
             try:
-                count = poll_due_reports_once(session)
-                expired = purge_expired_report_files_once(session)
+                count = poll_due_reports_once(session, now=now)
+                expired = purge_expired_report_files_once(session, now=now)
+                session.execute(
+                    "INSERT INTO analytics_report_worker_heartbeat_by_environment "
+                    "(environment_id,last_seen_at,last_success_at,last_error_code,processed_count,expired_files_count) "
+                    "VALUES (%s,%s,%s,%s,%s,%s)",
+                    (environment_id, datetime.now(timezone.utc), datetime.now(timezone.utc),
+                     None, count, expired),
+                )
                 if count:
                     log.info("Processed %s scheduled analytics report(s)", count)
                 if expired:
                     log.info("Removed %s expired report artifact(s)", expired)
             except Exception:
                 log.exception("Scheduled analytics poll failed")
-            time.sleep(max(5, int(os.getenv("VYTRON_REPORT_POLL_SECONDS", "30"))))
+                session.execute(
+                    "INSERT INTO analytics_report_worker_heartbeat_by_environment "
+                    "(environment_id,last_seen_at,last_error_code,processed_count,expired_files_count) "
+                    "VALUES (%s,%s,%s,%s,%s)",
+                    (environment_id, datetime.now(timezone.utc), "worker_poll_error", 0, 0),
+                )
+            time.sleep(poll_seconds)
     finally:
         cluster.shutdown()
 
