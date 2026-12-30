@@ -576,7 +576,7 @@ def export_campaign_delivery_operations_csv(
         state=state,
     )
     output = StringIO()
-    csv_writer = csv.writer(output, lineterminator="\\r\\n")
+    csv_writer = csv.writer(output, lineterminator="\r\n")
     columns = (
         "campaign_id", "campaign_name", "channel", "campaign_status",
         "generated_at", "state", "dispatch_id", "dispatch_status",
