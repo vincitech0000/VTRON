@@ -304,11 +304,19 @@ def test_campaign_delivery_operations_csv_preserves_offset_and_state_validation(
         _request(session),
         user={"tenant_id": str(tenant), "role": "owner"},
         offset=1,
+        limit=1,
         state="processed",
     )
     rows = list(csv.DictReader(StringIO(response.body.decode("utf-8"))))
     assert len(rows) == 1
     assert rows[0]["provider_event_id"] == "csv-1"
+
+    with pytest.raises(HTTPException) as invalid_limit:
+        export_campaign_delivery_operations_csv(
+            str(campaign_id), _request(session),
+            user={"tenant_id": str(tenant), "role": "owner"}, limit=501,
+        )
+    assert invalid_limit.value.status_code == 422
 
     with pytest.raises(HTTPException) as caught:
         export_campaign_delivery_operations_csv(
