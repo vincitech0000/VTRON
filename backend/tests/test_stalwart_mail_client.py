@@ -5,7 +5,8 @@ from urllib.error import HTTPError
 import pytest
 from cryptography.fernet import Fernet
 from fastapi import HTTPException, Response
-from app.stalwart_mail_client import JmapClient, MailAuthError, MailError, MAIL, MAIL_COOKIE, login_mailbox, _seal, context
+from app.stalwart_mail_client import (JmapClient, MailAuthError, MailError, MAIL, MAIL_COOKIE,
+    login_mailbox, _seal, context, _issue_event_ticket, _verify_event_ticket)
 
 
 class HttpResponse:
@@ -117,3 +118,62 @@ def test_send_message_imports_into_drafts_before_submission():
     result=client.send(["to@example.test"],[],[],"Subject","Body",[])
     assert result["status"]=="queued"
     assert client.calls[-1][0]=="EmailSubmission/set" and client.calls[-1][2] is True
+
+
+def test_mail_event_ticket_is_signed_and_expires(monkeypatch):
+    monkeypatch.setenv("VYTRON_TOKEN_SECRET","t"*48)
+    ticket=_issue_event_ticket("tenant-1","user-1","box@example.test","account-1")
+    payload=_verify_event_ticket(ticket)
+    assert payload["tenant_id"]=="tenant-1"
+    assert payload["account_id"]=="account-1"
+    raw,signature=ticket.split(".",1)
+    with pytest.raises(HTTPException):
+        _verify_event_ticket(raw+"x."+signature)
+
+
+def test_mail_event_ticket_requires_server_signing_secret(monkeypatch):
+    monkeypatch.delenv("VYTRON_TOKEN_SECRET",raising=False)
+    with pytest.raises(HTTPException) as exc:
+        _issue_event_ticket("tenant-1","user-1","box@example.test","account-1")
+    assert exc.value.status_code==503
+
+
+def test_jmap_event_stream_uses_advertised_same_origin_url_and_basic_auth():
+    captured={}
+    class StreamResponse:
+        def __init__(self):
+            self.lines=iter([b"event: StateChange\\n",b'data: {"changed":{}}\\n',b"\\n",b""])
+            self.closed=False
+        def readline(self,limit): return next(self.lines)
+        def close(self): self.closed=True
+    stream=StreamResponse()
+    def opener(request,timeout):
+        if request.full_url.endswith("/jmap/session"):
+            return HttpResponse(json.dumps({
+                "primaryAccounts":{MAIL:"acc1"},"accounts":{"acc1":{}},
+                "eventSourceUrl":"https://mail.example.test/jmap/eventsource/?types={types}&closeafter={closeafter}&ping={ping}",
+            }).encode())
+        captured["url"]=request.full_url
+        captured["authorization"]=request.get_header("Authorization")
+        captured["timeout"]=timeout
+        return stream
+    client=JmapClient("https://mail.example.test","box@example.test","secret",opener=opener)
+    rows=list(client.event_stream())
+    assert rows==[b"event: StateChange\\n",b'data: {"changed":{}}\\n',b"\\n"]
+    assert "types=Email,Mailbox" in captured["url"]
+    assert "closeafter=state" in captured["url"]
+    assert "ping=45" in captured["url"]
+    assert captured["authorization"].startswith("Basic ")
+    assert captured["timeout"]==75
+    assert stream.closed is True
+
+
+def test_jmap_event_stream_rejects_advertised_cross_origin_url():
+    def opener(request,timeout):
+        return HttpResponse(json.dumps({
+            "primaryAccounts":{MAIL:"acc1"},"accounts":{"acc1":{}},
+            "eventSourceUrl":"https://attacker.example/jmap/eventsource/?types={types}&closeafter={closeafter}&ping={ping}",
+        }).encode())
+    client=JmapClient("https://mail.example.test","box@example.test","secret",opener=opener)
+    with pytest.raises(MailError,match="untrusted"):
+        list(client.event_stream())
