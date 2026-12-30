@@ -91,7 +91,7 @@ Alert types:
 - **Queue delay:** notify when a due report is overdue beyond the configured threshold (60–86,400 seconds).
 - **Unusual metric change:** compare yesterday's completed UTC-day metric count to the average of the preceding 3–30 completed days. Rules support a change threshold (10–1,000%), increase/decrease/any direction, and a minimum baseline count to avoid low-volume noise. Supported metrics are the existing workspace analytics metric allowlist; arbitrary queries are not accepted.
 
-Rules allow a 60–86,400 second cooldown. Repeated queue-delay events use this cooldown. The same report-attempt failure is recorded once per worker attempt. A metric anomaly is evaluated once per tenant per UTC day and will not repeatedly alert on the same metric/day. Baseline evaluation is checkpointed in Cassandra.
+Rules allow a 60–86,400 second cooldown. Repeated queue-delay events use this cooldown; retry failures for the same scheduled report share a cooldown key, preventing one email per retry. The same report-attempt failure is recorded once per worker attempt. A metric anomaly is evaluated once per tenant per UTC day and will not repeatedly alert on the same metric/day. Baseline evaluation is checkpointed in Cassandra.
 
 Alerts are sent as in-app notifications to active workspace owners and appear in the existing Notifications page. When `SMTP_HOST` is configured, alert emails are also sent BCC to active owners by default. Set `VYTRON_ANALYTICS_ALERT_EMAIL=false` to disable alert email while keeping in-app notifications. SMTP settings are shared with existing scheduled report delivery and OTP email.
 
