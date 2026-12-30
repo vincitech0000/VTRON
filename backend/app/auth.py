@@ -1,4 +1,4 @@
-import base64, hashlib, hmac, json, os, secrets, smtplib, time
+import base64, hashlib, hmac, json, os, secrets, smtplib, ssl, time
 from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 from uuid import uuid4, UUID
@@ -65,13 +65,37 @@ def _check(password, stored):
 def _issue(user):
     return {"access_token":_token({"tid":str(user["tenant_id"]),"uid":str(user["user_id"]),"email":user["email"],"role":user["role"],"exp":int(time.time())+3600}),"token_type":"bearer","expires_in":3600}
 def _send_otp(email, code):
-    host=os.getenv("SMTP_HOST")
+    host=os.getenv("SMTP_HOST", "").strip()
     if not host: raise HTTPException(503,"Email delivery is not configured (SMTP_HOST)")
-    msg=EmailMessage(); msg["Subject"]="Your VYTRON verification code"; msg["From"]=os.getenv("SMTP_FROM","no-reply@localhost"); msg["To"]=email
+    try:
+        port=int(os.getenv("SMTP_PORT","587"))
+        timeout=min(max(int(os.getenv("SMTP_TIMEOUT","10")),3),30)
+    except ValueError as exc:
+        raise HTTPException(503,"SMTP port or timeout configuration is invalid") from exc
+    if not 1 <= port <= 65535:
+        raise HTTPException(503,"SMTP port is invalid")
+    use_ssl=os.getenv("SMTP_USE_SSL","false").lower() in {"1","true","yes"}
+    starttls=os.getenv("SMTP_STARTTLS","true").lower() in {"1","true","yes"}
+    if use_ssl and starttls:
+        raise HTTPException(503,"SMTP_USE_SSL and SMTP_STARTTLS cannot both be enabled")
+    username=os.getenv("SMTP_USERNAME","")
+    password=os.getenv("SMTP_PASSWORD","")
+    if bool(username) != bool(password):
+        raise HTTPException(503,"SMTP_USERNAME and SMTP_PASSWORD must be configured together")
+    msg=EmailMessage()
+    msg["Subject"]="Your VYTRON verification code"
+    msg["From"]=os.getenv("SMTP_FROM","no-reply@localhost")
+    msg["To"]=email
     msg.set_content(f"Your VYTRON verification code is {code}. It expires in 10 minutes. Do not share it.")
-    with smtplib.SMTP(host,int(os.getenv("SMTP_PORT","587")),timeout=10) as smtp:
-        if os.getenv("SMTP_STARTTLS","true").lower()=="true": smtp.starttls()
-        if os.getenv("SMTP_USERNAME"): smtp.login(os.getenv("SMTP_USERNAME"),os.getenv("SMTP_PASSWORD",""))
+    factory=smtplib.SMTP_SSL if use_ssl else smtplib.SMTP
+    kwargs={"timeout":timeout}
+    if use_ssl:
+        kwargs["context"]=ssl.create_default_context()
+    with factory(host,port,**kwargs) as smtp:
+        if starttls and not use_ssl:
+            smtp.starttls(context=ssl.create_default_context())
+        if username:
+            smtp.login(username,password)
         smtp.send_message(msg)
 
 @router.post("/auth/signup",status_code=202)
