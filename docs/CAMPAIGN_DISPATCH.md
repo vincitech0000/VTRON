@@ -181,7 +181,9 @@ delivered. Campaign launch remains disabled.
 
 The sender preflight module re-reads the tenant dispatch row, campaign state, channel consent, approved tenant template, provider configuration and recipient address immediately before an attempt. Only queued dispatches belonging to a campaign explicitly in sending/running state pass. Email uses the contact email field; WhatsApp/SMS use phone. Telegram fails closed until a tenant contact-to-chat binding resolver is supplied. The module returns a prepared request but does not itself submit it.
 
-The send wrapper requires an adapter to explicitly declare provider-side idempotency and implement send_with_idempotency(request, idempotency_key). The stable tenant/campaign/contact/channel key is reused on retries. The existing SMTP adapter does not provide that guarantee and is therefore blocked from this send wrapper. No sender worker or launch path is enabled; campaign launch remains HTTP 503. The optional Resend Email adapter now supplies provider-side idempotency for email, but it is not globally registered or invoked. Sender orchestration, delivery webhook verification, failure reconciliation and integration tests are still required.
+The send wrapper requires an adapter to explicitly declare provider-side idempotency and implement send_with_idempotency(request, idempotency_key). The stable tenant/campaign/contact/channel key is reused on retries. The existing SMTP adapter does not provide that guarantee and is therefore blocked from this send wrapper. The optional Resend Email adapter supplies provider-side idempotency for Email. The isolated sender worker consumes only `campaign.dispatch.queued` events through a separate consumer group, retries transient failures through the Cassandra retry queue, and marks permanent preflight failures without sending. It is dormant unless `VYTRON_CAMPAIGN_SENDER_ENABLED=true` is set and is added to Compose under the `campaign-sender` profile. It is not started by the default Compose profile.
+
+No tenant provider has been enabled, no actual sends have been performed, and no public webhook verifier for Resend has been installed. Campaign launch remains HTTP 503. Before activation, configure the tenant's Resend API key as an external tenant-bound secret, apply the documented schema migrations, verify Resend account/domain setup, and complete live Cassandra/Kafka integration and failure-recovery tests.
 
 
 ## Lease-backed claims for normal outbound sends
@@ -258,3 +260,42 @@ retry. This function is not called by an API route or worker yet. The normal
 sender consumer, bounded worker heartbeat, retry reconciliation, provider
 webhook verification and real Cassandra integration tests remain outstanding.
 Campaign launch stays HTTP 503.
+
+
+## Dormant campaign sender worker
+
+`backend/app/campaign_sender_worker.py` consumes the shared campaign topic with
+its own `vytron-campaign-senders` group, separate from delivery callbacks. A
+queue reservation now writes the canonical `campaign.dispatch.queued` event
+type into the durable outbox. Duplicate Kafka deliveries are safe because the
+worker checks the tenant-owned dispatch row and uses the Cassandra send claim
+before re-running preflight and calling the provider.
+
+The first worker release deliberately supports only the tenant-configured
+Resend Email adapter. Transient provider errors enter the existing capped
+retry queue; due retries are claimed one at a time with the existing retry
+lease protocol. Permanent consent/preflight blocks are recorded as suppressed
+or failed. Uncertain post-acceptance reconciliation errors do not advance the
+Kafka offset; replay uses the same provider idempotency key. Send claims are
+released after each bounded attempt; retry claims are completed only after
+success, a scheduled replacement retry, or a terminal failure.
+
+Docker Compose defines the worker under the optional `campaign-sender`
+profile. It additionally checks `VYTRON_CAMPAIGN_SENDER_ENABLED`, which
+defaults to false. Do not enable it until a tenant has explicitly configured
+Resend, the Cassandra migrations are applied and verified, and operational
+approval is given. No campaign launch route is enabled by this change.
+### Optional campaign sender
+
+The sender is intentionally excluded from the default Compose profile. After
+the Cassandra campaign migrations are applied and a tenant's Resend provider
+has been explicitly configured, start it with:
+
+```sh
+VYTRON_CAMPAIGN_SENDER_ENABLED=true docker compose --profile campaign-sender up -d campaign-sender-worker
+```
+
+The worker exits without connecting to external services when the enable flag
+is false. Do not enable it on production data until provider credentials,
+domain verification, webhook verification and Cassandra/Kafka recovery have
+been tested.
