@@ -283,7 +283,15 @@ def campaign_delivery_operations(
             (tid, dispatch.dispatch_id),
         ))
         for event in events:
-            event_attempts = int(event.attempts or 0)
+            claim = session.execute(
+                "SELECT worker_id,lease_until,attempts FROM campaign_delivery_event_claims_by_dispatch "
+                "WHERE tenant_id=%s AND dispatch_id=%s AND provider_event_id=%s",
+                (tid, dispatch.dispatch_id, event.provider_event_id),
+            ).one()
+            event_attempts = max(
+                int(event.attempts or 0),
+                int(getattr(claim, "attempts", 0) or 0) if claim else 0,
+            )
             attempts += event_attempts
             is_processed = bool(event.processed)
             if is_processed:
@@ -294,15 +302,14 @@ def campaign_delivery_operations(
             if last_error:
                 errors += 1
             received_at = getattr(event, "received_at", None) or event.occurred_at
+            if received_at and received_at.tzinfo is None:
+                received_at = received_at.replace(tzinfo=timezone.utc)
             is_stale = not is_processed and received_at and received_at < stale_before
             if is_stale:
                 stale += 1
-            claim = session.execute(
-                "SELECT worker_id,lease_until,attempts FROM campaign_delivery_event_claims_by_dispatch "
-                "WHERE tenant_id=%s AND dispatch_id=%s AND provider_event_id=%s",
-                (tid, dispatch.dispatch_id, event.provider_event_id),
-            ).one()
             active_until = getattr(claim, "lease_until", None) if claim else None
+            if active_until and active_until.tzinfo is None:
+                active_until = active_until.replace(tzinfo=timezone.utc)
             if active_until and active_until <= now:
                 active_until = None
             items.append({
