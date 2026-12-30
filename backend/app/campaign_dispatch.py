@@ -187,13 +187,36 @@ def reserve_dispatch(
         ).one()
         if not existing:
             raise DispatchBlocked("Idempotency reservation outcome is unknown")
-        return DispatchReservation(
-            dispatch_id=existing.dispatch_id,
-            event_id=UUID(int=0),
-            idempotency_key=key,
-            created=False,
-        )
-    return DispatchReservation(dispatch_id, event_id, key, True)
+        dispatch_id = existing.dispatch_id
+        created = False
+        event_id = UUID(int=0)
+    else:
+        created = True
+
+    # These tenant-partitioned read projections are intentionally separate
+    # writes from the shard LWT. IF NOT EXISTS makes duplicate reservation
+    # retries repair a partial projection without resetting a progressed state.
+    ledger_values = (
+        tenant_id, campaign_id, dispatch_id, contact_id, channel, key,
+        "queued", 0, None, None, None, created_at, created_at,
+        None, None, None, None,
+    )
+    session.execute(
+        "INSERT INTO campaign_dispatch_by_campaign "
+        "(tenant_id,campaign_id,dispatch_id,contact_id,channel,idempotency_key,status,attempt_count,"
+        "provider,provider_message_id,last_error,queued_at,updated_at,sent_at,delivered_at,failed_at,suppressed_at) "
+        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) IF NOT EXISTS",
+        ledger_values,
+    )
+    session.execute(
+        "INSERT INTO campaign_dispatch_by_id "
+        "(tenant_id,dispatch_id,campaign_id,contact_id,channel,idempotency_key,status,attempt_count,"
+        "provider,provider_message_id,last_error,queued_at,updated_at,sent_at,delivered_at,failed_at,suppressed_at) "
+        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) IF NOT EXISTS",
+        (tenant_id, dispatch_id, campaign_id, contact_id, channel, key,
+         "queued", 0, None, None, None, created_at, created_at, None, None, None, None),
+    )
+    return DispatchReservation(dispatch_id, event_id, key, created)
 
 
 def check_recipient_consent(
