@@ -248,7 +248,7 @@ def test_claimed_sender_rejects_provider_result_without_contract_type(monkeypatc
     adapter = IdempotentAdapter()
     monkeypatch.setattr(campaign_sender, "register_provider_message",
                         lambda *a: pytest.fail("invalid result must not be persisted"))
-    session = Session([])
+    session = Session([SimpleNamespace(applied=True)])
     with pytest.raises(DispatchBlocked, match="invalid send result"):
         campaign_sender.send_claimed_campaign_dispatch(
             session, tenant, dispatch_id, claim, adapter
