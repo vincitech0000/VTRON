@@ -14,6 +14,7 @@ Multi-tenant customer engagement platform. Cassandra is the operational source o
 - Owner-only audit feed and role checks on privileged operations.
 - Owner-managed UPI QR payments: upload/replace a PNG, JPEG or WebP QR (2 MB max), configure UPI ID/payee/instructions, collect payment references, and manually verify or reject submissions.
 - Local-only Ollama reply suggestions for Team Inbox; the API rejects remote model hosts and never sends a suggestion.
+- Tenant/day analytics event ledger and live analytics overview API with 7/14/30-day charts; only events recorded after instrumentation are counted.
 - Campaign Studio API/UI for tenant-scoped drafts, explicit-contact preview, timezone-aware scheduling, pause and resume. Launch is intentionally blocked until consent enforcement, provider dispatch and delivery webhooks are ready.
 - Existing frontend dashboard shell plus a visual workflow builder at `/app/automations` (trigger selection, action-step editing, draft save, publish/unpublish, manual run requests and run-history view). Workflow execution still requires a worker; queued runs are not completed runs.
 
@@ -56,3 +57,6 @@ The PNG assets are also served by the Next.js frontend at `/app/images/vytron-he
 Campaign Studio: `/app/campaigns` supports draft creation, preview of up to 500 explicit contact IDs, schedule, pause and resume. It does not dispatch messages. Launch returns HTTP 503 until channel consent, approved provider adapters, idempotent queueing and delivery webhooks are implemented. Audience segments and per-channel consent management are pending.
 
 Local AI: set `OLLAMA_BASE_URL=http://host.docker.internal:11434` and `OLLAMA_MODEL=qwen2.5:7b` for Docker Desktop with Ollama running on the Windows host. The endpoint only permits local Ollama hostnames, and reply suggestions are never sent automatically.
+
+
+Analytics: `GET /v1/analytics/overview?days=7` returns tenant-scoped daily event counts for contacts, deals, tasks, inbox conversations/messages and campaigns. The dashboard is available from Reports at `/app/analytics`. Historical events before instrumentation are not inferred. Existing installations must apply `database/analytics.cql` before using analytics.
