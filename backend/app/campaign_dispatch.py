@@ -729,3 +729,40 @@ def complete_dispatch_retry(
     return release_dispatch_retry_claim(
         session, shard, due_at, tenant_id, dispatch_id, worker_id
     )
+
+
+def renew_dispatch_retry_claim(
+    session: Any,
+    shard: int,
+    due_at: datetime,
+    tenant_id: UUID,
+    dispatch_id: UUID,
+    worker_id: str,
+    now: datetime | None = None,
+    lease_seconds: int = RETRY_LEASE_SECONDS,
+) -> bool:
+    """Extend a live lease only while the caller still owns it."""
+    if lease_seconds < 5 or lease_seconds > 900:
+        raise ValueError("lease_seconds must be between 5 and 900")
+    current_time = now or datetime.now(timezone.utc)
+    key = (shard, due_at, tenant_id, dispatch_id)
+    existing = session.execute(
+        "SELECT worker_id,lease_until FROM campaign_dispatch_retry_claims_by_shard "
+        "WHERE shard=%s AND due_at=%s AND tenant_id=%s AND dispatch_id=%s",
+        key,
+    ).one()
+    if (
+        not existing
+        or existing.worker_id != worker_id
+        or not existing.lease_until
+        or existing.lease_until <= current_time
+    ):
+        return False
+    renewed_until = current_time + timedelta(seconds=lease_seconds)
+    result = session.execute(
+        "UPDATE campaign_dispatch_retry_claims_by_shard SET lease_until=%s "
+        "WHERE shard=%s AND due_at=%s AND tenant_id=%s AND dispatch_id=%s "
+        "IF worker_id=%s AND lease_until=%s",
+        (renewed_until, *key, worker_id, existing.lease_until),
+    ).one()
+    return bool(getattr(result, "applied", False))
