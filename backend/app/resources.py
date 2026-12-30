@@ -21,6 +21,29 @@ RESOURCE={
  "pipelines":("pipelines_by_tenant","pipeline_id",{"name","stages_json","is_default"}),
  "automations":("automations_by_tenant","automation_id",{"name","trigger_type","trigger_config_json","conditions_json","actions_json","status"}),
 }
+UUID_FIELDS={"contact_id","assignee_id","default_assignee_id"}
+TIME_FIELDS={"due_at","scheduled_at"}
+def _coerce(key,value):
+    if key in JSON_FIELDS and isinstance(value,(dict,list)):
+        return json.dumps(value)
+    if key=="tags" and isinstance(value,list):
+        return set(value)
+    if key in UUID_FIELDS and value:
+        try: return UUID(str(value))
+        except (ValueError,TypeError): raise HTTPException(422,f"{key} must be a UUID")
+    if key=="value" and value is not None:
+        try: return Decimal(str(value))
+        except InvalidOperation: raise HTTPException(422,"value must be numeric")
+    if key in TIME_FIELDS and isinstance(value,str):
+        try: return datetime.fromisoformat(value.replace("Z","+00:00"))
+        except ValueError: raise HTTPException(422,f"{key} must be an ISO-8601 timestamp")
+    if key=="due_in_minutes" and value is not None:
+        try: value=int(value)
+        except (ValueError,TypeError): raise HTTPException(422,"due_in_minutes must be an integer")
+        if value<0: raise HTTPException(422,"due_in_minutes cannot be negative")
+        return value
+    return value
+
 class ResourceInput(BaseModel): data: dict=Field(default_factory=dict)
 def _serialize(row):
     result={}
@@ -57,12 +80,7 @@ def create_resource(resource:str,body:ResourceInput,request:Request,user=Depends
     rid,tid,uid=uuid4(),UUID(user["tenant_id"]),UUID(user["user_id"]); now=datetime.now(timezone.utc)
     columns=["tenant_id",idcol]; values=[tid,rid]
     for key,value in data.items():
-        if key in JSON_FIELDS and isinstance(value,(dict,list)): value=json.dumps(value)
-        if key=="tags" and isinstance(value,list): value=set(value)
-        if key in ("contact_id","assignee_id","default_assignee_id") and value: value=UUID(str(value))
-        if key=="value" and value is not None:
-            try: value=Decimal(str(value))
-            except InvalidOperation: raise HTTPException(422,"value must be numeric")
+        value=_coerce(key,value)
         columns.append(key); values.append(value)
     columns.append("created_at"); values.append(now)
     if resource!="tags": columns.append("updated_at"); values.append(now)
@@ -88,10 +106,7 @@ def update_resource(resource:str,resource_id:str,body:ResourceInput,request:Requ
     if not data or set(data)-allowed: raise HTTPException(422,"Empty or invalid update fields")
     assignments=[]; values=[]
     for key,value in data.items():
-        if key in JSON_FIELDS and isinstance(value,(dict,list)): value=json.dumps(value)
-        if key=="tags" and isinstance(value,list): value=set(value)
-        if key in ("contact_id","assignee_id","default_assignee_id") and value: value=UUID(str(value))
-        if key=="value" and value is not None: value=Decimal(str(value))
+        value=_coerce(key,value)
         assignments.append(f"{key}=%s"); values.append(value)
     if resource!="tags": assignments.append("updated_at=%s"); values.append(datetime.now(timezone.utc))
     values.extend([UUID(user["tenant_id"]),rid]); s=request.app.state.cassandra_session
