@@ -193,3 +193,11 @@ CREATE TABLE IF NOT EXISTS vytron.campaign_provider_config_by_tenant (
   enabled boolean, updated_by uuid, updated_at timestamp,
   PRIMARY KEY ((tenant_id), channel)
 );
+
+
+-- Lease ownership for due retry rows. Shares the retry shard partition.
+CREATE TABLE IF NOT EXISTS vytron.campaign_dispatch_retry_claims_by_shard (
+  shard int, due_at timestamp, tenant_id uuid, dispatch_id uuid,
+  worker_id text, lease_until timestamp, claimed_at timestamp,
+  PRIMARY KEY ((shard), due_at, tenant_id, dispatch_id)
+);
