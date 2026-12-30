@@ -105,12 +105,20 @@ def create_conversation(body: ConversationCreate, request: Request, user=Depends
         )
         preview = body.initial_message[:500]
         s.execute(
-            "UPDATE conversations_by_tenant SET last_message_preview=%s,updated_at=%s WHERE tenant_id=%s AND inbox_bucket=%s AND updated_at=%s AND conversation_id=%s",
-            (preview, now, tid, bucket, now, cid),
+            "DELETE FROM conversations_by_tenant WHERE tenant_id=%s AND inbox_bucket=%s AND updated_at=%s AND conversation_id=%s",
+            (tid, bucket, now, cid),
+        )
+        s.execute(
+            "INSERT INTO conversations_by_tenant (tenant_id,inbox_bucket,updated_at,conversation_id,channel,status,priority,contact_id,external_contact_id,subject,last_message_preview,created_at) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+            (tid, bucket, now, cid, body.channel, status, priority, contact_id, body.external_contact_id, body.subject, preview, now),
         )
         s.execute(
             "UPDATE conversations_by_status SET last_message_preview=%s WHERE tenant_id=%s AND status=%s AND inbox_bucket=%s AND updated_at=%s AND conversation_id=%s",
             (preview, tid, status, bucket, now, cid),
+        )
+        s.execute(
+            "UPDATE conversations_by_id SET last_message_preview=%s WHERE tenant_id=%s AND conversation_id=%s",
+            (preview, tid, cid),
         )
     return {"conversation_id": str(cid), "status": status, "channel": body.channel, "inbox_bucket": bucket}
 
