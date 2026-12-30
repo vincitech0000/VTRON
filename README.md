@@ -15,7 +15,7 @@ Multi-tenant customer engagement platform. Cassandra is the operational source o
 - Owner-managed UPI QR payments: upload/replace a PNG, JPEG or WebP QR (2 MB max), configure UPI ID/payee/instructions, collect payment references, and manually verify or reject submissions.
 - Local-only Ollama reply suggestions for Team Inbox; the API rejects remote model hosts and never sends a suggestion.
 - Tenant/day analytics event ledger and live analytics overview API with 7/14/30-day charts; only events recorded after instrumentation are counted.
-- Campaign Studio API/UI for tenant-scoped drafts, consent-filtered explicit-contact preview, timezone-aware scheduling, pause and resume. Launch is intentionally blocked until provider dispatch and delivery webhooks are ready.
+- Campaign Studio API/UI for tenant-scoped drafts, reusable dynamic audience segments, consent-filtered campaign preview, timezone-aware scheduling, pause and resume. Launch is intentionally blocked until provider dispatch and delivery webhooks are ready.
 - Per-channel contact consent management for WhatsApp, Telegram, Email and SMS; one channel's consent is never inferred from another.
 - Visual workflow builder at `/app/automations` backed by a Cassandra outbox, Kafka topic and separate worker container. Supported contact/inbox/deal triggers, create-task, add-tag, in-app notification, durable wait and nested condition steps, deterministic action IDs and bounded retries.
 
@@ -44,7 +44,7 @@ UPI payment API: Owner `PUT/GET/DELETE /v1/billing/upi/settings`, authenticated 
 Inbox API: `GET/POST /v1/inbox/conversations`, `GET/PATCH /v1/inbox/conversations/{id}`, `GET/POST /v1/inbox/conversations/{id}/messages`. Conversation list queries use a `bucket=YYYY-MM` month and optional `status` filter. Message history is partitioned by tenant and conversation. Provider delivery, inbound webhooks and attachments are not yet connected.
 
 ## Not production-certified / remaining
-Remaining production work includes channel provider callbacks and outbound dispatch, dynamic campaign segments, operator-facing workflow dead-letter/retry controls, immutable workflow version snapshots, scheduled/overdue workflow triggers, complete deal/task frontend workflows, rate limiting, token refresh/revocation, invitations and full RBAC, Redis/MinIO integration, observability, backups/restore drills, TLS and production Cassandra NetworkTopologyStrategy. Meta/Telegram/email provider credentials and approvals are external prerequisites. Dev Compose uses SimpleStrategy/RF=1; never expose it publicly or use it for production records.
+Remaining production work includes channel provider callbacks and outbound dispatch, approved campaign templates and provider dispatch, Customer 360 index outbox/reconciliation, workflow dead-letter dashboard/leases and scheduled/overdue triggers, complete deal/task frontend workflows, rate limiting, token refresh/revocation, invitations and full RBAC, Redis/MinIO integration, observability, backups/restore drills, TLS and production Cassandra NetworkTopologyStrategy. Meta/Telegram/email provider credentials and approvals are external prerequisites. Dev Compose uses SimpleStrategy/RF=1; never expose it publicly or use it for production records.
 
 ## VYTRON brand assets
 
@@ -55,7 +55,7 @@ Remaining production work includes channel provider callbacks and outbound dispa
 The PNG assets are also served by the Next.js frontend at `/app/images/vytron-hero.png` and `/app/images/vytron-brand-lockup.png`.
 
 
-Campaign Studio: `/app/campaigns` supports draft creation, preview of up to 500 explicit contact IDs, schedule, pause and resume. It does not dispatch messages. Launch returns HTTP 503 until approved provider adapters, dispatch-time consent rechecks, idempotent queueing and delivery webhooks are implemented. Dynamic audience segments are available; approved-template eligibility and provider dispatch remain pending.
+Campaign Studio: `/app/campaigns` supports draft creation, dynamic audience segments, consent-filtered preview of up to 500 recipients, schedule, pause and resume. It does not dispatch messages. Launch returns HTTP 503 until approved provider adapters, dispatch-time consent rechecks, idempotent queueing and delivery webhooks are implemented. Dynamic audience segments are available; approved-template eligibility and provider dispatch remain pending.
 
 Local AI: set `OLLAMA_BASE_URL=http://host.docker.internal:11434` and `OLLAMA_MODEL=qwen2.5:7b` for Docker Desktop with Ollama running on the Windows host. The endpoint only permits local Ollama hostnames, and reply suggestions are never sent automatically.
 
@@ -63,7 +63,7 @@ Local AI: set `OLLAMA_BASE_URL=http://host.docker.internal:11434` and `OLLAMA_MO
 Analytics: `GET /v1/analytics/overview?days=7` returns tenant-scoped daily event counts for contacts, deals, tasks, inbox conversations/messages and campaigns. The dashboard is available from Reports at `/app/analytics`. Historical events before instrumentation are not inferred. Existing installations must apply `database/analytics.cql` before using analytics.
 
 
-Notifications: `/app/notifications` lists workflow-generated in-app notifications and allows users to mark them read. API: `GET /v1/notifications` and `POST /v1/notifications/{notification_id}/read`.
+Workflow run operations: workspace owners can pause, resume, cancel and retry runs from `/app/automations`. Published workflow versions are snapshotted in Cassandra; existing installations must apply the updated `database/workflows.cql` and unpublish/republish existing workflows once to create their first snapshot. Run controls take effect between worker steps and cannot roll back an action already completed.\n\nNotifications: `/app/notifications` lists workflow-generated in-app notifications and allows users to mark them read. API: `GET /v1/notifications` and `POST /v1/notifications/{notification_id}/read`.
 
 Consent API: `GET /v1/contacts/{contact_id}/consent` and `PUT /v1/contacts/{contact_id}/consent` with `{channel,status,source}`. Status is `granted`, `denied`, `withdrawn` or `unknown`. Existing installations must apply `database/consent.cql`. Campaign previews include only contacts with explicit `granted` consent for the selected channel.
 
