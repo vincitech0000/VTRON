@@ -220,14 +220,20 @@ def test_materialize_repairs_both_missing_dispatch_projections():
         "idempotency_key": recipient_idempotency_key(tenant, campaign_id, contact_id, channel),
         "created_at": created_at.isoformat(),
     }
-    session = Session([SimpleNamespace(channel="email"), None, None])
+    session = Session([
+        SimpleNamespace(dispatch_id=dispatch_id),
+        SimpleNamespace(channel="email"),
+        None,
+        None,
+    ])
     assert worker.materialize_dispatch_projections(session, event) is True
-    assert len(session.calls) == 3
-    assert "campaigns_by_tenant" in session.calls[0][0]
-    assert "campaign_dispatch_by_campaign" in session.calls[1][0]
-    assert "campaign_dispatch_by_id" in session.calls[2][0]
-    assert "IF NOT EXISTS" in session.calls[1][0]
+    assert len(session.calls) == 4
+    assert "campaign_dispatch_idempotency_by_shard" in session.calls[0][0]
+    assert "campaigns_by_tenant" in session.calls[1][0]
+    assert "campaign_dispatch_by_campaign" in session.calls[2][0]
+    assert "campaign_dispatch_by_id" in session.calls[3][0]
     assert "IF NOT EXISTS" in session.calls[2][0]
+    assert "IF NOT EXISTS" in session.calls[3][0]
 
 
 def test_materialize_rejects_wrong_idempotency_key_or_campaign_channel():
@@ -250,9 +256,12 @@ def test_materialize_rejects_wrong_idempotency_key_or_campaign_channel():
     event["idempotency_key"] = recipient_idempotency_key(
         tenant, campaign_id, contact_id, "email"
     )
-    session = Session([SimpleNamespace(channel="telegram")])
+    session = Session([
+        SimpleNamespace(dispatch_id=dispatch_id),
+        SimpleNamespace(channel="telegram"),
+    ])
     assert not worker.materialize_dispatch_projections(session, event)
-    assert len(session.calls) == 1
+    assert len(session.calls) == 2
 
 
 def test_queue_event_materializes_before_processing(monkeypatch):
