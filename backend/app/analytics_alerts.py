@@ -37,7 +37,7 @@ def _validate_alert_rule(body):
 
     if not isinstance(name, str) or not name.strip() or len(name.strip()) > 80:
         raise HTTPException(422, "name must contain 1–80 characters")
-    if alert_type not in ALERT_TYPES:
+    if not isinstance(alert_type, str) or alert_type not in ALERT_TYPES:
         raise HTTPException(422, "alert_type must be delivery_failure, queue_delay or metric_anomaly")
     if not isinstance(config, dict):
         raise HTTPException(422, "config must be an object")
@@ -74,7 +74,7 @@ def _validate_alert_rule(body):
             or not 10 <= threshold_percent <= 1000
         ):
             raise HTTPException(422, "threshold_percent must be between 10 and 1000")
-        if direction not in {"increase", "decrease", "any"}:
+        if not isinstance(direction, str) or direction not in {"increase", "decrease", "any"}:
             raise HTTPException(422, "direction must be increase, decrease or any")
         if (
             isinstance(minimum_baseline, bool)
