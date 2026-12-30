@@ -7,13 +7,13 @@ This plan covers the complete next feature set requested for VYTRON. Cassandra r
 ### Phase 1 — Customer 360 production readiness
 - [x] Tenant-scoped profile API and frontend.
 - [x] Contact-to-inbox profile navigation.
-- [x] Remove linked deal/task index rows when canonical records are deleted.
 - [x] Cassandra schema migration and fresh-install schema.
 - [x] Tenant-scoped, repeatable backfill for linked deals, tasks and conversations.
 - [x] Remove linked deal/task materialized rows when canonical records are deleted.
 - [ ] Add durable outbox writes and an idempotent index consumer.
 - [ ] Add periodic reconciliation metrics and failure repair.
-- [ ] Add activity cursor pagination and historical activity backfill policy.
+- [x] Add Cassandra paging-state pagination for activity.
+- [ ] Define historical activity backfill policy.
 - [ ] Add contact linking controls to existing deals/tasks and bulk association.
 
 Acceptance: a repeatable backfill produces the same profile cards after multiple runs; no tenant can read another tenant's rows; partial secondary-index failure is repaired without duplicate cards or fabricated activity.
@@ -36,6 +36,7 @@ Acceptance: preview counts only eligible, consented recipients; a duplicate queu
 - [x] Add a separate worker container and durable run/step state.
 - [x] Implement create_task, add_tag, send_notification, wait and nested conditions.
 - [x] Add bounded retries, idempotent task/notification actions and execution history.
+- [x] Add user notification center for workflow-generated in-app notifications.
 - [ ] Add operator-facing dead-letter handling, worker leases and retry controls.
 - [x] Emit supported domain events from contacts, inbox conversations and deal stage changes.
 - [ ] Add pause/resume/cancel and immutable workflow version snapshots.
@@ -45,9 +46,10 @@ Acceptance: a worker restart resumes without silently losing a run; each step is
 ### Phase 4 — Local AI assistant
 - [x] Local-only Ollama reply-suggestion API and inbox UI.
 - [ ] Add model health/configuration and configurable local model selection.
-- [ ] Add redaction controls, prompt-injection boundaries, audit events and response feedback.
+- [x] Add prompt-injection boundaries and bounded conversation context.
+- [ ] Add redaction controls, audit events and response feedback.
 - [ ] Add optional local contact summaries and knowledge retrieval from tenant-owned sources.
-- [ ] Ensure suggestions never send messages without a human action and a configured provider.
+- [x] Ensure suggestions never send messages; the UI labels them as local drafts.
 
 Acceptance: no customer content is sent to a remote inference endpoint; the UI identifies generated text as a suggestion and does not claim it was sent.
 
@@ -59,7 +61,7 @@ Acceptance: no customer content is sent to a remote inference endpoint; the UI i
 - [ ] Add agent workload, delivery outcomes and revenue metrics.
 - [x] Add date-range API and dashboard charts.
 - [ ] Add export and retention controls.
-- [ ] Replace all illustrative dashboard metrics with live API data or explicit empty states.
+- [x] Replace illustrative dashboard metrics and activity with live API data or explicit empty states.
 
 Acceptance: every displayed metric has a defined event source, timezone, aggregation window and reconciliation path; no sample values are presented as live results.
 
@@ -73,7 +75,7 @@ Acceptance: every displayed metric has a defined event source, timezone, aggrega
 
 ## Current implemented scope
 
-Customer 360 backfill and Inbox linking are in the repository. Campaign Studio supports drafts, explicit-contact preview, scheduling and pause, but it does not dispatch messages. Local Ollama reply suggestions are available, but are not outbound delivery. The Kafka workflow worker, provider dispatch, full consent management and analytics rollups are still pending.
+Customer 360 includes a tenant-scoped profile, contacts directory, inbox linking, channel consent controls, paged activity and a repeatable tenant backfill. Campaign Studio supports drafts, consent-filtered explicit-contact preview, schedule, pause and resume; it does not dispatch messages. Local Ollama reply suggestions are available and never send. The Kafka worker supports manual and selected domain triggers, durable waits, idempotent actions and in-app notifications. Analytics includes an idempotent tenant/day event ledger and live 7/14/30-day reporting. Provider dispatch, dynamic segments, Customer 360 index outbox/reconciliation, workflow operator controls/version snapshots, analytics rollups, and production certification remain pending.
 
 ## Safety and rollout constraints
 
