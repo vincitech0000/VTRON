@@ -172,8 +172,14 @@ def delete_resource(resource:str,resource_id:str,request:Request,user=Depends(cu
     try: rid=UUID(resource_id)
     except ValueError: raise HTTPException(400,"Invalid resource id")
     table,idcol,_=RESOURCE[resource]; s=request.app.state.cassandra_session
-    found=s.execute(f"SELECT "+idcol+f" FROM {table} WHERE tenant_id=%s AND {idcol}=%s",(UUID(user["tenant_id"]),rid)).one()
+    tid=UUID(user["tenant_id"])
+    found=s.execute(f"SELECT * FROM {table} WHERE tenant_id=%s AND {idcol}=%s",(tid,rid)).one()
     if not found: raise HTTPException(404,"Not found")
-    s.execute(f"DELETE FROM {table} WHERE tenant_id=%s AND {idcol}=%s",(UUID(user["tenant_id"]),rid))
+    if resource in ("deals","tasks") and getattr(found,"contact_id",None):
+        index_table="deals_by_contact" if resource=="deals" else "tasks_by_contact"
+        index_id="deal_id" if resource=="deals" else "task_id"
+        s.execute(f"DELETE FROM {index_table} WHERE tenant_id=%s AND contact_id=%s AND updated_at=%s AND {index_id}=%s",(tid,found.contact_id,found.updated_at,rid))
+        _customer_event(s,tid,found.contact_id,"deleted",getattr(found,"title",resource.title()),resource+" deleted",resource,rid,UUID(user["user_id"]))
+    s.execute(f"DELETE FROM {table} WHERE tenant_id=%s AND {idcol}=%s",(tid,rid))
     _audit(s,user["tenant_id"],user["user_id"],"delete",resource,resource_id)
     return {"id":resource_id,"status":"deleted"}
