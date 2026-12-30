@@ -228,7 +228,12 @@ def test_executive_alert_xlsx_has_summary_sla_events_and_escalations(monkeypatch
         request(Session()), "2026-12-01", "2026-12-31",
         user=owner(tenant_id, actor_id),
     )
-    content = collect_response(response)
+    async def read_binary():
+        chunks = []
+        async for part in response.body_iterator:
+            chunks.append(part if isinstance(part, bytes) else part.encode("utf-8"))
+        return b"".join(chunks)
+    content = asyncio.run(read_binary())
     assert response.media_type == "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
     from openpyxl import load_workbook
     workbook = load_workbook(io.BytesIO(content), read_only=True, data_only=True)
