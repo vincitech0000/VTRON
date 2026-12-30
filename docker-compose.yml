@@ -36,6 +36,8 @@ services:
     image: apache/kafka:4.1.1
     container_name: vytron-kafka-dev
     restart: unless-stopped
+    volumes:
+      - kafka_data:/var/lib/kafka/data
     environment:
       KAFKA_NODE_ID: 1
       KAFKA_PROCESS_ROLES: broker,controller
