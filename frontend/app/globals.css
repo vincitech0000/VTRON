@@ -54,3 +54,12 @@
   min-width: 30px;
   padding: 5px 8px;
 }
+
+
+/* Advanced analytics chart builder and share links. */
+.analytics-custom-line{display:block;width:100%;height:180px;margin:14px 0;color:#4568b8;background:linear-gradient(to bottom,transparent 49%,#edf0f5 50%,transparent 51%);border-bottom:1px solid #edf0f5}
+.analytics-pie-wrap{display:flex;align-items:center;gap:20px;flex-wrap:wrap;padding:18px 0}
+.analytics-pie{width:150px;height:150px;flex:0 0 150px;border-radius:50%;border:12px solid #fff;box-shadow:0 0 0 1px #e6eaf1}
+.analytics-pie-legend{display:grid;gap:5px;max-height:150px;overflow:auto;font-size:11px;color:#68758a}
+.analytics-share-link{overflow-wrap:anywhere;font-size:12px;padding:10px;background:#f5f7fb;border-radius:8px}
+.analytics-share-link a{color:#3159b7;text-decoration:underline}
