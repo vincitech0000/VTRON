@@ -247,9 +247,9 @@ def campaign_delivery_report(campaign_id: str, request: Request, user=Depends(cu
 def campaign_delivery_operations(
     campaign_id: str,
     request: Request,
+    user=Depends(owner),
     limit: int = Query(100, ge=1, le=500),
     offset: int = Query(0, ge=0, le=100000),
-    user=Depends(owner),
 ):
     """Owner-only callback reconciliation diagnostics for one tenant campaign."""
     try:
