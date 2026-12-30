@@ -10,6 +10,7 @@ from .workflows import router as workflows_router
 from .billing import router as billing_router
 from .customer360 import router as customer360_router
 from .campaigns import router as campaigns_router
+from .campaign_provider_config import router as campaign_provider_config_router
 from .segments import router as segments_router
 from .ai import router as ai_router
 from .analytics import router as analytics_router
@@ -50,6 +51,7 @@ app.include_router(consent_router, prefix="/v1")
 app.include_router(analytics_router, prefix="/v1")
 app.include_router(ai_router, prefix="/v1")
 app.include_router(campaigns_router, prefix="/v1")
+app.include_router(campaign_provider_config_router, prefix="/v1")
 app.include_router(segments_router, prefix="/v1")
 app.include_router(customer360_router, prefix="/v1")
 app.include_router(resources_router, prefix="/v1")
