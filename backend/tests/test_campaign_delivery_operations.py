@@ -152,3 +152,39 @@ def test_campaign_delivery_operations_counts_dead_letter_callbacks():
     assert result["stale_events"] == 0
     assert result["items"][0]["state"] == "dead_letter"
     assert result["items"][0]["terminal"] is True
+
+
+def test_campaign_delivery_operations_paginates_sorted_events_with_total_count():
+    tenant, campaign_id, dispatch_id = uuid4(), uuid4(), uuid4()
+    campaign = SimpleNamespace(
+        campaign_id=campaign_id, name="Paged campaign", channel="email", status="scheduled"
+    )
+    dispatch = SimpleNamespace(dispatch_id=dispatch_id, status="sent")
+    base = datetime.now(timezone.utc)
+    events = [
+        SimpleNamespace(
+            provider_event_id=f"event-{index}",
+            event_type="email.delivered",
+            occurred_at=base - timedelta(minutes=index),
+            received_at=base - timedelta(minutes=index),
+            processed=True,
+            terminal=False,
+            attempts=1,
+            last_error=None,
+        )
+        for index in range(3)
+    ]
+    session = Session(campaign, [dispatch], {dispatch_id: events}, [None, None, None])
+    result = campaign_delivery_operations(
+        str(campaign_id),
+        _request(session),
+        limit=1,
+        offset=1,
+        user={"tenant_id": str(tenant), "role": "owner"},
+    )
+    assert result["total_items"] == 3
+    assert result["limit"] == 1
+    assert result["offset"] == 1
+    assert result["has_more"] is True
+    assert len(result["items"]) == 1
+    assert result["items"][0]["provider_event_id"] == "event-1"
