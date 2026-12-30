@@ -110,6 +110,9 @@ class FakeSession:
             return Result()
         if query.startswith("SELECT email,stalwart_account_id,status"):
             return Result(self.mailbox_rows.get((params[0], params[1])))
+        if query.startswith("SELECT enabled FROM mailbox_sync_credentials_by_mailbox"):
+            row = self.sync_credentials.get((params[0],params[1]))
+            return Result(SimpleNamespace(enabled=row.enabled) if row else None)
         if query.startswith("UPDATE mailboxes_by_tenant SET updated_at"):
             updated, tenant, mid = params
             self.mailbox_rows[(tenant, mid)].updated_at = updated
@@ -370,7 +373,7 @@ def test_mailbox_creation_issues_scoped_sync_key_and_encrypts_it():
     mailbox_id = UUID(result["mailbox_id"])
     credential = session.sync_credentials[(tenant, mailbox_id)]
     assert result["shared_inbox_sync"] == "enabled"
-    assert fake.sync_keys == [("domain-stalwart-id" if False else "account-stalwart-id", mailbox_id)]
+    assert fake.sync_keys == [("account-stalwart-id", mailbox_id)]
     assert credential.api_key_id == "mail-sync-key-id"
     assert credential.api_key_cipher != "API_secret_for_mail_sync"
     assert Fernet(__import__("os").environ["VYTRON_MAIL_SYNC_KEY"].encode()).decrypt(
