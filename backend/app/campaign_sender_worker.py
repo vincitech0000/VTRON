@@ -21,6 +21,7 @@ from kafka.structs import OffsetAndMetadata, TopicPartition
 from app.campaign_dispatch import (
     DispatchBlocked,
     SUPPORTED_CHANNELS,
+    idempotency_shard,
     recipient_idempotency_key,
     claim_due_dispatch_retries,
     complete_dispatch_retry,
@@ -213,6 +214,18 @@ def materialize_dispatch_projections(session, event: dict) -> bool:
     )
     if idempotency_key != expected_key:
         return False
+
+    reservation = session.execute(
+        "SELECT dispatch_id FROM campaign_dispatch_idempotency_by_shard "
+        "WHERE shard=%s AND tenant_id=%s AND campaign_id=%s AND idempotency_key=%s",
+        (
+            idempotency_shard(idempotency_key), tenant_id, campaign_id,
+            idempotency_key,
+        ),
+    ).one()
+    if not reservation or reservation.dispatch_id != dispatch_id:
+        return False
+
     if created_at.tzinfo is None:
         created_at = created_at.replace(tzinfo=timezone.utc)
     else:
