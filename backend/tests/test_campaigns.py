@@ -35,9 +35,11 @@ def test_preview_is_tenant_scoped_and_never_dispatches():
     session=Session([
         SimpleNamespace(channel="email",audience_json=json.dumps({"contact_ids":[str(contact_id)]}),content_json="{}",status="draft"),
         SimpleNamespace(contact_id=contact_id,full_name="A",email="a@example.com",phone=None),
+        SimpleNamespace(consent_status="granted"),
     ])
     request=SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(cassandra_session=session)))
     result=preview_campaign(str(cid),request,{"tenant_id":str(tid)})
     assert result["recipient_count"]==1
+    assert result["ineligible_count"]==0
     assert result["dispatch_ready"] is False
     assert all(call[1][0]==tid for call in session.calls)
