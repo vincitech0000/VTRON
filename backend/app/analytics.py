@@ -512,6 +512,8 @@ REPORT_SHARDS = 32
 MAX_PDF_DAYS = 366
 REPORT_HISTORY_MAX_MONTHS = 12
 REPORT_HISTORY_MAX_LIMIT = 200
+REPORT_RETENTION_DEFAULT_DAYS = 30
+REPORT_RETENTION_MAX_DAYS = 365
 
 
 def _next_report_run(now, frequency, timezone_name, local_time, weekday=0, month_day=1):
@@ -677,21 +679,73 @@ def _validate_pdf_report_request(report_type, start_date, end_date):
     return start, end
 
 
+def _report_storage_root():
+    root = Path(os.getenv("VYTRON_REPORT_STORAGE_DIR", "/tmp/vytron-report-archive"))
+    root.mkdir(parents=True, exist_ok=True)
+    return root.resolve()
+
+
+def _write_report_artifact(tenant_id, download_id, extension, content):
+    root = _report_storage_root()
+    relative_key = f"{tenant_id}/{download_id}.{extension}"
+    target = (root / relative_key).resolve()
+    if root not in target.parents:
+        raise RuntimeError("Invalid report artifact storage key")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temporary = target.with_name(target.name + ".tmp")
+    try:
+        temporary.write_bytes(content)
+        os.replace(temporary, target)
+    finally:
+        if temporary.exists():
+            temporary.unlink()
+    return relative_key
+
+
 def _record_report_download(
     session, tenant_id, actor_id, report_type, start, end, filename, content,
 ):
-    """Record a successfully generated file before its attachment response is returned."""
+    """Store a generated file and record tenant-scoped download and expiry metadata."""
     generated_at = datetime.now(timezone.utc)
+    retention_row = session.execute(
+        "SELECT retention_days FROM analytics_report_retention_by_tenant WHERE tenant_id=%s",
+        (tenant_id,),
+    ).one()
+    retention_days = int(
+        getattr(retention_row, "retention_days", None) or REPORT_RETENTION_DEFAULT_DAYS
+    )
+    retention_days = max(1, min(REPORT_RETENTION_MAX_DAYS, retention_days))
+    expires_at = generated_at + timedelta(days=retention_days)
     download_id = uuid4()
+    extension = filename.rsplit(".", 1)[-1].lower() if "." in filename else "bin"
+    storage_key = _write_report_artifact(tenant_id, download_id, extension, content)
+    month = _report_month(generated_at)
+    shard = tenant_id.int % REPORT_SHARDS
     session.execute(
         "INSERT INTO analytics_report_downloads_by_tenant_month "
         "(tenant_id,download_month,downloaded_at,download_id,report_type,period_start,"
-        "period_end,file_name,file_size_bytes,actor_id) "
-        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+        "period_end,file_name,file_size_bytes,actor_id,storage_key,expires_at) "
+        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
         (
-            tenant_id, _report_month(generated_at), generated_at, download_id,
-            report_type, start, end, filename, len(content), actor_id,
+            tenant_id, month, generated_at, download_id, report_type, start, end,
+            filename, len(content), actor_id, storage_key, expires_at,
         ),
+    )
+    session.execute(
+        "INSERT INTO analytics_report_downloads_by_id "
+        "(tenant_id,download_id,download_month,downloaded_at,report_type,period_start,"
+        "period_end,file_name,file_size_bytes,actor_id,storage_key,expires_at) "
+        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+        (
+            tenant_id, download_id, month, generated_at, report_type, start, end,
+            filename, len(content), actor_id, storage_key, expires_at,
+        ),
+    )
+    session.execute(
+        "INSERT INTO analytics_report_expired_files_by_shard "
+        "(shard,expires_at,tenant_id,download_id,download_month,downloaded_at,storage_key) "
+        "VALUES (%s,%s,%s,%s,%s,%s,%s)",
+        (shard, expires_at, tenant_id, download_id, month, generated_at, storage_key),
     )
     session.execute(
         "INSERT INTO analytics_report_runs_by_tenant_month "
@@ -700,16 +754,16 @@ def _record_report_download(
         "recipient_count,error_code,completed_at,actor_id) "
         "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
         (
-            tenant_id, _report_month(generated_at), generated_at, download_id,
-            download_id, filename, report_type, "manual", generated_at,
-            start, end, "generated", 1, 0, None, generated_at, actor_id,
+            tenant_id, month, generated_at, download_id, download_id, filename,
+            report_type, "manual", generated_at, start, end, "generated", 1,
+            0, None, generated_at, actor_id,
         ),
     )
     record_report_audit_event(
         session, tenant_id, generated_at, "manual_download_generated",
         download_id, download_id, "generated", attempt_count=1,
     )
-    return download_id, generated_at
+    return download_id, generated_at, expires_at
 
 
 def _generate_report_download(request, user, report_type, start_date, end_date):
@@ -761,6 +815,63 @@ def generate_analytics_report_on_demand(
     )
 
 
+@router.get("/analytics/report-retention")
+def get_analytics_report_retention(request: Request, user=Depends(owner)):
+    tenant_id = UUID(user["tenant_id"])
+    row = request.app.state.cassandra_session.execute(
+        "SELECT retention_days,updated_at FROM analytics_report_retention_by_tenant "
+        "WHERE tenant_id=%s",
+        (tenant_id,),
+    ).one()
+    days = int(getattr(row, "retention_days", None) or REPORT_RETENTION_DEFAULT_DAYS) if row else REPORT_RETENTION_DEFAULT_DAYS
+    return {"retention_days": days, "default_days": REPORT_RETENTION_DEFAULT_DAYS, "maximum_days": REPORT_RETENTION_MAX_DAYS}
+
+
+@router.put("/analytics/report-retention")
+def update_analytics_report_retention(request: Request, body: dict, user=Depends(owner)):
+    days = body.get("retention_days")
+    if isinstance(days, bool) or not isinstance(days, int) or not 1 <= days <= REPORT_RETENTION_MAX_DAYS:
+        raise HTTPException(422, "retention_days must be an integer between 1 and 365")
+    tenant_id, actor_id = UUID(user["tenant_id"]), UUID(user["user_id"])
+    now = datetime.now(timezone.utc)
+    request.app.state.cassandra_session.execute(
+        "INSERT INTO analytics_report_retention_by_tenant "
+        "(tenant_id,retention_days,updated_by,updated_at) VALUES (%s,%s,%s,%s)",
+        (tenant_id, days, actor_id, now),
+    )
+    return {"retention_days": days, "saved": True}
+
+
+@router.get("/analytics/report-downloads/{download_id}/file")
+def download_retained_report_file(
+    download_id: str, request: Request, user=Depends(current_user)
+):
+    try:
+        did = UUID(download_id)
+    except ValueError:
+        raise HTTPException(400, "Invalid report download ID")
+    tenant_id = UUID(user["tenant_id"])
+    row = request.app.state.cassandra_session.execute(
+        "SELECT storage_key,expires_at,file_name FROM analytics_report_downloads_by_id "
+        "WHERE tenant_id=%s AND download_id=%s",
+        (tenant_id, did),
+    ).one()
+    if not row:
+        raise HTTPException(404, "Report file was not found")
+    expires_at = row.expires_at
+    if expires_at is not None and expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=timezone.utc)
+    if expires_at and expires_at <= datetime.now(timezone.utc):
+        raise HTTPException(410, "Report file has expired")
+    root = _report_storage_root()
+    file_path = (root / str(row.storage_key)).resolve()
+    if root not in file_path.parents or not file_path.is_file():
+        raise HTTPException(410, "Report file is no longer available")
+    extension = file_path.suffix.lower()
+    media_type = "text/csv; charset=utf-8" if extension == ".csv" else "application/pdf"
+    return FileResponse(file_path, media_type=media_type, filename=row.file_name)
+
+
 @router.get("/analytics/report-downloads")
 def list_analytics_report_downloads(
     request: Request,
@@ -777,7 +888,7 @@ def list_analytics_report_downloads(
         month = _month_offset(current_month, -offset)
         rows = session.execute(
             "SELECT download_id,report_type,period_start,period_end,file_name,"
-            "file_size_bytes,actor_id,downloaded_at "
+            "file_size_bytes,actor_id,downloaded_at,expires_at "
             "FROM analytics_report_downloads_by_tenant_month "
             "WHERE tenant_id=%s AND download_month=%s LIMIT %s",
             (tenant_id, month, limit),
@@ -793,6 +904,7 @@ def list_analytics_report_downloads(
                 "file_size_bytes": int(row.file_size_bytes or 0),
                 "actor_id": str(row.actor_id) if row.actor_id else None,
                 "downloaded_at": row.downloaded_at.isoformat() if row.downloaded_at else None,
+                "expires_at": row.expires_at.isoformat() if row.expires_at else None,
             })
     items.sort(key=lambda item: item["downloaded_at"] or "", reverse=True)
     return {"items": items[:limit], "months": months, "limit": limit}
