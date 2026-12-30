@@ -103,6 +103,9 @@ def create_conversation(body: ConversationCreate, request: Request, user=Depends
             "INSERT INTO messages_by_conversation (tenant_id,conversation_id,message_id,direction,content,message_type,provider_message_id,delivery_status,metadata,created_at,actor_id) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
             (tid, cid, mid, "inbound", body.initial_message, "text", None, "received", "{}", now, None),
         )
+        if contact_id:
+            from .customer360 import record_activity
+            record_activity(s,tid,contact_id,"message_received","Message received",body.initial_message[:1000],cid,body.channel)
         preview = body.initial_message[:500]
         s.execute(
             "DELETE FROM conversations_by_tenant WHERE tenant_id=%s AND inbox_bucket=%s AND updated_at=%s AND conversation_id=%s",
@@ -191,6 +194,8 @@ def update_conversation(conversation_id: str, body: ConversationUpdate, request:
         "INSERT INTO conversations_by_status (tenant_id,status,inbox_bucket,updated_at,conversation_id,channel,priority,contact_id,external_contact_id,subject,last_message_preview,created_at) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
         (tid, new_status, bucket, now, cid, current.channel, new_priority, current.contact_id, current.external_contact_id, new_subject, current.last_message_preview, current.created_at),
     )
+    if current.contact_id:
+        s.execute("UPDATE conversations_by_contact SET status=%s,priority=%s,subject=%s,updated_at=%s WHERE tenant_id=%s AND contact_id=%s AND conversation_id=%s",(new_status,new_priority,new_subject,now,tid,current.contact_id,cid))
     return {"conversation_id": conversation_id, "status": "updated"}
 
 @router.get("/inbox/conversations/{conversation_id}/messages")
@@ -241,6 +246,11 @@ def add_message(conversation_id: str, body: MessageCreate, request: Request, use
         "INSERT INTO messages_by_conversation (tenant_id,conversation_id,message_id,direction,content,message_type,provider_message_id,delivery_status,metadata,created_at,actor_id) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
         (tid, cid, mid, body.direction, body.content, body.message_type, body.provider_message_id, delivery, json.dumps(body.metadata), now, actor),
     )
+    if conversation.contact_id:
+        s.execute("UPDATE conversations_by_contact SET last_message_preview=%s,updated_at=%s WHERE tenant_id=%s AND contact_id=%s AND conversation_id=%s",(body.content[:500],now,tid,conversation.contact_id,cid))
+        from .customer360 import record_activity
+        event = "message_received" if body.direction=="inbound" else ("note_added" if body.direction=="internal" else "outbound_message_recorded")
+        record_activity(s,tid,conversation.contact_id,event,"Conversation activity",body.content[:1000],cid,conversation.channel,UUID(user["user_id"]))
     bucket = conversation.inbox_bucket
     preview = body.content[:500]
     s.execute(
