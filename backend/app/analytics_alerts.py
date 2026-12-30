@@ -1029,7 +1029,7 @@ def process_due_alert_escalations_once(session, now=None, limit=100):
         for due in rows:
             try:
                 event = session.execute(
-                    "SELECT status,title,body,rule_name,escalation_recipients_json,escalated_at,escalation_at "
+                    "SELECT rule_id,status,title,body,rule_name,escalation_recipients_json,escalated_at,escalation_at "
                     "FROM analytics_alert_events_by_tenant_month "
                     "WHERE tenant_id=%s AND event_month=%s AND occurred_at=%s AND event_id=%s",
                     (due.tenant_id, due.event_month, due.occurred_at, due.event_id),
@@ -1052,7 +1052,7 @@ def process_due_alert_escalations_once(session, now=None, limit=100):
                 )
                 _write_alert_audit(
                     session, due.tenant_id, due.event_month, now, "escalated",
-                    event_id=due.event_id, status="open",
+                    event_id=due.event_id, rule_id=getattr(event, "rule_id", None), status="open",
                     details={"scheduled_at": due.escalation_at.isoformat(),
                              "dispatch_delay_seconds": delay, "delivery_channels": channels},
                 )
