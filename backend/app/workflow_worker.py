@@ -14,6 +14,7 @@ from uuid import NAMESPACE_URL, UUID, uuid1, uuid5
 from cassandra.auth import PlainTextAuthProvider
 from cassandra.cluster import Cluster
 from kafka import KafkaConsumer, KafkaProducer
+from kafka.structs import TopicPartition
 
 log = logging.getLogger("vytron.workflow_worker")
 SHARDS = 16
@@ -340,7 +341,7 @@ def main():
                 consumer.commit()
             except Exception:
                 log.exception("Workflow event failed; retrying Kafka offset")
-                consumer.seek(message.partition,message.offset)
+                consumer.seek(TopicPartition(message.topic,message.partition),message.offset)
                 time.sleep(3)
     finally:
         consumer.close()
