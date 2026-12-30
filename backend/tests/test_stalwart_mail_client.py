@@ -182,7 +182,7 @@ def test_jmap_event_stream_rejects_advertised_cross_origin_url():
         }).encode())
     client=JmapClient("https://mail.example.test","box@example.test","secret",opener=opener)
     events=list(client.event_stream())
-    assert events == [b"event: sync-error\\ndata: {}\\n\\n"]
+    assert events == [b"event: sync-error\ndata: {}\n\n"]
     # Only the authenticated JMAP session request is made; no credentials go to attacker.example.
     assert calls == ["https://mail.example.test/jmap/session"]
 
