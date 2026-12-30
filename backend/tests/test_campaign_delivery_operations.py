@@ -57,7 +57,8 @@ def test_campaign_delivery_operations_returns_stale_callback_and_retry_diagnosti
     event = SimpleNamespace(
         provider_event_id="svix-event-1",
         event_type="email.delivered",
-        occurred_at=event_time,
+        occurred_at=event_time - timedelta(days=1),
+        received_at=event_time,
         processed=False,
         attempts=3,
         last_error="temporary Cassandra timeout",
@@ -80,6 +81,7 @@ def test_campaign_delivery_operations_returns_stale_callback_and_retry_diagnosti
     assert result["events_with_errors"] == 1
     assert result["total_processing_attempts"] == 3
     assert result["items"][0]["state"] == "stale"
+    assert result["items"][0]["received_at"] == event_time.isoformat()
     assert result["items"][0]["last_error"] == "temporary Cassandra timeout"
     assert result["items"][0]["lease_owner"] == "delivery-worker-2"
     assert all(params[0] == tenant for _query, params in session.calls)
