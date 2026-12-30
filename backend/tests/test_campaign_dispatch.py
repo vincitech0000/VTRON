@@ -449,3 +449,43 @@ def test_complaint_does_not_change_already_withdrawn_or_denied_consent():
             session, tenant, contact, complaint_at
         ) is False
         assert len(session.calls) == 1
+
+
+def test_resend_complaint_event_withdraws_consent_and_keeps_event_name(monkeypatch):
+    from app import campaign_dispatch
+
+    class FakeBatch:
+        def __init__(self):
+            self.statements = []
+
+        def add(self, query, params):
+            self.statements.append((query, params))
+
+    monkeypatch.setattr(campaign_dispatch, "BatchStatement", FakeBatch)
+    tenant, contact = uuid4(), uuid4()
+    dispatch_id, campaign_id = uuid4(), uuid4()
+    payload = _delivery_payload("email.complained")
+    payload["tenant_id"] = str(tenant)
+    payload["provider"] = "resend"
+    withdrawn = []
+    monkeypatch.setattr(
+        campaign_dispatch, "withdraw_email_consent_for_complaint",
+        lambda session, tenant_id, contact_id, occurred_at: withdrawn.append(
+            (tenant_id, contact_id, occurred_at)
+        ) or True,
+    )
+    session = Session([
+        SimpleNamespace(dispatch_id=dispatch_id, campaign_id=campaign_id),
+        None,
+        SimpleNamespace(applied=True),
+        SimpleNamespace(processed=False),
+        SimpleNamespace(status="sent", contact_id=contact),
+    ])
+    result = campaign_dispatch.apply_verified_delivery_event(session, payload)
+    assert result["status"] == "delivered"
+    assert withdrawn == [(
+        tenant, contact, datetime.fromisoformat(payload["occurred_at"])
+    )]
+    batch = session.calls[2][0]
+    assert batch.statements[0][1][4] == "email.complained"
+    assert batch.statements[1][1][3] == "email.complained"
