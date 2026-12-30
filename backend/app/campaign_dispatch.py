@@ -596,11 +596,12 @@ def prepare_delivery_event_processing_record(
         event_batch = BatchStatement()
         event_batch.add(
             "INSERT INTO campaign_delivery_event_processing_by_dispatch "
-            "(tenant_id,dispatch_id,provider_event_id,provider,event_type,occurred_at,received_at,processed,terminal,attempts,last_error) "
-            "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) IF NOT EXISTS",
+            "(tenant_id,dispatch_id,provider_event_id,provider,event_type,occurred_at,received_at,processed,terminal,attempts,last_error,payload_json,replay_count,last_replayed_at) "
+            "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) IF NOT EXISTS",
             (
                 tenant_id, dispatch_id, provider_event_id, provider, normalized,
                 occurred_at, received_at, False, False, 0, None,
+                json.dumps(payload, separators=(",", ":"), sort_keys=True), 0, None,
             ),
         )
         event_batch.add(
@@ -948,6 +949,235 @@ def apply_verified_delivery_event(
         "dispatch_id": str(dispatch_id),
         "status": next_status,
     }
+
+
+# Owner-requested delivery callback replay. Replay commands are durable in a
+# shard queue and carry only the already verified, normalized callback payload.
+DELIVERY_REPLAY_LEASE_SECONDS = 60
+DELIVERY_REPLAY_RETRY_MAX_SECONDS = 300
+DELIVERY_REPLAY_ZERO_TOKEN = UUID(int=0)
+
+
+@dataclass(frozen=True)
+class DeliveryReplayClaim:
+    shard: int
+    replay_id: UUID
+    tenant_id: UUID
+    campaign_id: UUID
+    dispatch_id: UUID
+    provider_event_id: str
+    payload_json: str
+    requested_by: UUID
+    reason: str | None
+    worker_id: str
+    lease_token: UUID
+    lease_until: datetime
+    attempts: int
+
+
+def enqueue_delivery_event_replay(
+    session: Any,
+    tenant_id: UUID,
+    campaign_id: UUID,
+    dispatch_id: UUID,
+    provider_event_id: str,
+    payload: dict[str, Any],
+    requested_by: UUID,
+    reason: str | None = None,
+    now: datetime | None = None,
+) -> UUID:
+    """Append an owner-authorized replay command; never publishes to Kafka."""
+    if not isinstance(payload, dict):
+        raise DispatchBlocked("Stored delivery event payload is unavailable")
+    if (
+        str(payload.get("tenant_id")) != str(tenant_id)
+        or str(payload.get("provider_event_id")) != str(provider_event_id)
+        or not payload.get("provider")
+        or payload.get("event_type") != "campaign.delivery.webhook.received"
+    ):
+        raise DispatchBlocked("Stored delivery event payload does not match the replay target")
+    if not payload.get("provider_message_id") or not payload.get("delivery_event_type"):
+        raise DispatchBlocked("Stored delivery event payload is incomplete")
+    shard = webhook_event_shard(tenant_id, str(payload["provider"]), provider_event_id)
+    current_time = _delivery_utc(now or datetime.now(timezone.utc))
+    replay_id = uuid1()
+    replay_reason = str(reason).strip()[:500] if reason else None
+    payload_json = json.dumps(payload, separators=(",", ":"), sort_keys=True)
+    session.execute(
+        "INSERT INTO campaign_delivery_replay_requests_by_shard "
+        "(shard,replay_id,tenant_id,campaign_id,dispatch_id,provider_event_id,payload_json,"
+        "requested_by,reason,requested_at,worker_id,lease_token,lease_until,attempts,last_error) "
+        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) IF NOT EXISTS",
+        (
+            shard, replay_id, tenant_id, campaign_id, dispatch_id, provider_event_id,
+            payload_json, requested_by, replay_reason, current_time, None,
+            DELIVERY_REPLAY_ZERO_TOKEN, current_time - timedelta(seconds=1), 0, None,
+        ),
+    ).one()
+    session.execute(
+        "INSERT INTO campaign_delivery_replay_history_by_dispatch "
+        "(tenant_id,dispatch_id,replay_id,provider_event_id,requested_by,reason,requested_at,status) "
+        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s) IF NOT EXISTS",
+        (
+            tenant_id, dispatch_id, replay_id, provider_event_id, requested_by,
+            replay_reason, current_time, "queued",
+        ),
+    )
+    return replay_id
+
+
+def claim_delivery_replay_request(
+    session: Any,
+    shard: int,
+    replay_id: UUID,
+    worker_id: str,
+    now: datetime | None = None,
+    lease_seconds: int = DELIVERY_REPLAY_LEASE_SECONDS,
+) -> DeliveryReplayClaim | None:
+    """Lease a replay command; expired leases can be recovered by any replica."""
+    if not 0 <= shard < IDEMPOTENCY_SHARDS:
+        raise ValueError("Invalid delivery replay shard")
+    if not worker_id or len(worker_id) > 160:
+        raise ValueError("worker_id must be between 1 and 160 characters")
+    if lease_seconds < 5 or lease_seconds > 900:
+        raise ValueError("lease_seconds must be between 5 and 900")
+    current_time = _delivery_utc(now or datetime.now(timezone.utc))
+    row = session.execute(
+        "SELECT tenant_id,campaign_id,dispatch_id,provider_event_id,payload_json,requested_by,"
+        "reason,worker_id,lease_token,lease_until,attempts "
+        "FROM campaign_delivery_replay_requests_by_shard WHERE shard=%s AND replay_id=%s",
+        (shard, replay_id),
+    ).one()
+    if not row or (row.lease_until and _delivery_utc(row.lease_until) > current_time):
+        return None
+    old_token, old_until = row.lease_token, row.lease_until
+    if old_token is None or old_until is None:
+        return None
+    token = uuid4()
+    lease_until = current_time + timedelta(seconds=lease_seconds)
+    attempts = int(row.attempts or 0) + 1
+    result = session.execute(
+        "UPDATE campaign_delivery_replay_requests_by_shard "
+        "SET worker_id=%s,lease_token=%s,lease_until=%s,attempts=%s "
+        "WHERE shard=%s AND replay_id=%s IF lease_token=%s AND lease_until=%s",
+        (
+            worker_id, token, lease_until, attempts, shard, replay_id,
+            old_token, old_until,
+        ),
+    ).one()
+    if not bool(getattr(result, "applied", False)):
+        return None
+    return DeliveryReplayClaim(
+        shard, replay_id, row.tenant_id, row.campaign_id, row.dispatch_id,
+        str(row.provider_event_id), str(row.payload_json), row.requested_by,
+        row.reason, worker_id, token, lease_until, attempts,
+    )
+
+
+def reopen_terminal_delivery_event_for_replay(
+    session: Any,
+    claim: DeliveryReplayClaim,
+    now: datetime | None = None,
+) -> bool:
+    """Clear terminal only after a durable replay command has been leased."""
+    current_time = _delivery_utc(now or datetime.now(timezone.utc))
+    key = (claim.tenant_id, claim.dispatch_id, claim.provider_event_id)
+    row = session.execute(
+        "SELECT processed,terminal,replay_count FROM campaign_delivery_event_processing_by_dispatch "
+        "WHERE tenant_id=%s AND dispatch_id=%s AND provider_event_id=%s",
+        key,
+    ).one()
+    if not row or bool(row.processed):
+        return False
+    if not bool(getattr(row, "terminal", False)):
+        # A previous replay worker may have reopened the event before it
+        # crashed. The durable command remains responsible for finishing it.
+        return True
+    result = session.execute(
+        "UPDATE campaign_delivery_event_processing_by_dispatch "
+        "SET terminal=%s,last_error=%s,replay_count=%s,last_replayed_at=%s "
+        "WHERE tenant_id=%s AND dispatch_id=%s AND provider_event_id=%s "
+        "IF processed=%s AND terminal=%s",
+        (
+            False, None, int(getattr(row, "replay_count", 0) or 0) + 1,
+            current_time, claim.tenant_id, claim.dispatch_id,
+            claim.provider_event_id, False, True,
+        ),
+    ).one()
+    if bool(getattr(result, "applied", False)):
+        return True
+    current = session.execute(
+        "SELECT processed,terminal FROM campaign_delivery_event_processing_by_dispatch "
+        "WHERE tenant_id=%s AND dispatch_id=%s AND provider_event_id=%s",
+        key,
+    ).one()
+    return bool(current and not current.processed and not getattr(current, "terminal", False))
+
+
+def defer_delivery_replay_claim(
+    session: Any,
+    claim: DeliveryReplayClaim,
+    error: str,
+    retry_at: datetime | None = None,
+    now: datetime | None = None,
+) -> bool:
+    """Release a replay lease with bounded backoff while retaining the command."""
+    current_time = _delivery_utc(now or datetime.now(timezone.utc))
+    delay = min(
+        DELIVERY_EVENT_RETRY_BASE_SECONDS * (2 ** max(0, claim.attempts - 1)),
+        DELIVERY_REPLAY_RETRY_MAX_SECONDS,
+    )
+    due_at = _delivery_utc(retry_at) if retry_at else current_time + timedelta(seconds=delay)
+    message = str(error)[:1000]
+    result = session.execute(
+        "UPDATE campaign_delivery_replay_requests_by_shard "
+        "SET worker_id=%s,lease_until=%s,last_error=%s "
+        "WHERE shard=%s AND replay_id=%s IF lease_token=%s",
+        (
+            None, due_at, message, claim.shard, claim.replay_id,
+            claim.lease_token,
+        ),
+    ).one()
+    if not bool(getattr(result, "applied", False)):
+        return False
+    session.execute(
+        "UPDATE campaign_delivery_replay_history_by_dispatch "
+        "SET status=%s,last_error=%s "
+        "WHERE tenant_id=%s AND dispatch_id=%s AND replay_id=%s",
+        (
+            "retrying", message, claim.tenant_id, claim.dispatch_id,
+            claim.replay_id,
+        ),
+    )
+    return True
+
+
+def complete_delivery_replay_claim(
+    session: Any,
+    claim: DeliveryReplayClaim,
+    outcome: str,
+    error: str | None = None,
+    now: datetime | None = None,
+) -> bool:
+    """Persist replay outcome before removing its durable queue command."""
+    completed_at = _delivery_utc(now or datetime.now(timezone.utc))
+    status = "dead_letter" if outcome == "dead_letter" else "completed"
+    session.execute(
+        "UPDATE campaign_delivery_replay_history_by_dispatch "
+        "SET status=%s,completed_at=%s,outcome=%s,last_error=%s "
+        "WHERE tenant_id=%s AND dispatch_id=%s AND replay_id=%s",
+        (
+            status, completed_at, str(outcome)[:80],
+            str(error)[:1000] if error else None,
+            claim.tenant_id, claim.dispatch_id, claim.replay_id,
+        ),
+    )
+    result = session.execute(
+        "DELETE FROM campaign_delivery_replay_requests_by_shard "
+        "WHERE shard=%s AND replay_id=%s IF lease_token=%s",
+        (claim.shard, claim.replay_id, claim.lease_token),
+    ).one()
+    return bool(getattr(result, "applied", False))
 
 
 # Bounded retry policy for transient provider failures. Permanent failures,
