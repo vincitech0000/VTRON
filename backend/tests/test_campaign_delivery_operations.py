@@ -188,3 +188,46 @@ def test_campaign_delivery_operations_paginates_sorted_events_with_total_count()
     assert result["has_more"] is True
     assert len(result["items"]) == 1
     assert result["items"][0]["provider_event_id"] == "event-1"
+
+
+def test_campaign_delivery_operations_filters_state_before_pagination():
+    tenant, campaign_id, dispatch_id = uuid4(), uuid4(), uuid4()
+    campaign = SimpleNamespace(
+        campaign_id=campaign_id, name="Filtered campaign", channel="email", status="scheduled"
+    )
+    dispatch = SimpleNamespace(dispatch_id=dispatch_id, status="sent")
+    now = datetime.now(timezone.utc)
+    events = [
+        SimpleNamespace(
+            provider_event_id="processed-event", event_type="email.delivered",
+            occurred_at=now, received_at=now, processed=True, terminal=False,
+            attempts=1, last_error=None,
+        ),
+        SimpleNamespace(
+            provider_event_id="pending-event", event_type="email.delayed",
+            occurred_at=now - timedelta(minutes=1), received_at=now,
+            processed=False, terminal=False, attempts=1, last_error=None,
+        ),
+    ]
+    session = Session(campaign, [dispatch], {dispatch_id: events}, [None, None])
+    result = campaign_delivery_operations(
+        str(campaign_id), _request(session),
+        user={"tenant_id": str(tenant), "role": "owner"},
+        state="processed",
+    )
+    assert result["state_filter"] == "processed"
+    assert result["total_items"] == 1
+    assert [item["provider_event_id"] for item in result["items"]] == ["processed-event"]
+
+
+def test_campaign_delivery_operations_rejects_unknown_state_filter():
+    tenant, campaign_id = uuid4(), uuid4()
+    session = Session(None, [], {}, [])
+    with pytest.raises(HTTPException) as caught:
+        campaign_delivery_operations(
+            str(campaign_id), _request(session),
+            user={"tenant_id": str(tenant), "role": "owner"},
+            state="unknown",
+        )
+    assert caught.value.status_code == 422
+    assert session.calls == []
