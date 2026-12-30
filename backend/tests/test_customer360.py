@@ -13,7 +13,7 @@ class FakeSession:
     def __init__(self, contact=True): self.contact=contact; self.calls=[]
     def execute(self, query, params, **kwargs):
         self.calls.append((query, params))
-        if "contacts_by_tenant" in query:
+        if "contacts_by_tenant" in str(query):
             return FakeResult([SimpleNamespace(_fields=("contact_id","full_name"), contact_id=params[1], full_name="Test") ] if self.contact else [])
         return FakeResult([])
 
