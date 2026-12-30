@@ -158,3 +158,20 @@ installed, and no worker currently drains or executes these claims. The sender
 must renew or finish work within its lease, recheck consent/campaign state
 before each attempt, and use provider idempotency where available. Multi-node
 Cassandra/Kafka failure testing is still required.
+
+
+## SMTP Email adapter
+
+An opt-in tenant-scoped SMTP adapter is available as
+`create_tenant_smtp_email_adapter()`. It is constructed from the authenticated
+tenant's enabled `smtp` provider row and resolves that row's tenant-bound
+credential reference. The resolved secret is JSON containing `host`,
+`from_email`, and optional `port`, `username`, `password`, `starttls`,
+`use_ssl` and `timeout`. Username/password must be supplied together;
+STARTTLS and implicit SSL are mutually exclusive. TLS is enabled by default
+for non-SSL SMTP. Message subject and body must be supplied by the caller in
+the request variables.
+
+This adapter is not globally registered and no sender worker calls it. It
+does not provide delivery webhooks, and therefore cannot mark a message
+delivered. Campaign launch remains disabled.
