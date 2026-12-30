@@ -1,7 +1,9 @@
 import csv
+import hashlib
 import io
 import json
 import os
+import secrets
 from pathlib import Path
 from datetime import date, datetime, timedelta, timezone
 from uuid import UUID, uuid4
@@ -1319,3 +1321,389 @@ def list_analytics_report_delivery_audit(
             })
     items.sort(key=lambda item: item["occurred_at"] or "", reverse=True)
     return {"items": items[:limit], "months": months, "limit": limit}
+
+
+# Advanced analytics: whitelisted custom charts, expiring report shares and delivery health.
+CUSTOM_CHART_TYPES = {"bar", "line", "pie"}
+CUSTOM_CHART_RANGES = {7, 14, 30, 90}
+CUSTOM_CHART_LIMIT = 50
+SHARED_REPORT_MAX_DAYS = 30
+SHARED_REPORT_DEFAULT_DAYS = 7
+
+
+def _validated_custom_chart(body):
+    name = body.get("name")
+    metric = body.get("metric")
+    chart_type = body.get("chart_type", "bar")
+    days = body.get("days", 30)
+    if not isinstance(name, str) or not name.strip() or len(name.strip()) > 60:
+        raise HTTPException(422, "name must contain 1–60 characters")
+    if not isinstance(metric, str) or metric not in METRICS:
+        raise HTTPException(422, "metric must be one of the supported workspace analytics metrics")
+    if chart_type not in CUSTOM_CHART_TYPES:
+        raise HTTPException(422, "chart_type must be bar, line or pie")
+    if isinstance(days, bool) or not isinstance(days, int) or days not in CUSTOM_CHART_RANGES:
+        raise HTTPException(422, "days must be 7, 14, 30 or 90")
+    return {"name": name.strip(), "metric": metric, "chart_type": chart_type, "days": days}
+
+
+def _custom_chart_dict(row):
+    return {
+        "chart_id": str(row.chart_id),
+        "name": row.name,
+        "metric": row.metric,
+        "metric_label": METRICS.get(row.metric, row.metric),
+        "chart_type": row.chart_type,
+        "days": int(row.days),
+        "created_at": row.created_at.isoformat() if getattr(row, "created_at", None) else None,
+        "updated_at": row.updated_at.isoformat() if getattr(row, "updated_at", None) else None,
+    }
+
+
+@router.get("/analytics/custom-charts")
+def list_custom_analytics_charts(request: Request, user=Depends(current_user)):
+    tenant_id = UUID(user["tenant_id"])
+    rows = request.app.state.cassandra_session.execute(
+        "SELECT chart_id,name,metric,chart_type,days,created_at,updated_at "
+        "FROM analytics_custom_charts_by_tenant WHERE tenant_id=%s LIMIT %s",
+        (tenant_id, CUSTOM_CHART_LIMIT),
+    )
+    return {"items": [_custom_chart_dict(row) for row in rows]}
+
+
+@router.post("/analytics/custom-charts", status_code=201)
+def create_custom_analytics_chart(request: Request, body: dict, user=Depends(owner)):
+    values = _validated_custom_chart(body)
+    tenant_id, actor_id = UUID(user["tenant_id"]), UUID(user["user_id"])
+    now, chart_id = datetime.now(timezone.utc), uuid4()
+    request.app.state.cassandra_session.execute(
+        "INSERT INTO analytics_custom_charts_by_tenant "
+        "(tenant_id,chart_id,name,metric,chart_type,days,created_by,created_at,updated_at) "
+        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+        (tenant_id, chart_id, values["name"], values["metric"], values["chart_type"],
+         values["days"], actor_id, now, now),
+    )
+    return {"chart_id": str(chart_id), **values, "created_at": now.isoformat(), "saved": True}
+
+
+@router.put("/analytics/custom-charts/{chart_id}")
+def update_custom_analytics_chart(chart_id: str, request: Request, body: dict, user=Depends(owner)):
+    try:
+        cid = UUID(chart_id)
+    except ValueError:
+        raise HTTPException(400, "Invalid chart ID")
+    values = _validated_custom_chart(body)
+    tenant_id = UUID(user["tenant_id"])
+    session = request.app.state.cassandra_session
+    if not session.execute(
+        "SELECT chart_id FROM analytics_custom_charts_by_tenant "
+        "WHERE tenant_id=%s AND chart_id=%s",
+        (tenant_id, cid),
+    ).one():
+        raise HTTPException(404, "Saved chart not found")
+    now = datetime.now(timezone.utc)
+    session.execute(
+        "UPDATE analytics_custom_charts_by_tenant SET name=%s,metric=%s,chart_type=%s,"
+        "days=%s,updated_at=%s WHERE tenant_id=%s AND chart_id=%s",
+        (values["name"], values["metric"], values["chart_type"], values["days"],
+         now, tenant_id, cid),
+    )
+    return {"chart_id": chart_id, **values, "updated_at": now.isoformat(), "saved": True}
+
+
+@router.delete("/analytics/custom-charts/{chart_id}")
+def delete_custom_analytics_chart(chart_id: str, request: Request, user=Depends(owner)):
+    try:
+        cid = UUID(chart_id)
+    except ValueError:
+        raise HTTPException(400, "Invalid chart ID")
+    tenant_id = UUID(user["tenant_id"])
+    request.app.state.cassandra_session.execute(
+        "DELETE FROM analytics_custom_charts_by_tenant WHERE tenant_id=%s AND chart_id=%s",
+        (tenant_id, cid),
+    )
+    return {"chart_id": chart_id, "deleted": True}
+
+
+@router.get("/analytics/custom-charts/{chart_id}/data")
+def get_custom_analytics_chart_data(chart_id: str, request: Request, user=Depends(current_user)):
+    try:
+        cid = UUID(chart_id)
+    except ValueError:
+        raise HTTPException(400, "Invalid chart ID")
+    tenant_id = UUID(user["tenant_id"])
+    session = request.app.state.cassandra_session
+    row = session.execute(
+        "SELECT name,metric,chart_type,days FROM analytics_custom_charts_by_tenant "
+        "WHERE tenant_id=%s AND chart_id=%s",
+        (tenant_id, cid),
+    ).one()
+    if not row:
+        raise HTTPException(404, "Saved chart not found")
+    if row.metric not in METRICS or row.chart_type not in CUSTOM_CHART_TYPES:
+        raise HTTPException(409, "Saved chart contains an unsupported metric or chart type")
+    days = int(row.days)
+    if days not in CUSTOM_CHART_RANGES:
+        raise HTTPException(409, "Saved chart contains an unsupported date range")
+    today = datetime.now(timezone.utc).date()
+    series = []
+    for offset in reversed(range(days)):
+        day = today - timedelta(days=offset)
+        count_row = session.execute(
+            "SELECT COUNT(*) AS total FROM analytics_events_by_tenant_day "
+            "WHERE tenant_id=%s AND metric_day=%s AND metric=%s",
+            (tenant_id, day, row.metric),
+        ).one()
+        series.append({
+            "date": day.isoformat(),
+            "value": int(getattr(count_row, "total", 0) or 0) if count_row else 0,
+        })
+    return {
+        "chart_id": chart_id,
+        "name": row.name,
+        "metric": row.metric,
+        "metric_label": METRICS[row.metric],
+        "chart_type": row.chart_type,
+        "days": days,
+        "series": series,
+        "timezone": "UTC",
+    }
+
+
+def _shared_report_file_response(storage_key, file_name):
+    root = _report_storage_root()
+    file_path = (root / str(storage_key)).resolve()
+    if root not in file_path.parents or not file_path.is_file():
+        raise HTTPException(410, "Shared report file is no longer available")
+    extension = file_path.suffix.lower()
+    media_type = "text/csv; charset=utf-8" if extension == ".csv" else "application/pdf"
+    return FileResponse(file_path, media_type=media_type, filename=file_name)
+
+
+@router.post("/analytics/shared-reports", status_code=201)
+def create_shared_analytics_report(request: Request, body: dict, user=Depends(owner)):
+    """Create a bearer link to an existing archived report; the raw token is returned once."""
+    try:
+        download_id = UUID(str(body.get("download_id", "")))
+    except (TypeError, ValueError):
+        raise HTTPException(422, "download_id must be a valid report download ID")
+    expires_in_days = body.get("expires_in_days", SHARED_REPORT_DEFAULT_DAYS)
+    if isinstance(expires_in_days, bool) or not isinstance(expires_in_days, int) or not 1 <= expires_in_days <= SHARED_REPORT_MAX_DAYS:
+        raise HTTPException(422, "expires_in_days must be an integer between 1 and 30")
+
+    tenant_id, actor_id = UUID(user["tenant_id"]), UUID(user["user_id"])
+    session = request.app.state.cassandra_session
+    artifact = session.execute(
+        "SELECT storage_key,expires_at,file_name FROM analytics_report_downloads_by_id "
+        "WHERE tenant_id=%s AND download_id=%s",
+        (tenant_id, download_id),
+    ).one()
+    if not artifact:
+        raise HTTPException(404, "Archived report was not found")
+    now = datetime.now(timezone.utc)
+    artifact_expiry = artifact.expires_at
+    if artifact_expiry is not None and artifact_expiry.tzinfo is None:
+        artifact_expiry = artifact_expiry.replace(tzinfo=timezone.utc)
+    if artifact_expiry and artifact_expiry <= now:
+        raise HTTPException(410, "Archived report has expired")
+    root = _report_storage_root()
+    path = (root / str(artifact.storage_key)).resolve()
+    if root not in path.parents or not path.is_file():
+        raise HTTPException(410, "Archived report file is no longer available")
+
+    share_id = uuid4()
+    token = secrets.token_urlsafe(32)
+    token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+    expires_at = now + timedelta(days=expires_in_days)
+    if artifact_expiry and artifact_expiry < expires_at:
+        expires_at = artifact_expiry
+    file_name = artifact.file_name
+    session.execute(
+        "INSERT INTO analytics_shared_reports_by_token "
+        "(token_hash,tenant_id,share_id,download_id,storage_key,file_name,created_at,expires_at,revoked) "
+        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+        (token_hash, tenant_id, share_id, download_id, artifact.storage_key,
+         file_name, now, expires_at, False),
+    )
+    session.execute(
+        "INSERT INTO analytics_shared_reports_by_tenant "
+        "(tenant_id,share_id,download_id,file_name,created_at,expires_at,revoked,created_by,token_hash) "
+        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+        (tenant_id, share_id, download_id, file_name, now, expires_at,
+         False, actor_id, token_hash),
+    )
+    return {
+        "share_id": str(share_id),
+        "share_path": f"/v1/analytics/shared-reports/{token}",
+        "expires_at": expires_at.isoformat(),
+        "warning": "Anyone with this link can access the archived report until it expires or is revoked.",
+    }
+
+
+@router.get("/analytics/shared-reports")
+def list_shared_analytics_reports(
+    request: Request,
+    limit: int = Query(100, ge=1, le=200),
+    user=Depends(owner),
+):
+    tenant_id = UUID(user["tenant_id"])
+    rows = request.app.state.cassandra_session.execute(
+        "SELECT share_id,download_id,file_name,created_at,expires_at,revoked,created_by "
+        "FROM analytics_shared_reports_by_tenant WHERE tenant_id=%s LIMIT %s",
+        (tenant_id, limit),
+    )
+    return {"items": [{
+        "share_id": str(row.share_id),
+        "download_id": str(row.download_id),
+        "file_name": row.file_name,
+        "created_at": row.created_at.isoformat() if row.created_at else None,
+        "expires_at": row.expires_at.isoformat() if row.expires_at else None,
+        "revoked": bool(row.revoked),
+        "created_by": str(row.created_by) if row.created_by else None,
+        "expired": bool(row.expires_at and row.expires_at <= datetime.now(timezone.utc)),
+    } for row in rows]}
+
+
+@router.delete("/analytics/shared-reports/{share_id}")
+def revoke_shared_analytics_report(share_id: str, request: Request, user=Depends(owner)):
+    try:
+        sid = UUID(share_id)
+    except ValueError:
+        raise HTTPException(400, "Invalid shared report ID")
+    tenant_id = UUID(user["tenant_id"])
+    session = request.app.state.cassandra_session
+    row = session.execute(
+        "SELECT token_hash FROM analytics_shared_reports_by_tenant "
+        "WHERE tenant_id=%s AND share_id=%s",
+        (tenant_id, sid),
+    ).one()
+    if not row:
+        raise HTTPException(404, "Shared report was not found")
+    session.execute(
+        "UPDATE analytics_shared_reports_by_token SET revoked=true "
+        "WHERE token_hash=%s",
+        (row.token_hash,),
+    )
+    session.execute(
+        "UPDATE analytics_shared_reports_by_tenant SET revoked=true "
+        "WHERE tenant_id=%s AND share_id=%s",
+        (tenant_id, sid),
+    )
+    return {"share_id": share_id, "revoked": True}
+
+
+@router.get("/analytics/shared-reports/{token}")
+def download_shared_analytics_report(token: str, request: Request):
+    """Public bearer endpoint. Tokens are stored only as SHA-256 hashes."""
+    if not token or len(token) > 128:
+        raise HTTPException(404, "Shared report was not found")
+    token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+    row = request.app.state.cassandra_session.execute(
+        "SELECT storage_key,file_name,expires_at,revoked FROM analytics_shared_reports_by_token "
+        "WHERE token_hash=%s",
+        (token_hash,),
+    ).one()
+    if not row or row.revoked:
+        raise HTTPException(404, "Shared report was not found")
+    expires_at = row.expires_at
+    if expires_at is not None and expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=timezone.utc)
+    if expires_at and expires_at <= datetime.now(timezone.utc):
+        raise HTTPException(410, "Shared report link has expired")
+    return _shared_report_file_response(row.storage_key, row.file_name)
+
+
+@router.get("/analytics/report-delivery-monitor")
+def report_delivery_monitor(request: Request, user=Depends(owner)):
+    """Owner-only bounded queue and delivery health view; no addresses or secret values."""
+    session = request.app.state.cassandra_session
+    tenant_id = UUID(user["tenant_id"])
+    now = datetime.now(timezone.utc)
+    schedules = list(session.execute(
+        "SELECT enabled,last_status FROM analytics_report_schedules_by_tenant WHERE tenant_id=%s",
+        (tenant_id,),
+    ))
+    schedule_counts = {"enabled": 0, "paused": 0, "retrying": 0, "failed": 0}
+    for schedule in schedules:
+        schedule_counts["enabled" if schedule.enabled else "paused"] += 1
+        status = str(schedule.last_status or "").casefold()
+        if status == "retrying":
+            schedule_counts["retrying"] += 1
+        elif status == "failed":
+            schedule_counts["failed"] += 1
+
+    due_count = 0
+    oldest_due = None
+    queue_scan_truncated = False
+    for shard in range(REPORT_SHARDS):
+        due_rows = list(session.execute(
+            "SELECT next_run_at FROM analytics_report_schedule_due_by_shard "
+            "WHERE shard=%s AND next_run_at <= %s LIMIT %s",
+            (shard, now, 100),
+        ))
+        due_count += len(due_rows)
+        if len(due_rows) >= 100:
+            queue_scan_truncated = True
+        for due_row in due_rows:
+            due_at = due_row.next_run_at
+            if due_at.tzinfo is None:
+                due_at = due_at.replace(tzinfo=timezone.utc)
+            if oldest_due is None or due_at < oldest_due:
+                oldest_due = due_at
+
+    environment_id = os.getenv("VYTRON_ENVIRONMENT_ID", "default")[:80]
+    heartbeat = session.execute(
+        "SELECT last_seen_at,last_success_at,last_error_code,processed_count,expired_files_count "
+        "FROM analytics_report_worker_heartbeat_by_environment WHERE environment_id=%s",
+        (environment_id,),
+    ).one()
+    poll_seconds = max(5, int(os.getenv("VYTRON_REPORT_POLL_SECONDS", "30")))
+    worker_seen_at = getattr(heartbeat, "last_seen_at", None) if heartbeat else None
+    if worker_seen_at is not None and worker_seen_at.tzinfo is None:
+        worker_seen_at = worker_seen_at.replace(tzinfo=timezone.utc)
+    worker_age = max(0, int((now - worker_seen_at).total_seconds())) if worker_seen_at else None
+    worker_healthy = worker_age is not None and worker_age <= max(90, poll_seconds * 3)
+
+    recent_failures = 0
+    current_month = _report_month(now)
+    for offset in range(2):
+        month = _month_offset(current_month, -offset)
+        run_rows = session.execute(
+            "SELECT status,started_at,error_code FROM analytics_report_runs_by_tenant_month "
+            "WHERE tenant_id=%s AND run_month=%s LIMIT %s",
+            (tenant_id, month, 200),
+        )
+        for run in run_rows:
+            started_at = run.started_at
+            if started_at.tzinfo is None:
+                started_at = started_at.replace(tzinfo=timezone.utc)
+            if started_at >= now - timedelta(days=7) and run.status == "failed":
+                recent_failures += 1
+
+    return {
+        "generated_at": now.isoformat(),
+        "schedules": {
+            "total": len(schedules),
+            **schedule_counts,
+        },
+        "queue": {
+            "due_backlog": due_count,
+            "oldest_due_at": oldest_due.isoformat() if oldest_due else None,
+            "lag_seconds": max(0, int((now - oldest_due).total_seconds())) if oldest_due else 0,
+            "scan_truncated": queue_scan_truncated,
+            "shards_checked": REPORT_SHARDS,
+        },
+        "worker": {
+            "healthy": worker_healthy,
+            "last_seen_at": worker_seen_at.isoformat() if worker_seen_at else None,
+            "age_seconds": worker_age,
+            "last_success_at": getattr(heartbeat, "last_success_at", None).isoformat()
+                if heartbeat and getattr(heartbeat, "last_success_at", None) else None,
+            "last_error_code": getattr(heartbeat, "last_error_code", None) if heartbeat else None,
+            "processed_count": int(getattr(heartbeat, "processed_count", 0) or 0) if heartbeat else 0,
+            "expired_files_count": int(getattr(heartbeat, "expired_files_count", 0) or 0) if heartbeat else 0,
+            "poll_seconds": poll_seconds,
+        },
+        "smtp_configured": bool(os.getenv("SMTP_HOST")),
+        "recent_failed_runs_7d": recent_failures,
+    }
