@@ -196,6 +196,8 @@ def test_claimed_sender_rechecks_lease_preflight_and_records_provider_acceptance
     assert "campaign_dispatch_by_id" in session.calls[1][0]
     assert "campaign_dispatch_by_campaign" in session.calls[2][0]
     assert session.calls[1][1][0] == "sent"
+    assert "campaign_delivery_analytics_by_tenant_day" in session.calls[3][0]
+    assert session.calls[3][1][8] == "sent"
 
 
 def test_claimed_sender_rejects_a_claim_for_another_tenant_or_dispatch():
