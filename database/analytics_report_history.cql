@@ -37,3 +37,20 @@ CREATE TABLE IF NOT EXISTS vytron.analytics_report_delivery_audit_by_tenant_mont
   error_code text,
   PRIMARY KEY ((tenant_id, event_month), occurred_at, event_id)
 ) WITH CLUSTERING ORDER BY (occurred_at DESC, event_id ASC);
+
+
+-- Aggregate PDF report download requests. Logged when PDF generation succeeds and
+-- the server begins returning the attachment; this is not a browser-save receipt.
+CREATE TABLE IF NOT EXISTS vytron.analytics_report_downloads_by_tenant_month (
+  tenant_id uuid,
+  download_month date,
+  downloaded_at timestamp,
+  download_id uuid,
+  report_type text,
+  period_start date,
+  period_end date,
+  file_name text,
+  file_size_bytes bigint,
+  actor_id uuid,
+  PRIMARY KEY ((tenant_id, download_month), downloaded_at, download_id)
+) WITH CLUSTERING ORDER BY (downloaded_at DESC, download_id ASC);
