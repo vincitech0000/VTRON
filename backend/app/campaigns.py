@@ -13,6 +13,10 @@ from .campaign_dispatch import DispatchBlocked, enqueue_delivery_event_replay
 
 router = APIRouter()
 
+MAX_CAMPAIGN_DISPATCHES = 5000
+MAX_CAMPAIGN_CALLBACK_EVENTS = 10000
+MAX_CAMPAIGN_REPLAY_HISTORY_ROWS = 10000
+
 
 def _tenant(user):
     return UUID(user["tenant_id"])
@@ -280,7 +284,7 @@ def campaign_delivery_operations(
         "WHERE tenant_id=%s AND campaign_id=%s LIMIT 5001",
         (tid, cid),
     ))
-    if len(dispatches) > 5000:
+    if len(dispatches) > MAX_CAMPAIGN_DISPATCHES:
         raise HTTPException(
             413,
             "Campaign has more than 5,000 dispatches; narrow the campaign before inspecting callback diagnostics",
@@ -295,20 +299,37 @@ def campaign_delivery_operations(
     errors = 0
     attempts = 0
     items = []
+    callback_rows_seen = 0
+    replay_history_rows_seen = 0
     for dispatch in dispatches:
+        remaining_callback_rows = MAX_CAMPAIGN_CALLBACK_EVENTS - callback_rows_seen
         events = list(session.execute(
             "SELECT provider_event_id,event_type,occurred_at,received_at,processed,terminal,attempts,last_error,"
             "payload_json,replay_count,last_replayed_at "
             "FROM campaign_delivery_event_processing_by_dispatch "
-            "WHERE tenant_id=%s AND dispatch_id=%s",
-            (tid, dispatch.dispatch_id),
+            "WHERE tenant_id=%s AND dispatch_id=%s LIMIT %s",
+            (tid, dispatch.dispatch_id, remaining_callback_rows + 1),
         ))
+        if len(events) > remaining_callback_rows:
+            raise HTTPException(
+                413,
+                "Campaign has more than 10,000 callback events; narrow the campaign before inspecting callback diagnostics",
+            )
+        callback_rows_seen += len(events)
+
+        remaining_replay_rows = MAX_CAMPAIGN_REPLAY_HISTORY_ROWS - replay_history_rows_seen
         replay_rows = list(session.execute(
             "SELECT replay_id,provider_event_id,requested_by,reason,requested_at,status,completed_at,outcome,last_error "
             "FROM campaign_delivery_replay_history_by_dispatch "
-            "WHERE tenant_id=%s AND dispatch_id=%s LIMIT 100",
-            (tid, dispatch.dispatch_id),
+            "WHERE tenant_id=%s AND dispatch_id=%s LIMIT %s",
+            (tid, dispatch.dispatch_id, min(100, remaining_replay_rows + 1)),
         ))
+        if len(replay_rows) > remaining_replay_rows:
+            raise HTTPException(
+                413,
+                "Campaign has more than 10,000 replay history records; narrow the campaign before inspecting callback diagnostics",
+            )
+        replay_history_rows_seen += len(replay_rows)
         for event in events:
             claim = session.execute(
                 "SELECT worker_id,lease_until,attempts FROM campaign_delivery_event_claims_by_dispatch "
