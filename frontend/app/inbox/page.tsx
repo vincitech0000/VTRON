@@ -28,6 +28,7 @@ export default function InboxPage() {
   const [assignee,setAssignee] = useState("");
   const [suggestion,setSuggestion] = useState("");
   const [suggesting,setSuggesting] = useState(false);
+  const [syncingEmail,setSyncingEmail] = useState(false);
   const token = useCallback(() => typeof window !== "undefined" ? localStorage.getItem("vytron_token") : null, []);
   const headers = useCallback(() => ({ "Content-Type":"application/json", ...(token() ? { Authorization:"Bearer "+token() } : {}) }),[token]);
 
@@ -80,6 +81,19 @@ export default function InboxPage() {
     finally { setSuggesting(false); }
   };
 
+  const syncEmail = async () => {
+    setSyncingEmail(true); setNotice("");
+    try {
+      const r = await fetch(API+"/v1/inbox/email/sync", { method:"POST", headers:headers(), cache:"no-store" });
+      const data = await r.json();
+      if(!r.ok) throw new Error(data.detail || "Email synchronization failed.");
+      setNotice("Email sync complete · " + data.processed_messages + " new messages imported" + (data.errors ? " · " + data.errors + " mailbox errors" : "") + ".");
+      await load(selected?.conversation_id);
+    } catch(e) {
+      setNotice(e instanceof Error ? e.message : "Email synchronization failed.");
+    } finally { setSyncingEmail(false); }
+  };
+
   const sendNote = async () => {
     if(!selected || !draft.trim()) return;
     setSending(true); setNotice("");
@@ -92,7 +106,7 @@ export default function InboxPage() {
   };
 
   return <main className="vy-inbox">
-    <header className="vy-inbox-head"><div><div className="vy-eyebrow"><Inbox size={14}/> CUSTOMER COMMUNICATION</div><h1>Team Inbox</h1><p>Manage WhatsApp, Telegram and other customer conversations in one workspace.</p></div><button className="vy-refresh" onClick={()=>void load(selected?.conversation_id)}><RefreshCw size={15}/> Refresh</button></header>
+    <header className="vy-inbox-head"><div><div className="vy-eyebrow"><Inbox size={14}/> CUSTOMER COMMUNICATION</div><h1>Team Inbox</h1><p>Manage WhatsApp, Telegram and other customer conversations in one workspace.</p></div><div style={{display:"flex",gap:8,flexWrap:"wrap"}}><button className="vy-refresh" onClick={()=>void syncEmail()} disabled={syncingEmail}>{syncingEmail?<Loader2 className="spin" size={15}/>:<Mail size={15}/>} {syncingEmail?"Syncing email…":"Sync email"}</button><button className="vy-refresh" onClick={()=>void load(selected?.conversation_id)}><RefreshCw size={15}/> Refresh</button></div></header>
     {notice && <div className="vy-alert"><AlertCircle size={16}/>{notice}<button onClick={()=>setNotice("")}>Dismiss</button></div>}
     <section className="vy-inbox-layout">
       <aside className="vy-list-panel">
@@ -110,7 +124,7 @@ export default function InboxPage() {
           <div className="vy-thread-head"><div className="vy-customer-avatar"><UserRound size={19}/></div><div className="vy-thread-customer"><b>{selected.subject || selected.external_contact_id || "Customer conversation"}</b><small>{channelName[selected.channel]||selected.channel} · {selected.contact_id ? <a href={"/app/contacts/"+selected.contact_id} className="vy-customer-link">Open Customer 360 ↗</a> : "Contact not linked"}</small></div><label className="vy-status-select">Status<select value={selected.status} onChange={e=>void update({status:e.target.value})}><option value="open">Open</option><option value="pending">Pending</option><option value="resolved">Resolved</option><option value="closed">Closed</option></select></label></div>
           <div className="vy-thread-toolbar"><span><ShieldCheck size={14}/> Team workspace</span><label className="vy-contact-picker">Contact<select value={selected.contact_id||""} onChange={e=>void update({contact_id:e.target.value||null})}><option value="">Not linked</option>{contacts.map(contact=><option key={contact.contact_id} value={contact.contact_id}>{contact.full_name||contact.email||contact.contact_id}</option>)}</select></label><button className="vy-ai-suggest" onClick={()=>void suggestReply()} disabled={suggesting}>{suggesting?<Loader2 className="spin" size={14}/>:<MessageSquare size={14}/>} {suggesting?"Generating…":"Suggest AI reply"}</button><label>Priority<select value={selected.priority} onChange={e=>void update({priority:e.target.value})}><option value="low">Low</option><option value="normal">Normal</option><option value="high">High</option><option value="urgent">Urgent</option></select></label><label className="vy-assignee">Assignee ID<input value={assignee} onChange={e=>setAssignee(e.target.value)} placeholder="Workspace member UUID"/><button onClick={()=>void update({assignee_id:assignee || null})}>Assign</button></label></div>
           <div className="vy-messages">
-            {messages.length===0 ? <div className="vy-empty"><MessageSquare size={22}/>No messages in this conversation.</div> : messages.map(m=><article key={m.message_id} className={"vy-message "+m.direction}><div className="vy-message-kind">{m.direction==="internal"?"Internal team note":m.direction==="inbound"?"Customer":"Outbound record"}</div><p>{m.content}</p><time>{stamp(m.created_at)}{m.direction==="outbound" && m.delivery_status==="not_dispatched" ? " · Not sent (provider not connected)" : ""}</time></article>)}
+            {messages.length===0 ? <div className="vy-empty"><MessageSquare size={22}/>No messages in this conversation.</div> : messages.map(m=><article key={m.message_id} className={"vy-message "+m.direction}><div className="vy-message-kind">{m.direction==="internal"?"Internal team note":m.direction==="inbound"?(selected.channel==="email"?"Email received":"Customer"):(selected.channel==="email"?"Sent email":"Outbound record")}</div><p>{m.content}</p><time>{stamp(m.created_at)}{m.direction==="outbound" && m.delivery_status==="not_dispatched" ? " · Not sent (provider not connected)" : ""}</time></article>)}
           </div>
           {suggestion && <div className="vy-ai-suggestion"><div><b>Local AI reply suggestion</b><span>Generated with Ollama · Not sent</span></div><p>{suggestion}</p><button onClick={()=>void navigator.clipboard.writeText(suggestion)}>Copy suggestion</button></div>}
           <div className="vy-composer"><div className="vy-internal-label"><Users size={14}/> Internal note · visible to your team only</div><textarea value={draft} onChange={e=>setDraft(e.target.value)} placeholder="Write an internal note for your team…" rows={3}/><div className="vy-composer-foot"><span>Customer delivery is disabled until a channel provider is configured.</span><button disabled={sending || !draft.trim()} onClick={()=>void sendNote()}>{sending?<Loader2 className="spin" size={15}/>:<Send size={15}/>} Add note</button></div></div>
