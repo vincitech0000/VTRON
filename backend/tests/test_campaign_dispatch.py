@@ -351,6 +351,9 @@ def test_retry_scheduler_uses_capped_exponential_backoff():
     assert "campaign_dispatch_retry_by_shard" in query
     assert params[1] == due
     assert params[5] == 3
+    assert len(session.calls) == 3
+    assert "UPDATE campaign_dispatch_by_id" in session.calls[1][0]
+    assert "UPDATE campaign_dispatch_by_campaign" in session.calls[2][0]
 
 
 def test_retry_scheduler_rejects_permanent_errors_and_exhausted_attempts():
