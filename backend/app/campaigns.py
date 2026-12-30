@@ -4,6 +4,7 @@ from uuid import UUID, uuid4
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 from .auth import current_user
+from .telemetry import record_analytics_event
 
 router = APIRouter()
 
@@ -52,11 +53,14 @@ def list_campaigns(request: Request, limit: int = Query(50, ge=1, le=200), user=
 def create_campaign(body: CampaignCreate, request: Request, user=Depends(current_user)):
     campaign_id = uuid4()
     now = datetime.now(timezone.utc)
-    request.app.state.cassandra_session.execute(
+    session=request.app.state.cassandra_session
+    tid=_tenant(user)
+    session.execute(
         "INSERT INTO campaigns_by_tenant (tenant_id,campaign_id,name,channel,status,audience_json,content_json,created_at,updated_at) "
         "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)",
-        (_tenant(user), campaign_id, body.name, body.channel, "draft", json.dumps(body.audience), json.dumps(body.content), now, now),
+        (tid, campaign_id, body.name, body.channel, "draft", json.dumps(body.audience), json.dumps(body.content), now, now),
     )
+    record_analytics_event(session,tid,"campaigns_created","campaign.created","campaign",campaign_id,now,UUID(user["user_id"]))
     return {"campaign_id": str(campaign_id), "status": "draft"}
 
 
@@ -136,10 +140,12 @@ def schedule_campaign(campaign_id: str, body: ScheduleInput, request: Request, u
         raise HTTPException(404, "Campaign not found")
     if row.status not in ("draft", "paused", "scheduled"):
         raise HTTPException(409, "Only draft, paused or scheduled campaigns can be scheduled")
+    now=datetime.now(timezone.utc)
     session.execute(
         "UPDATE campaigns_by_tenant SET status=%s,scheduled_at=%s,updated_at=%s WHERE tenant_id=%s AND campaign_id=%s",
-        ("scheduled", scheduled, datetime.now(timezone.utc), tid, cid),
+        ("scheduled", scheduled, now, tid, cid),
     )
+    record_analytics_event(session,tid,"campaigns_scheduled","campaign.scheduled","campaign",cid,now,UUID(user["user_id"]))
     return {"campaign_id": str(cid), "status": "scheduled", "scheduled_at": scheduled.isoformat(), "dispatch_status": "not_dispatched"}
 
 
