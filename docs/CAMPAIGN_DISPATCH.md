@@ -383,7 +383,10 @@ table and diagnostic fields in `database/schema.cql`.
 Owner-only campaign delivery diagnostics are exposed through
 `GET /v1/campaigns/{campaign_id}/delivery-operations`. The response lists
 pending/stale callback records, attempts and bounded error summaries; all
-queries are tenant-scoped and capped to 5,000 dispatches.
+queries are tenant-scoped and capped to 5,000 dispatches. Results support
+bounded pagination with `limit` (1–500, default 100) and `offset` (default
+0), and return `total_items` and `has_more` so the Operations panel can
+navigate larger callback histories without truncating them to the first page.
 
 
 Verified callbacks for provider messages that have no tenant-scoped
