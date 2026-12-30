@@ -257,6 +257,9 @@ def create_analytics_alert_rule(request: Request, body: dict, user=Depends(owner
         "(shard,tenant_id,updated_at) VALUES (%s,%s,%s)",
         (tenant_id.int % ALERT_SHARDS, tenant_id, now),
     )
+    _write_alert_audit(session, tenant_id, _report_month(now), now, "rule_created", rule_id=rule_id,
+                       actor_id=actor_id, status="enabled" if values["enabled"] else "paused",
+                       details={"alert_type": values["alert_type"], "name": values["name"]})
     return {"rule_id": str(rule_id), **values, "created_at": now.isoformat()}
 
 
@@ -302,6 +305,9 @@ def update_analytics_alert_rule(rule_id: str, request: Request, body: dict, user
         "(shard,tenant_id,updated_at) VALUES (%s,%s,%s)",
         (tenant_id.int % ALERT_SHARDS, tenant_id, now),
     )
+    _write_alert_audit(session, tenant_id, _report_month(now), now, "rule_updated", rule_id=rid,
+                       actor_id=UUID(user["user_id"]), status="enabled" if values["enabled"] else "paused",
+                       details={"alert_type": values["alert_type"], "name": values["name"]})
     return {"rule_id": rule_id, **values, "updated_at": now.isoformat()}
 
 
@@ -326,6 +332,9 @@ def delete_analytics_alert_rule(rule_id: str, request: Request, user=Depends(own
             "DELETE FROM analytics_alert_rule_tenants_by_shard WHERE shard=%s AND tenant_id=%s",
             (tenant_id.int % ALERT_SHARDS, tenant_id),
         )
+    now = datetime.now(timezone.utc)
+    _write_alert_audit(session, tenant_id, _report_month(now), now, "rule_deleted", rule_id=rid,
+                       actor_id=UUID(user["user_id"]), status="deleted")
     return {"rule_id": rule_id, "deleted": True}
 
 
@@ -691,6 +700,9 @@ def _change_alert_status(event_id, request, user, new_status):
             "AND occurred_at=%s AND event_id=%s",
             (new_status, actor_id, now, tenant_id, lookup.event_month, lookup.occurred_at, event_uuid),
         )
+    _write_alert_audit(session, tenant_id, lookup.event_month, now, new_status,
+                       event_id=event_uuid, rule_id=getattr(event, "rule_id", None),
+                       actor_id=actor_id, status=new_status)
     escalation_at = getattr(event, "escalation_at", None)
     if escalation_at is not None:
         session.execute(
@@ -829,23 +841,33 @@ def _emit_alert(
     escalation_after = rule.get("escalation_after_seconds")
     escalation_at = now + timedelta(seconds=int(escalation_after)) if escalation_after else None
     escalation_user_ids = rule.get("escalation_user_ids") or []
+    ack_sla_seconds = int(rule.get("ack_sla_seconds") or DEFAULT_ACK_SLA_SECONDS)
+    resolution_sla_seconds = int(rule.get("resolution_sla_seconds") or DEFAULT_RESOLUTION_SLA_SECONDS)
     event_month = _report_month(now)
     session.execute(
         "INSERT INTO analytics_alert_events_by_tenant_month "
         "(tenant_id,event_month,occurred_at,event_id,rule_id,rule_name,alert_type,severity,"
         "title,body,fingerprint,observed_value,threshold_value,delivery_channels,status,acknowledged_by,"
-        "acknowledged_at,resolved_by,resolved_at,escalation_at,escalation_recipients_json,escalated_at,escalation_channels) "
-        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+        "acknowledged_at,resolved_by,resolved_at,escalation_at,escalation_recipients_json,escalated_at,escalation_channels,"
+        "ack_sla_seconds,resolution_sla_seconds) "
+        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
         (tenant_id, event_month, now, event_id, rule_id, rule["name"],
          rule["alert_type"], severity, title[:160], body[:2000], fingerprint,
          str(observed_value) if observed_value is not None else None,
          str(threshold_value) if threshold_value is not None else None, channels,
-         "open", None, None, None, None, escalation_at, json.dumps(escalation_user_ids), None, None),
+         "open", None, None, None, None, escalation_at, json.dumps(escalation_user_ids), None, None,
+          ack_sla_seconds, resolution_sla_seconds),
     )
     session.execute(
         "INSERT INTO analytics_alert_event_lookup_by_tenant (tenant_id,event_id,event_month,occurred_at) "
         "VALUES (%s,%s,%s,%s)", (tenant_id, event_id, event_month, now),
     )
+    _write_alert_audit(session, tenant_id, event_month, now, "alert_created", event_id=event_id,
+                       rule_id=rule_id, status="open",
+                       details={"alert_type": rule["alert_type"], "severity": severity,
+                                "ack_sla_seconds": ack_sla_seconds,
+                                "resolution_sla_seconds": resolution_sla_seconds,
+                                "escalation_scheduled": escalation_at is not None})
     if escalation_at is not None:
         session.execute(
             "INSERT INTO analytics_alert_escalations_by_shard "
@@ -1018,6 +1040,12 @@ def process_due_alert_escalations_once(session, now=None, limit=100):
                     "UPDATE analytics_alert_events_by_tenant_month SET escalated_at=%s,escalation_channels=%s "
                     "WHERE tenant_id=%s AND event_month=%s AND occurred_at=%s AND event_id=%s",
                     (now, channels, due.tenant_id, due.event_month, due.occurred_at, due.event_id),
+                )
+                _write_alert_audit(
+                    session, due.tenant_id, due.event_month, now, "escalated",
+                    event_id=due.event_id, status="open",
+                    details={"scheduled_at": due.escalation_at.isoformat(),
+                             "dispatch_delay_seconds": delay, "delivery_channels": channels},
                 )
                 session.execute(
                     "DELETE FROM analytics_alert_escalations_by_shard WHERE shard=%s AND escalation_at=%s AND event_id=%s",
