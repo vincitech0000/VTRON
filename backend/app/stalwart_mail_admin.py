@@ -447,7 +447,7 @@ def create_mailbox(body: MailboxInput, request: FastAPIRequest, user=Depends(own
             "INSERT INTO mailboxes_by_tenant "
             "(tenant_id,mailbox_id,email,domain_name,stalwart_account_id,display_name,quota_bytes,status,created_at,updated_at) "
             "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
-            (tenant_id, mailbox_id, email, domain_name, None, body.display_name, body.quota_bytes, status, now, now),
+            (tenant_id, mailbox_id, email, domain_name, None, body.display_name, body.quota_bytes, "provisioning", now, now),
         )
     else:
         existing_claim = _mailbox_claim(session, email)
