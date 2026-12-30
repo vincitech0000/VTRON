@@ -114,9 +114,18 @@ def run_workflow(workflow_id:str,request:Request,payload:dict|None=None,user=Dep
     row=s.execute("SELECT status,version FROM workflows_by_tenant WHERE tenant_id=%s AND workflow_id=%s",(tid,wid)).one()
     if not row: raise HTTPException(404,"Workflow not found")
     if row.status!="published": raise HTTPException(409,"Only published workflows can run")
-    run_id=uuid1(); now=datetime.now(timezone.utc)
-    s.execute("INSERT INTO workflow_runs_by_workflow (tenant_id,workflow_id,run_id,status,trigger_source,payload_json,workflow_version,started_at,finished_at,error_text) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",(tid,wid,run_id,"queued","manual",json.dumps(payload or {}),row.version,now,None,None))
-    return {"run_id":str(run_id),"workflow_id":workflow_id,"status":"queued","message":"Execution queued. A workflow worker must be deployed to execute steps."}
+    producer=getattr(request.app.state,"kafka_producer",None)
+    if producer is None:
+        raise HTTPException(503,"Kafka workflow queue is not configured")
+    run_id=uuid1(); now=datetime.now(timezone.utc); run_payload=payload or {}
+    s.execute("INSERT INTO workflow_runs_by_workflow (tenant_id,workflow_id,run_id,status,trigger_source,payload_json,workflow_version,started_at,finished_at,error_text) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",(tid,wid,run_id,"queued","manual",json.dumps(run_payload),row.version,now,None,None))
+    event={"kind":"manual_run","tenant_id":str(tid),"workflow_id":str(wid),"run_id":str(run_id),"workflow_version":row.version,"payload":run_payload,"actor_id":user["user_id"]}
+    try:
+        producer.send("vytron.workflow.events",key=str(run_id),value=event).get(timeout=10)
+    except Exception as exc:
+        s.execute("UPDATE workflow_runs_by_workflow SET status=%s,finished_at=%s,error_text=%s WHERE tenant_id=%s AND workflow_id=%s AND run_id=%s",("failed",datetime.now(timezone.utc),"Kafka publish failed",tid,wid,run_id))
+        raise HTTPException(503,"Could not publish workflow run to Kafka") from exc
+    return {"run_id":str(run_id),"workflow_id":workflow_id,"status":"queued","message":"Workflow run published to Kafka."}
 
 @router.get("/workflows/{workflow_id}/runs")
 def list_workflow_runs(workflow_id:str,request:Request,user=Depends(current_user)):
