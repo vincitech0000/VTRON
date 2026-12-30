@@ -84,6 +84,7 @@ def test_campaign_delivery_operations_returns_stale_callback_and_retry_diagnosti
     assert result["items"][0]["received_at"] == event_time.isoformat()
     assert result["items"][0]["last_error"] == "temporary Cassandra timeout"
     assert result["items"][0]["lease_owner"] == "delivery-worker-2"
+    assert result["items"][0]["retry_after"] is None
     assert all(params[0] == tenant for _query, params in session.calls)
 
 
