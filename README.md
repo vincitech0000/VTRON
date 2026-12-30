@@ -97,7 +97,7 @@ Campaign sender preflight now revalidates active campaign state, dispatch owners
 
 ## VYTRON Mail workspace
 
-- Owner-only Stalwart JMAP webmail client at `/app/mail`: mailbox sign-in, folders, unread counts, message search, plain-text message reading, mark read/unread, flag, move to Trash, compose/send and attachment upload/download.
+- Owner-only Stalwart JMAP webmail client at `/app/mail`: mailbox sign-in, folders, unread counts, message search, plain-text message reading, mark read/unread, flag, move to Trash, compose/send, attachment upload/download and live JMAP EventSource mailbox synchronization.
 - Mailbox login uses the mailbox's own Stalwart credentials, not the VYTRON account password. The API keeps them only inside a short-lived Fernet-encrypted HttpOnly cookie. Every mail API call also checks the VYTRON bearer token and current tenant mailbox mapping.
 - Generate `VYTRON_MAIL_SESSION_KEY` with `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`. Set `VYTRON_MAIL_COOKIE_SECURE=true` under HTTPS; use false only for local HTTP development.
 - Existing Docker installs: after pulling latest main, back up Cassandra and run `docker compose up --force-recreate --no-deps schema-init` to apply the idempotent consolidated schema. New mail client endpoints require no additional Cassandra tables.
