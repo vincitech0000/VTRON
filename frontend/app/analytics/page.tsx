@@ -31,6 +31,10 @@ export default function AnalyticsPage(){
  const [campaignData,setCampaignData]=useState<CampaignDeliveryData|null>(null);
  const [lifecycleData,setLifecycleData]=useState<LifecycleData|null>(null);
  const [lifecycleMonths,setLifecycleMonths]=useState(12);
+ const [startDate,setStartDate]=useState("");
+ const [endDate,setEndDate]=useState("");
+ const [dashboardWidgets,setDashboardWidgets]=useState<string[]>(["workspace_activity","campaign_delivery","customer_lifecycle"]);
+ const [preferencesMessage,setPreferencesMessage]=useState("");
  const [error,setError]=useState("");
  const [campaignError,setCampaignError]=useState("");
  const [lifecycleError,setLifecycleError]=useState("");
@@ -75,6 +79,9 @@ export default function AnalyticsPage(){
  },[token,days,lifecycleMonths]);
  useEffect(()=>{setToken(localStorage.getItem("vytron_token")||"");},[]);
  useEffect(()=>{if(token)void load();},[token,load]);
+ useEffect(()=>{if(!token)return;fetch(API+"/v1/analytics/dashboard-preferences",{headers:{Authorization:"Bearer "+token},cache:"no-store"}).then(r=>r.ok?r.json():null).then(d=>{if(d?.widgets)setDashboardWidgets(d.widgets);}).catch(()=>{});},[token]);
+ const exportCsv=async()=>{if(!token||!startDate||!endDate)return;setPreferencesMessage("");try{const r=await fetch(API+"/v1/analytics/export/overview.csv?start_date="+encodeURIComponent(startDate)+"&end_date="+encodeURIComponent(endDate),{headers:{Authorization:"Bearer "+token}});if(!r.ok){const d=await r.json().catch(()=>({}));throw new Error(d.detail||"CSV export failed.");}const blob=await r.blob();const url=URL.createObjectURL(blob);const a=document.createElement("a");a.href=url;a.download="vytron-workspace-analytics.csv";document.body.appendChild(a);a.click();a.remove();URL.revokeObjectURL(url);}catch(e){setPreferencesMessage(e instanceof Error?e.message:"CSV export failed.");}};
+ const saveDashboard=async()=>{setPreferencesMessage("");try{const r=await fetch(API+"/v1/analytics/dashboard-preferences",{method:"PUT",headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},body:JSON.stringify({widgets:dashboardWidgets})});const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.detail||"Could not save dashboard preferences.");setPreferencesMessage("Dashboard layout saved.");}catch(e){setPreferencesMessage(e instanceof Error?e.message:"Could not save dashboard preferences.");}};
 
  const activityMax=Math.max(1,...(data?.series||[]).flatMap(x=>keys.map(k=>x[k]||0)));
  const deliveryMax=Math.max(1,...(campaignData?.series||[]).flatMap(x=>[x.delivered||0,x.failed||0,x.suppressed||0]));
@@ -83,8 +90,10 @@ export default function AnalyticsPage(){
  return <main className="analytics-page">
   <header className="analytics-head">
    <div><p className="analytics-eyebrow">WORKSPACE INTELLIGENCE</p><h1>Analytics</h1><p>Workspace activity and campaign delivery performance.</p></div>
-   <div className="analytics-controls"><label htmlFor="analytics-days">Date range</label><select id="analytics-days" value={days} onChange={e=>setDays(Number(e.target.value))}><option value={7}>Last 7 days</option><option value={14}>Last 14 days</option><option value={30}>Last 30 days</option></select><button onClick={()=>void load()} disabled={loading||!token}>Refresh</button></div>
+   <div className="analytics-controls"><label htmlFor="analytics-days">Quick range</label><select id="analytics-days" value={days} onChange={e=>setDays(Number(e.target.value))}><option value={7}>Last 7 days</option><option value={14}>Last 14 days</option><option value={30}>Last 30 days</option></select><button onClick={()=>void load()} disabled={loading||!token}>Refresh</button></div>
   </header>
+  <section className="analytics-panel analytics-export-panel"><h2>Custom report export</h2><p>Download workspace activity as CSV for a custom UTC date range (maximum 366 days).</p><div className="analytics-controls"><label>From <input type="date" value={startDate} onChange={e=>setStartDate(e.target.value)}/></label><label>To <input type="date" value={endDate} onChange={e=>setEndDate(e.target.value)}/></label><button onClick={()=>void exportCsv()} disabled={!token||!startDate||!endDate}>Export CSV</button></div></section>
+  <section className="analytics-panel analytics-export-panel"><h2>Dashboard layout</h2><p>Choose which analytics sections appear in this workspace. Saving layout is restricted to the workspace owner.</p><div className="analytics-controls">{[["workspace_activity","Workspace activity"],["campaign_delivery","Campaign delivery"],["customer_lifecycle","Customer lifecycle"]].map(([key,label])=><label key={key}><input type="checkbox" checked={dashboardWidgets.includes(key)} onChange={e=>setDashboardWidgets(current=>e.target.checked?[...current,key]:current.filter(item=>item!==key))}/> {label}</label>)}<button onClick={()=>void saveDashboard()} disabled={!token||dashboardWidgets.length===0}>Save layout</button></div>{preferencesMessage&&<p className="analytics-note">{preferencesMessage}</p>}</section>
   {error&&<p className="analytics-error">{error}</p>}
   {!token&&<p>Sign in to view workspace analytics.</p>}
   {loading&&!data?<p>Loading analytics…</p>:data&&<>
