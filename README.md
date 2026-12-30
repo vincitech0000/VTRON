@@ -93,3 +93,12 @@ Campaign sender preflight now revalidates active campaign state, dispatch owners
 - Stalwart v0.16+ management is integrated through JMAP at `/jmap/`, using a dedicated server-side API key. Mailbox passwords are sent over verified HTTPS and are never stored in VYTRON Cassandra.
 - Apply `database/stalwart_mail_admin.cql` to existing installations after a verified backup. Fresh installations include the tables in `database/schema.cql`.
 - Domain/mailbox deletion and the tenant-facing mailbox UI are not part of this backend provisioning increment. See `docs/STALWART_MAIL_ADMIN.md` for the API and security model and `docs/EMAIL_STALWART.md` for Docker, DNS and transport setup.
+
+
+## VYTRON Mail workspace
+
+- Owner-only Stalwart JMAP webmail client at `/app/mail`: mailbox sign-in, folders, unread counts, message search, plain-text message reading, mark read/unread, flag, move to Trash, compose/send and attachment upload/download.
+- Mailbox login uses the mailbox's own Stalwart credentials, not the VYTRON account password. The API keeps them only inside a short-lived Fernet-encrypted HttpOnly cookie. Every mail API call also checks the VYTRON bearer token and current tenant mailbox mapping.
+- Generate `VYTRON_MAIL_SESSION_KEY` with `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`. Set `VYTRON_MAIL_COOKIE_SECURE=true` under HTTPS; use false only for local HTTP development.
+- Existing Docker installs: after pulling latest main, back up Cassandra and run `docker compose run --rm schema-init` to apply the idempotent consolidated schema. New mail client endpoints require no additional Cassandra tables.
+- See `docs/VYTRON_MAIL_CLIENT.md`, `docs/STALWART_MAIL_ADMIN.md` and `docs/EMAIL_STALWART.md`. Live external Stalwart/DNS/mail delivery still requires deployment-level configuration and acceptance tests.
