@@ -9,7 +9,7 @@ const stamp=(v?:string)=>v?new Date(v).toLocaleString(): "—";
 export default function Customer360Page(){
  const params=useParams<{contactId:string}>(),id=params.contactId;
  const [data,setData]=useState<Profile|null>(null),[notice,setNotice]=useState(""),[loading,setLoading]=useState(true);
- const headers=useCallback(()=>{const token=typeof window!=="undefined"?localStorage.getItem("vytron_token"):null;return token?{Authorization:"Bearer "+token}:{};},[]);
+ const headers=useCallback(():Record<string,string>=>{const token=typeof window!=="undefined"?localStorage.getItem("vytron_token"):null;return token?{Authorization:"Bearer "+token}:{};},[]);
  const load=useCallback(async()=>{setLoading(true);setNotice("");try{const r=await fetch(API+"/v1/contacts/"+id+"/360?limit=100",{headers:headers(),cache:"no-store"});const d=await r.json();if(!r.ok)throw new Error(d.detail||"Could not load customer profile.");setData(d);}catch(e){setNotice(e instanceof Error?e.message:"Could not load customer profile.");}finally{setLoading(false);}},[headers,id]);
  useEffect(()=>{void load();},[load]);
  const c=data?.contact||{};
