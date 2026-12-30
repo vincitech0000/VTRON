@@ -98,6 +98,9 @@ services:
       CASSANDRA_PORT: 9042
       CASSANDRA_KEYSPACE: vytron
       VYTRON_REPORT_STORAGE_DIR: /data/reports
+      STALWART_API_URL: ${STALWART_API_URL:-}
+      STALWART_API_TOKEN: ${STALWART_API_TOKEN:-}
+      STALWART_API_TIMEOUT: ${STALWART_API_TIMEOUT:-12}
     volumes:
       - report_data:/data/reports
     ports:
