@@ -97,6 +97,7 @@ def preview_campaign(campaign_id: str, request: Request, user=Depends(current_us
     if not isinstance(contact_ids, list) or len(contact_ids) > 500:
         raise HTTPException(422, "Preview supports up to 500 explicit contact_ids")
     valid = []
+    ineligible = 0
     for value in contact_ids:
         try:
             contact_id = UUID(str(value))
@@ -106,16 +107,25 @@ def preview_campaign(campaign_id: str, request: Request, user=Depends(current_us
             "SELECT contact_id,full_name,email,phone FROM contacts_by_tenant WHERE tenant_id=%s AND contact_id=%s",
             (tid, contact_id),
         ).one()
-        if contact:
-            valid.append({"contact_id": str(contact.contact_id), "name": contact.full_name, "email": contact.email, "phone": contact.phone})
+        if not contact:
+            continue
+        consent = session.execute(
+            "SELECT consent_status FROM contact_channel_consent_by_contact WHERE tenant_id=%s AND contact_id=%s AND channel=%s",
+            (tid, contact_id, row.channel),
+        ).one()
+        if not consent or consent.consent_status != "granted":
+            ineligible += 1
+            continue
+        valid.append({"contact_id": str(contact.contact_id), "name": contact.full_name, "email": contact.email, "phone": contact.phone})
     return {
         "campaign_id": str(cid),
         "channel": row.channel,
         "recipient_count": len(valid),
+        "ineligible_count": ineligible,
         "recipients": valid,
         "content": json.loads(row.content_json or "{}"),
         "dispatch_ready": False,
-        "notice": "Preview only. No messages have been sent; provider consent checks and a dispatch worker are required before launch.",
+        "notice": "Preview only. Only contacts with explicit consent for this channel are included. No messages have been sent; provider dispatch and delivery webhooks are still required.",
     }
 
 
