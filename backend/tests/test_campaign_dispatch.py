@@ -597,13 +597,14 @@ def test_delivery_event_failure_persists_error_and_bounded_retry_delay():
         SimpleNamespace(applied=True),
         None,
     ])
-    retry_at = defer_delivery_event_claim(
+    deferral = defer_delivery_event_claim(
         session, claim, "temporary projection error", now=now
     )
-    assert retry_at == now + timedelta(seconds=20)
+    assert deferral.retry_at == now + timedelta(seconds=20)
+    assert deferral.terminal is False
     assert "SET lease_until=%s,worker_id=%s" in session.calls[0][0]
     assert "IF lease_token=%s" in session.calls[0][0]
-    assert session.calls[0][1][0] == retry_at
+    assert session.calls[0][1][0] == deferral.retry_at
     assert session.calls[0][1][1] is None
     assert "SET attempts=%s,last_error=%s" in session.calls[1][0]
 
