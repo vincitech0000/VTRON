@@ -602,3 +602,89 @@ def test_delivery_event_failure_persists_error_and_bounded_retry_delay():
     assert session.calls[0][1][0] == retry_at
     assert session.calls[0][1][1] is None
     assert "SET attempts=%s,last_error=%s" in session.calls[1][0]
+
+
+from app.campaign_dispatch import prepare_delivery_event_processing_record
+
+
+def test_prepare_delivery_event_reserves_pending_ledger_and_history_once(monkeypatch):
+    from app import campaign_dispatch
+
+    class FakeBatch:
+        def __init__(self):
+            self.statements = []
+        def add(self, query, params):
+            self.statements.append((query, params))
+
+    monkeypatch.setattr(campaign_dispatch, "BatchStatement", FakeBatch)
+    tenant, campaign, dispatch = uuid4(), uuid4(), uuid4()
+    received_at = datetime(2026, 12, 30, 12, 0, tzinfo=timezone.utc)
+    payload = {
+        "tenant_id": str(tenant),
+        "campaign_id": str(campaign),
+        "provider": "resend",
+        "provider_event_id": "svix-event-1",
+        "provider_message_id": "re-message-1",
+        "delivery_event_type": "email.delivered",
+        "occurred_at": (received_at - timedelta(minutes=1)).isoformat(),
+        "received_at": received_at.isoformat(),
+        "raw_payload": {},
+    }
+    session = Session([
+        SimpleNamespace(dispatch_id=dispatch, campaign_id=campaign),
+        None,
+        SimpleNamespace(applied=True),
+        SimpleNamespace(processed=False),
+    ])
+    result = prepare_delivery_event_processing_record(session, payload)
+    assert result == {
+        "tenant_id": tenant,
+        "dispatch_id": dispatch,
+        "provider_event_id": "svix-event-1",
+        "processed": False,
+        "campaign_id": campaign,
+    }
+    batch = session.calls[2][0]
+    assert len(batch.statements) == 2
+    assert "IF NOT EXISTS" in batch.statements[0][0]
+    assert "campaign_delivery_events_by_dispatch" in batch.statements[1][0]
+    assert batch.statements[0][1][6] == received_at
+
+
+def test_prepare_delivery_event_does_not_append_duplicate_history(monkeypatch):
+    from app import campaign_dispatch
+
+    monkeypatch.setattr(
+        campaign_dispatch, "BatchStatement",
+        lambda: pytest.fail("processed event must not be re-enqueued"),
+    )
+    tenant, campaign, dispatch = uuid4(), uuid4(), uuid4()
+    payload = {
+        "tenant_id": str(tenant), "provider": "resend",
+        "provider_event_id": "svix-event-2",
+        "provider_message_id": "re-message-2",
+        "delivery_event_type": "email.delivered",
+        "occurred_at": datetime.now(timezone.utc).isoformat(),
+    }
+    session = Session([
+        SimpleNamespace(dispatch_id=dispatch, campaign_id=campaign),
+        SimpleNamespace(processed=True),
+    ])
+    result = prepare_delivery_event_processing_record(session, payload)
+    assert result["processed"] is True
+    assert len(session.calls) == 2
+
+
+def test_prepare_delivery_event_ignores_provider_message_outside_vytron():
+    payload = {
+        "tenant_id": str(uuid4()), "provider": "resend",
+        "provider_event_id": "external-event",
+        "provider_message_id": "external-message",
+        "delivery_event_type": "email.delivered",
+        "occurred_at": datetime.now(timezone.utc).isoformat(),
+    }
+    session = Session([None])
+    result = prepare_delivery_event_processing_record(session, payload)
+    assert result["unmatched"] is True
+    assert result["processed"] is True
+    assert len(session.calls) == 1
