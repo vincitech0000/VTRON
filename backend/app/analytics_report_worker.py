@@ -33,7 +33,7 @@ def send_report_email(recipients, report_name, report_type, start, end, pdf_byte
     message = EmailMessage()
     message["Subject"] = f"VYTRON report: {report_name}"
     message["From"] = sender
-    message["To"] = sender
+    message["To"] = "undisclosed-recipients:;"
     message["Bcc"] = ", ".join(recipients)
     message.set_content(
         f"Your scheduled VYTRON {report_type.replace('_', ' ')} report is attached. "
