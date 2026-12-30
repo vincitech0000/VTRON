@@ -299,3 +299,14 @@ The worker exits without connecting to external services when the enable flag
 is false. Do not enable it on production data until provider credentials,
 domain verification, webhook verification and Cassandra/Kafka recovery have
 been tested.
+
+
+### Outbox-to-ledger recovery
+
+The sender consumer can repair tenant dispatch projections from the canonical
+queued outbox event when a process exits after the idempotency/outbox LWT but
+before both ledger projection inserts finish. It validates the tenant,
+campaign, contact, channel and deterministic idempotency key, confirms the
+campaign belongs to the same tenant and channel, and recreates both query
+projections with `IF NOT EXISTS`. Existing progress is never reset. Invalid
+or incomplete events are ignored and never sent.
