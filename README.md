@@ -44,7 +44,7 @@ UPI payment API: Owner `PUT/GET/DELETE /v1/billing/upi/settings`, authenticated 
 Inbox API: `GET/POST /v1/inbox/conversations`, `GET/PATCH /v1/inbox/conversations/{id}`, `GET/POST /v1/inbox/conversations/{id}/messages`. Conversation list queries use a `bucket=YYYY-MM` month and optional `status` filter. Message history is partitioned by tenant and conversation. Provider delivery, inbound webhooks and attachments are not yet connected.
 
 ## Not production-certified / remaining
-Remaining production work includes channel provider callbacks and outbound dispatch, dynamic campaign segments, operator-facing workflow dead-letter/retry controls, immutable workflow version snapshots, scheduled/overdue workflow triggers, notification center UI, complete deal/task frontend workflows, rate limiting, token refresh/revocation, invitations and full RBAC, Redis/MinIO integration, observability, backups/restore drills, TLS and production Cassandra NetworkTopologyStrategy. Meta/Telegram/email provider credentials and approvals are external prerequisites. Dev Compose uses SimpleStrategy/RF=1; never expose it publicly or use it for production records.
+Remaining production work includes channel provider callbacks and outbound dispatch, dynamic campaign segments, operator-facing workflow dead-letter/retry controls, immutable workflow version snapshots, scheduled/overdue workflow triggers, complete deal/task frontend workflows, rate limiting, token refresh/revocation, invitations and full RBAC, Redis/MinIO integration, observability, backups/restore drills, TLS and production Cassandra NetworkTopologyStrategy. Meta/Telegram/email provider credentials and approvals are external prerequisites. Dev Compose uses SimpleStrategy/RF=1; never expose it publicly or use it for production records.
 
 ## VYTRON brand assets
 
@@ -55,13 +55,15 @@ Remaining production work includes channel provider callbacks and outbound dispa
 The PNG assets are also served by the Next.js frontend at `/app/images/vytron-hero.png` and `/app/images/vytron-brand-lockup.png`.
 
 
-Campaign Studio: `/app/campaigns` supports draft creation, preview of up to 500 explicit contact IDs, schedule, pause and resume. It does not dispatch messages. Launch returns HTTP 503 until channel consent, approved provider adapters, idempotent queueing and delivery webhooks are implemented. Audience segments and per-channel consent management are pending.
+Campaign Studio: `/app/campaigns` supports draft creation, preview of up to 500 explicit contact IDs, schedule, pause and resume. It does not dispatch messages. Launch returns HTTP 503 until approved provider adapters, dispatch-time consent rechecks, idempotent queueing and delivery webhooks are implemented. Dynamic audience segments and template eligibility are pending.
 
 Local AI: set `OLLAMA_BASE_URL=http://host.docker.internal:11434` and `OLLAMA_MODEL=qwen2.5:7b` for Docker Desktop with Ollama running on the Windows host. The endpoint only permits local Ollama hostnames, and reply suggestions are never sent automatically.
 
 
 Analytics: `GET /v1/analytics/overview?days=7` returns tenant-scoped daily event counts for contacts, deals, tasks, inbox conversations/messages and campaigns. The dashboard is available from Reports at `/app/analytics`. Historical events before instrumentation are not inferred. Existing installations must apply `database/analytics.cql` before using analytics.
 
+
+Notifications: `/app/notifications` lists workflow-generated in-app notifications and allows users to mark them read. API: `GET /v1/notifications` and `POST /v1/notifications/{notification_id}/read`.
 
 Consent API: `GET /v1/contacts/{contact_id}/consent` and `PUT /v1/contacts/{contact_id}/consent` with `{channel,status,source}`. Status is `granted`, `denied`, `withdrawn` or `unknown`. Existing installations must apply `database/consent.cql`. Campaign previews include only contacts with explicit `granted` consent for the selected channel.
 
