@@ -16,6 +16,7 @@ from .ai import router as ai_router
 from .analytics import router as analytics_router
 from .consent import router as consent_router
 from .notifications import router as notifications_router
+from .campaign_webhooks import router as campaign_webhooks_router
 
 cluster = None
 
@@ -52,6 +53,7 @@ app.include_router(analytics_router, prefix="/v1")
 app.include_router(ai_router, prefix="/v1")
 app.include_router(campaigns_router, prefix="/v1")
 app.include_router(campaign_provider_config_router, prefix="/v1")
+app.include_router(campaign_webhooks_router, prefix="/v1")
 app.include_router(segments_router, prefix="/v1")
 app.include_router(customer360_router, prefix="/v1")
 app.include_router(resources_router, prefix="/v1")
