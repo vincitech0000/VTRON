@@ -66,7 +66,18 @@ export default function InboxPage() {
       await load(selected.conversation_id);
     } catch(e) { setNotice(e instanceof Error ? e.message : "Update failed."); }
   };
-  const suggestReply = async () => {\n    if(!selected) return;\n    setSuggesting(true); setSuggestion(""); setNotice("");\n    try {\n      const r=await fetch(API+"/v1/ai/reply-suggestion",{method:"POST",headers:headers(),body:JSON.stringify({conversation_id:selected.conversation_id,tone:"friendly and professional"})});\n      const data=await r.json(); if(!r.ok) throw new Error(data.detail || "AI suggestion failed.");\n      setSuggestion(data.suggestion || "");\n    } catch(e) { setNotice(e instanceof Error ? e.message : "AI suggestion failed."); }\n    finally { setSuggesting(false); }\n  };\n\n  const sendNote = async () => {
+  const suggestReply = async () => {
+    if(!selected) return;
+    setSuggesting(true); setSuggestion(""); setNotice("");
+    try {
+      const r=await fetch(API+"/v1/ai/reply-suggestion",{method:"POST",headers:headers(),body:JSON.stringify({conversation_id:selected.conversation_id,tone:"friendly and professional"})});
+      const data=await r.json(); if(!r.ok) throw new Error(data.detail || "AI suggestion failed.");
+      setSuggestion(data.suggestion || "");
+    } catch(e) { setNotice(e instanceof Error ? e.message : "AI suggestion failed."); }
+    finally { setSuggesting(false); }
+  };
+
+  const sendNote = async () => {
     if(!selected || !draft.trim()) return;
     setSending(true); setNotice("");
     try {
@@ -98,7 +109,8 @@ export default function InboxPage() {
           <div className="vy-messages">
             {messages.length===0 ? <div className="vy-empty"><MessageSquare size={22}/>No messages in this conversation.</div> : messages.map(m=><article key={m.message_id} className={"vy-message "+m.direction}><div className="vy-message-kind">{m.direction==="internal"?"Internal team note":m.direction==="inbound"?"Customer":"Outbound record"}</div><p>{m.content}</p><time>{stamp(m.created_at)}{m.direction==="outbound" && m.delivery_status==="not_dispatched" ? " · Not sent (provider not connected)" : ""}</time></article>)}
           </div>
-          {suggestion && <div className="vy-ai-suggestion"><div><b>Local AI reply suggestion</b><span>Generated with Ollama · Not sent</span></div><p>{suggestion}</p><button onClick={()=>void navigator.clipboard.writeText(suggestion)}>Copy suggestion</button></div>}\n          <div className="vy-composer"><div className="vy-internal-label"><Users size={14}/> Internal note · visible to your team only</div><textarea value={draft} onChange={e=>setDraft(e.target.value)} placeholder="Write an internal note for your team…" rows={3}/><div className="vy-composer-foot"><span>Customer delivery is disabled until a channel provider is configured.</span><button disabled={sending || !draft.trim()} onClick={()=>void sendNote()}>{sending?<Loader2 className="spin" size={15}/>:<Send size={15}/>} Add note</button></div></div>
+          {suggestion && <div className="vy-ai-suggestion"><div><b>Local AI reply suggestion</b><span>Generated with Ollama · Not sent</span></div><p>{suggestion}</p><button onClick={()=>void navigator.clipboard.writeText(suggestion)}>Copy suggestion</button></div>}
+          <div className="vy-composer"><div className="vy-internal-label"><Users size={14}/> Internal note · visible to your team only</div><textarea value={draft} onChange={e=>setDraft(e.target.value)} placeholder="Write an internal note for your team…" rows={3}/><div className="vy-composer-foot"><span>Customer delivery is disabled until a channel provider is configured.</span><button disabled={sending || !draft.trim()} onClick={()=>void sendNote()}>{sending?<Loader2 className="spin" size={15}/>:<Send size={15}/>} Add note</button></div></div>
         </> : <div className="vy-empty vy-no-selection"><Inbox size={30}/><b>Select a conversation</b><span>Choose a customer conversation to view its history and collaborate.</span></div>}
       </section>
     </section>
