@@ -368,3 +368,20 @@ def test_retry_scheduler_rejects_permanent_errors_and_exhausted_attempts():
     with pytest.raises(DispatchBlocked):
         schedule_dispatch_retry(session, uuid4(), uuid4(), uuid4(), 6, "timeout")
     assert session.calls == []
+
+
+@pytest.mark.parametrize(
+    "event_type,target_status",
+    [
+        ("email.sent", "sent"),
+        ("email.delivery_delayed", "sent"),
+        ("email.delivered", "delivered"),
+        ("email.opened", "delivered"),
+        ("email.bounced", "failed"),
+        ("email.failed", "failed"),
+        ("email.suppressed", "suppressed"),
+    ],
+)
+def test_resend_delivery_event_types_map_to_monotonic_statuses(event_type, target_status):
+    from app.campaign_dispatch import DELIVERY_EVENT_STATUS
+    assert DELIVERY_EVENT_STATUS[event_type] == target_status
