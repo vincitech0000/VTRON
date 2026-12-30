@@ -1047,7 +1047,7 @@ def claim_delivery_replay_request(
     current_time = _delivery_utc(now or datetime.now(timezone.utc))
     row = session.execute(
         "SELECT tenant_id,campaign_id,dispatch_id,provider_event_id,payload_json,requested_by,"
-        "reason,worker_id,lease_token,lease_until,attempts "
+        "reason,requested_at,worker_id,lease_token,lease_until,attempts "
         "FROM campaign_delivery_replay_requests_by_shard WHERE shard=%s AND replay_id=%s",
         (shard, replay_id),
     ).one()
