@@ -136,7 +136,8 @@ def test_process_event_records_failure_and_defers_callback(monkeypatch):
     deferred = []
     monkeypatch.setattr(
         campaign_delivery_worker, "defer_delivery_event_claim",
-        lambda _session, actual, error: deferred.append((actual, error)) or retry_at,
+        lambda _session, actual, error: deferred.append((actual, error))
+        or SimpleNamespace(retry_at=retry_at, terminal=False),
     )
     result = campaign_delivery_worker.process_event(
         None, {"event_type": "campaign.delivery.webhook.received"}, "worker-a"
@@ -200,4 +201,4 @@ def test_process_event_stops_retrying_after_terminal_failure(monkeypatch):
         None, {"event_type": "campaign.delivery.webhook.received"}, "worker-a"
     )
     assert result["terminal"] is True
-    assert result["busy"] is not True
+    assert "busy" not in result
