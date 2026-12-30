@@ -1,8 +1,8 @@
-"""Fail-closed preflight for a single reserved campaign dispatch.
+"""Fail-closed preflight and guarded execution for campaign dispatches.
 
-This module prepares an immutable provider request but deliberately does not
-call a provider. A real sender must add provider-side idempotency and a
-lease-backed send claim before enabling external side effects.
+External sends require an active lease, fresh tenant-scoped eligibility checks,
+and an adapter that provides provider-side idempotency. No API route or worker
+invokes the guarded sender until campaign launch is explicitly enabled.
 """
 import json
 from dataclasses import dataclass
@@ -196,8 +196,14 @@ def _mark_dispatch_provider_accepted(
         if not (
             existing
             and str(existing.status or "").casefold() in {"sent", "delivered", "failed"}
-            and existing.provider == prepared.provider
-            and existing.provider_message_id == message_id
+            and (
+                not getattr(existing, "provider", None)
+                or existing.provider == prepared.provider
+            )
+            and (
+                not getattr(existing, "provider_message_id", None)
+                or existing.provider_message_id == message_id
+            )
         ):
             raise DispatchBlocked("Dispatch state changed before provider acceptance was recorded")
 
