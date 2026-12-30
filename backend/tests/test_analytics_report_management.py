@@ -1,4 +1,4 @@
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -95,7 +95,7 @@ def test_report_download_history_is_tenant_scoped_and_bounded():
     row = SimpleNamespace(
         download_id=uuid4(), report_type="overview", period_start=date(2026, 12, 1),
         period_end=date(2026, 12, 2), file_name="report.pdf", file_size_bytes=1234,
-        actor_id=uuid4(), downloaded_at=downloaded,
+        actor_id=uuid4(), downloaded_at=downloaded, expires_at=downloaded + timedelta(days=30),
     )
     session = ManagementSession(rows=[row])
     result = analytics.list_analytics_report_downloads(
