@@ -32,12 +32,13 @@ Acceptance: a repeatable backfill produces the same profile cards after multiple
 Acceptance: preview counts only eligible, consented recipients; a duplicate queue event cannot send twice; launch is enabled only when the selected provider and webhook are configured.
 
 ### Phase 3 — Workflow execution engine
-- [ ] Add Cassandra outbox and Kafka event publication.
-- [ ] Add a separate worker container and durable run/step state.
-- [ ] Implement create_task, add_tag, send_notification, wait and nested conditions.
-- [ ] Add retries, dead-letter handling, leases, idempotency and execution logs.
-- [ ] Emit supported domain events from contacts, inbox, deals, tasks and campaigns.
-- [ ] Add pause/resume/cancel and version snapshots.
+- [x] Add Cassandra outbox and Kafka event publication.
+- [x] Add a separate worker container and durable run/step state.
+- [x] Implement create_task, add_tag, send_notification, wait and nested conditions.
+- [x] Add bounded retries, idempotent task/notification actions and execution history.
+- [ ] Add operator-facing dead-letter handling, worker leases and retry controls.
+- [x] Emit supported domain events from contacts, inbox conversations and deal stage changes.
+- [ ] Add pause/resume/cancel and immutable workflow version snapshots.
 
 Acceptance: a worker restart resumes without silently losing a run; each step is idempotent; waits survive process restarts; failures are visible and retryable.
 
