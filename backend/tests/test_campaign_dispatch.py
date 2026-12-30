@@ -385,3 +385,65 @@ def test_retry_scheduler_rejects_permanent_errors_and_exhausted_attempts():
 def test_resend_delivery_event_types_map_to_monotonic_statuses(event_type, target_status):
     from app.campaign_dispatch import DELIVERY_EVENT_STATUS
     assert DELIVERY_EVENT_STATUS[event_type] == target_status
+
+
+from app.campaign_dispatch import withdraw_email_consent_for_complaint
+
+
+def test_resend_complaint_withdraws_previously_granted_email_consent():
+    tenant, contact = uuid4(), uuid4()
+    complaint_at = datetime(2026, 12, 30, 12, 0, tzinfo=timezone.utc)
+    prior_update = complaint_at - timedelta(days=1)
+    session = Session([
+        SimpleNamespace(consent_status="granted", updated_at=prior_update),
+        SimpleNamespace(applied=True),
+    ])
+    assert withdraw_email_consent_for_complaint(
+        session, tenant, contact, complaint_at
+    ) is True
+    query, params = session.calls[1]
+    assert "IF consent_status=%s AND updated_at=%s" in query
+    assert params[0:4] == (
+        "withdrawn", "resend_webhook_complaint", complaint_at, complaint_at
+    )
+    assert params[-2:] == ("granted", prior_update)
+
+
+def test_delayed_resend_complaint_does_not_overwrite_newer_manual_reconsent():
+    tenant, contact = uuid4(), uuid4()
+    complaint_at = datetime(2026, 12, 30, 12, 0, tzinfo=timezone.utc)
+    later_manual_grant = complaint_at + timedelta(hours=2)
+    session = Session([
+        SimpleNamespace(consent_status="granted", updated_at=later_manual_grant),
+    ])
+    assert withdraw_email_consent_for_complaint(
+        session, tenant, contact, complaint_at
+    ) is False
+    assert len(session.calls) == 1
+
+
+def test_resend_complaint_inserts_withdrawn_consent_when_no_row_exists():
+    tenant, contact = uuid4(), uuid4()
+    complaint_at = datetime(2026, 12, 30, 12, 0, tzinfo=timezone.utc)
+    session = Session([None, SimpleNamespace(applied=True)])
+    assert withdraw_email_consent_for_complaint(
+        session, tenant, contact, complaint_at
+    ) is True
+    query, params = session.calls[1]
+    assert "IF NOT EXISTS" in query
+    assert params[0:5] == (
+        tenant, contact, "email", "withdrawn", "resend_webhook_complaint"
+    )
+
+
+def test_complaint_does_not_change_already_withdrawn_or_denied_consent():
+    tenant, contact = uuid4(), uuid4()
+    complaint_at = datetime(2026, 12, 30, 12, 0, tzinfo=timezone.utc)
+    for status in ("withdrawn", "denied", "unknown"):
+        session = Session([SimpleNamespace(
+            consent_status=status, updated_at=complaint_at - timedelta(days=1)
+        )])
+        assert withdraw_email_consent_for_complaint(
+            session, tenant, contact, complaint_at
+        ) is False
+        assert len(session.calls) == 1
