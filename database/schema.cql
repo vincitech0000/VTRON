@@ -46,6 +46,15 @@ CREATE TABLE IF NOT EXISTS vytron.conversations_by_contact (tenant_id uuid, cont
 CREATE TABLE IF NOT EXISTS vytron.customer_activity_by_contact (tenant_id uuid, contact_id uuid, event_id timeuuid, occurred_at timestamp, event_type text, title text, description text, resource_type text, resource_id uuid, actor_id uuid, PRIMARY KEY ((tenant_id, contact_id), event_id)) WITH CLUSTERING ORDER BY (event_id DESC);
 
 
+-- Tenant/month-partitioned customer lifecycle facts for funnels, cohorts and segments.
+CREATE TABLE IF NOT EXISTS vytron.customer_lifecycle_events_by_tenant_month (
+  tenant_id uuid, event_month date, event_type text, event_id uuid,
+  occurred_at timestamp, contact_id uuid, cohort_month date,
+  resource_type text, resource_id uuid, segment_ids set<uuid>,
+  PRIMARY KEY ((tenant_id, event_month, event_type), event_id)
+);
+
+
 -- Idempotent tenant/day analytics event ledger; event IDs are deterministic UUIDs.
 CREATE TABLE IF NOT EXISTS vytron.analytics_events_by_tenant_day (
   tenant_id uuid, metric_day date, metric text, event_id uuid,
