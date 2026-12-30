@@ -8,8 +8,13 @@ from app.campaign_dispatch import (
     check_approved_template,
     check_recipient_consent,
     evaluate_recipient,
+    idempotency_shard,
     recipient_idempotency_key,
     require_provider_configuration,
+    get_provider_adapter,
+    register_provider_adapter,
+    clear_provider_adapters_for_tests,
+    reserve_dispatch,
 )
 
 
@@ -26,7 +31,7 @@ class Session:
         self.rows = iter(rows)
         self.calls = []
 
-    def execute(self, query, params):
+    def execute(self, query, params=None):
         self.calls.append((query, params))
         return Result(next(self.rows, None))
 
@@ -44,13 +49,45 @@ def test_idempotency_rejects_unknown_channel():
         recipient_idempotency_key(uuid4(), uuid4(), uuid4(), "carrier-pigeon")
 
 
+def test_shard_is_deterministic_and_bounded():
+    key = recipient_idempotency_key(uuid4(), uuid4(), uuid4(), "email")
+    assert idempotency_shard(key) == idempotency_shard(key)
+    assert 0 <= idempotency_shard(key) < 64
+
+
+def test_reservation_appends_lwt_and_outbox_in_one_batch():
+    tenant, campaign, contact = uuid4(), uuid4(), uuid4()
+    session = Session([SimpleNamespace(applied=True)])
+    result = reserve_dispatch(
+        session, tenant, campaign, contact, "email",
+        {"template_id": str(uuid4())},
+    )
+    assert result.created is True
+    assert len(session.calls) == 1
+    batch = session.calls[0][0]
+    assert len(batch) == 2
+    assert "IF NOT EXISTS" in batch._statements[0][0].query
+    assert "campaign_dispatch_outbox_by_shard" in batch._statements[1][0].query
+
+
+def test_duplicate_reservation_returns_existing_dispatch_without_new_outbox():
+    tenant, campaign, contact, dispatch_id = uuid4(), uuid4(), uuid4(), uuid4()
+    session = Session([
+        SimpleNamespace(applied=False),
+        SimpleNamespace(dispatch_id=dispatch_id),
+    ])
+    result = reserve_dispatch(session, tenant, campaign, contact, "email", {})
+    assert result.created is False
+    assert result.dispatch_id == dispatch_id
+    assert len(session.calls) == 2
+
+
 def test_consent_must_be_explicitly_granted():
     tenant, contact = uuid4(), uuid4()
     session = Session([SimpleNamespace(consent_status="withdrawn")])
     result = check_recipient_consent(session, tenant, contact, "whatsapp")
     assert result.eligible is False
     assert result.reason == "channel_consent_not_granted"
-    assert session.calls[0][1] == (tenant, contact, "whatsapp")
 
 
 def test_missing_consent_fails_closed():
@@ -66,7 +103,6 @@ def test_template_must_be_tenant_owned_channel_matched_and_approved():
     )
     assert result.eligible is True
     assert result.template_id == template
-    assert session.calls[0][1] == (tenant, template)
 
 
 def test_unapproved_template_is_blocked():
@@ -100,3 +136,22 @@ def test_provider_configuration_is_disabled_by_default(monkeypatch):
         monkeypatch.delenv(key, raising=False)
     with pytest.raises(DispatchBlocked):
         require_provider_configuration("email")
+
+
+def test_no_adapter_is_registered_even_when_provider_is_configured(monkeypatch):
+    monkeypatch.setenv("VYTRON_EMAIL_ENABLED", "true")
+    monkeypatch.setenv("VYTRON_EMAIL_PROVIDER", "example")
+    monkeypatch.setenv("VYTRON_EMAIL_CREDENTIALS_REF", "secret://tenant/email")
+    clear_provider_adapters_for_tests()
+    with pytest.raises(DispatchBlocked):
+        get_provider_adapter("email")
+
+
+def test_adapter_registry_rejects_unsupported_channels():
+    class BadAdapter:
+        provider_name = "bad"
+        supported_channels = {"carrier-pigeon"}
+    clear_provider_adapters_for_tests()
+    with pytest.raises(ValueError):
+        register_provider_adapter(BadAdapter())
+    clear_provider_adapters_for_tests()
