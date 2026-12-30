@@ -15,6 +15,7 @@ from typing import Any, Protocol
 from uuid import UUID, uuid1, uuid4
 
 from cassandra.query import BatchStatement
+from .telemetry import record_campaign_delivery_event
 
 
 SUPPORTED_CHANNELS = {"whatsapp", "telegram", "email", "sms"}
@@ -865,7 +866,7 @@ def apply_verified_delivery_event(
             return {"applied": False, "duplicate": True, "dispatch_id": str(dispatch_id)}
 
     row = session.execute(
-        "SELECT status,contact_id FROM campaign_dispatch_by_id WHERE tenant_id=%s AND dispatch_id=%s",
+        "SELECT status,contact_id,channel FROM campaign_dispatch_by_id WHERE tenant_id=%s AND dispatch_id=%s",
         (tenant_id, dispatch_id),
     ).one()
     if not row:
@@ -943,6 +944,20 @@ def apply_verified_delivery_event(
             if not current_processing or not current_processing.processed:
                 raise DispatchBlocked("Delivery event processing completion lost its conditional update")
         complete_delivery_event_claim(session, claim)
+
+    if next_status != current and next_status in {"delivered", "failed", "suppressed", "sent"}:
+        raw_payload = payload.get("raw_payload")
+        raw_reason = raw_payload.get("reason") if isinstance(raw_payload, dict) else None
+        record_campaign_delivery_event(
+            session,
+            tenant_id,
+            campaign_id,
+            dispatch_id,
+            getattr(row, "channel", ""),
+            next_status,
+            occurred_at,
+            str(raw_reason or "provider_reported_failure") if next_status == "failed" else None,
+        )
     return {
         "applied": True,
         "duplicate": False,
