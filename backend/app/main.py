@@ -6,6 +6,7 @@ from fastapi import FastAPI, HTTPException
 from .auth import router as auth_router
 from .resources import router as resources_router
 from .inbox import router as inbox_router
+from .workflows import router as workflows_router
 
 cluster = None
 
@@ -34,6 +35,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="VYTRON API", version="0.2.0", description="Multi-tenant customer engagement platform", lifespan=lifespan)
 app.include_router(auth_router, prefix="/v1")
 app.include_router(inbox_router, prefix="/v1")
+app.include_router(workflows_router, prefix="/v1")
 app.include_router(resources_router, prefix="/v1")
 
 @app.get("/")
