@@ -399,6 +399,37 @@ Delivery callback retries are capped at 10 attempts. After the final failed
 attempt, the processing row is marked `terminal=true` with the last error;
 the Kafka offset can then advance, and the callback remains visible in the
 owner diagnostics as `dead_letter`. This avoids an indefinitely failing
-provider callback pinning a Kafka partition. Terminal records are retained
-for manual investigation; this increment does not expose a manual replay
-endpoint.
+provider callback pinning a Kafka partition.
+
+## Owner-controlled dead-letter replay
+
+The incremental migration is
+`database/campaign_delivery_replay.cql`; apply it after
+`database/campaign_delivery_reconciliation.cql`. Fresh installs include the
+replay columns and tables in `database/schema.cql`.
+
+Workspace owners can request a replay through
+`POST /v1/campaigns/{campaign_id}/delivery-replays` with the dispatch ID,
+provider event ID and an optional operator reason. The API rechecks the
+campaign, dispatch and callback under the authenticated tenant, requires the
+event to be terminal and unprocessed, and loads the original normalized
+payload only from VYTRON's verified callback ledger/history. Legacy dead
+letters without a retained payload are rejected rather than reconstructed
+from untrusted client input.
+
+Accepted requests are written to the sharded
+`campaign_delivery_replay_requests_by_shard` queue with the original
+verified payload and an owner audit record in
+`campaign_delivery_replay_history_by_dispatch`. The delivery worker drains
+this queue independently of Kafka offsets. Every replay command has its own
+expiring Cassandra lease; a restarted worker can take over an expired lease.
+The worker reopens a terminal processing row with a conditional update, then
+uses the regular event claim and idempotent delivery projection path. A crash
+after reopening does not lose the command; a crash after applying the callback
+is reconciled as already processed on the next lease.
+
+Replay applies a stored delivery callback only. It does not invoke a provider,
+send a message, retry an outbound campaign or rewind a Kafka offset. Replays
+remain bounded by the existing callback retry policy; another terminal failure
+is visible in Operations and can be reviewed by an owner again. Replay history
+records the requesting owner, reason, requested time and outcome.
