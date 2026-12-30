@@ -62,6 +62,12 @@ def process_event(session, event, worker_id="campaign-delivery-worker"):
             event.get("provider_message_id"),
         )
         return {"ignored": True, "reason": "unmatched_provider_message"}
+    if identity.get("terminal"):
+        return {
+            "applied": False,
+            "terminal": True,
+            "dispatch_id": str(identity["dispatch_id"]),
+        }
     if identity["processed"]:
         return {
             "applied": False,
@@ -80,7 +86,21 @@ def process_event(session, event, worker_id="campaign-delivery-worker"):
     try:
         return apply_verified_delivery_event(session, event, claim=claim)
     except Exception as exc:
-        retry_at = defer_delivery_event_claim(session, claim, str(exc))
+        deferral = defer_delivery_event_claim(session, claim, str(exc))
+        if deferral and deferral.terminal:
+            log.error(
+                "Delivery event %s reached the retry limit after %s attempts: %s",
+                claim.provider_event_id,
+                claim.attempts,
+                str(exc)[:300],
+            )
+            return {
+                "applied": False,
+                "terminal": True,
+                "attempts": claim.attempts,
+                "reason": "retry_limit_exhausted",
+            }
+        retry_at = deferral.retry_at if deferral else None
         log.warning(
             "Delivery event %s deferred until %s after attempt %s: %s",
             claim.provider_event_id,
