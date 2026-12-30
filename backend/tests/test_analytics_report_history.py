@@ -242,3 +242,53 @@ def test_retry_requires_first_day_of_month():
         )
     assert caught.value.status_code == 422
 
+
+
+def test_report_run_history_supports_exact_status_and_trigger_filters():
+    tenant_id = uuid4()
+    started = datetime(2026, 12, 30, 10, tzinfo=timezone.utc)
+    failed = SimpleNamespace(
+        run_id=uuid4(), report_id=uuid4(), report_name="Failed report",
+        report_type="overview", trigger_type="retry", scheduled_for=started,
+        period_start=date(2026, 12, 1), period_end=date(2026, 12, 30),
+        status="failed", attempt_count=2, recipient_count=1, error_code="smtp_delivery",
+        started_at=started, completed_at=started,
+    )
+    sent = SimpleNamespace(**{**failed.__dict__, "run_id": uuid4(), "status": "sent", "trigger_type": "scheduled"})
+    result = list_analytics_report_runs(
+        request(HistorySession([failed, sent])), months=1, limit=20,
+        status="failed", trigger_type="retry",
+        user={"tenant_id": str(tenant_id)},
+    )
+    assert [item["run_id"] for item in result["items"]] == [str(failed.run_id)]
+    assert result["filters"]["status"] == "failed"
+    assert result["filters"]["trigger_type"] == "retry"
+
+
+def test_report_run_history_rejects_invalid_report_id_filter():
+    with pytest.raises(HTTPException) as caught:
+        list_analytics_report_runs(
+            request(HistorySession()), months=1, limit=20,
+            report_id="not-a-uuid", user={"tenant_id": str(uuid4())},
+        )
+    assert caught.value.status_code == 422
+
+
+def test_report_run_csv_export_uses_filtered_tenant_scoped_history():
+    from app.analytics import export_analytics_report_runs_csv
+    tenant_id = uuid4()
+    started = datetime(2026, 12, 30, 10, tzinfo=timezone.utc)
+    run = SimpleNamespace(
+        run_id=uuid4(), report_id=uuid4(), report_name="Weekly, summary",
+        report_type="overview", trigger_type="manual", scheduled_for=started,
+        period_start=date(2026, 12, 1), period_end=date(2026, 12, 30),
+        status="sent", attempt_count=1, recipient_count=2, error_code=None,
+        started_at=started, completed_at=started,
+    )
+    response = export_analytics_report_runs_csv(
+        request(HistorySession([run])), months=1, status="sent",
+        trigger_type="manual", report_id=None,
+        user={"tenant_id": str(tenant_id), "user_id": str(uuid4()), "role": "owner"},
+    )
+    assert response.media_type == "text/csv; charset=utf-8"
+    assert 'filename="vytron-report-execution-history.csv"' in response.headers["content-disposition"]
