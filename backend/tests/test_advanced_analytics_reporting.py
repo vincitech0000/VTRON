@@ -74,7 +74,8 @@ def test_dashboard_preferences_default_and_owner_save_validation():
     query, params = session.calls[-1]
     assert "INSERT INTO analytics_dashboard_preferences_by_tenant" in query
     assert params[0] == tenant
-    assert params[2] == user_id
+    assert params[2] == 7
+    assert params[3] == user_id
 
     with pytest.raises(HTTPException) as caught:
         update_dashboard_preferences(
