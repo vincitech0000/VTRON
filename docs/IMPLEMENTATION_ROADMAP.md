@@ -22,8 +22,9 @@ Acceptance: a repeatable backfill produces the same profile cards after multiple
 - [x] Tenant-scoped campaign drafts, audience preview, timezone-aware scheduling and pause.
 - [x] Campaign draft/list/preview/schedule/pause/resume UI.
 - [x] Explicitly block launch until dispatch is safe.
-- [ ] Add consent records independently for WhatsApp, Telegram, Email and SMS.
-- [ ] Add audience segments and channel eligibility validation.
+- [x] Add explicit consent records independently for WhatsApp, Telegram, Email and SMS.
+- [x] Exclude non-consented contacts from campaign audience previews.
+- [ ] Add dynamic audience segments and template eligibility validation.
 - [ ] Add approved template validation and provider adapters.
 - [ ] Add Kafka dispatch queue, rate limits, retries, idempotency, delivery webhooks and unsubscribe handling.
 - [ ] Add resume, approval workflow, send windows and campaign analytics.
