@@ -16,7 +16,7 @@ CHANNELS = {"whatsapp", "telegram", "email", "sms"}
 
 class CampaignProviderInput(BaseModel):
     provider: str = Field(min_length=2, max_length=80, pattern=r"^[a-zA-Z0-9][a-zA-Z0-9._-]*$")
-    credential_ref: str = Field(min_length=1, max_length=240, pattern=r"^(secret|vault|env)://[A-Za-z0-9][A-Za-z0-9._:/-]*$")
+    credential_ref: str = Field(min_length=1, max_length=240, pattern=r"^(?:(?:secret|vault)://[A-Za-z0-9][A-Za-z0-9._:/-]*|env://[0-9a-fA-F-]{36}/[A-Za-z][A-Za-z0-9_]{0,79})$")
     enabled: bool = False
 
 
