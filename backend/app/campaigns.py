@@ -189,6 +189,53 @@ def pause_campaign(campaign_id: str, request: Request, user=Depends(current_user
     return {"campaign_id": str(cid), "status": "paused"}
 
 
+@router.get("/campaigns/{campaign_id}/report")
+def campaign_delivery_report(campaign_id: str, request: Request, user=Depends(current_user)):
+    """Return a tenant-scoped delivery summary for a campaign's dispatch ledger."""
+    try:
+        cid = UUID(campaign_id)
+    except ValueError:
+        raise HTTPException(400, "Invalid campaign id")
+    session, tid = request.app.state.cassandra_session, _tenant(user)
+    campaign = session.execute(
+        "SELECT campaign_id,name,channel,status FROM campaigns_by_tenant "
+        "WHERE tenant_id=%s AND campaign_id=%s",
+        (tid, cid),
+    ).one()
+    if not campaign:
+        raise HTTPException(404, "Campaign not found")
+    rows = list(session.execute(
+        "SELECT status,attempt_count FROM campaign_dispatch_by_campaign "
+        "WHERE tenant_id=%s AND campaign_id=%s LIMIT 5001",
+        (tid, cid),
+    ))
+    if len(rows) > 5000:
+        raise HTTPException(413, "Report exceeds 5,000 dispatches; use the paginated report export")
+    counts = {key: 0 for key in ("queued", "sending", "sent", "delivered", "failed", "suppressed")}
+    attempts = 0
+    for item in rows:
+        status = str(item.status or "queued")
+        if status in counts:
+            counts[status] += 1
+        attempts += int(item.attempt_count or 0)
+    total = len(rows)
+    completed = counts["delivered"] + counts["failed"] + counts["suppressed"]
+    return {
+        "campaign_id": str(cid),
+        "campaign_name": campaign.name,
+        "channel": campaign.channel,
+        "campaign_status": campaign.status,
+        "total_recipients": total,
+        "pending": counts["queued"] + counts["sending"],
+        "attempts": attempts,
+        "counts": counts,
+        "delivered_rate": round(counts["delivered"] / total, 4) if total else 0.0,
+        "completion_rate": round(completed / total, 4) if total else 0.0,
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "notice": "Delivery metrics include only dispatch records and provider callbacks recorded by VYTRON.",
+    }
+
+
 @router.post("/campaigns/{campaign_id}/launch")
 def launch_campaign(campaign_id: str, request: Request, user=Depends(current_user)):
     raise HTTPException(
