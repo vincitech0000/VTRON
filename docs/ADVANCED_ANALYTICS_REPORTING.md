@@ -71,5 +71,30 @@ For existing installations, apply these migrations in order:
 2. `database/analytics_report_history.cql`
 3. `database/analytics_dashboard_delivery_controls.cql`
 4. `database/advanced_analytics_dashboards.cql`
+5. `database/analytics_alerts.cql`
 
 Fresh installations receive the complete table definitions through `database/schema.cql`. This repository change does not run production migrations or deploy services. The worker must be updated and restarted before its heartbeat will appear; existing saved reports and downloads are not backfilled into shared links.
+
+## Analytics alerts and automated notifications
+
+Workspace owners can create, edit, pause, resume and delete alert rules in the Analytics page:
+
+- `GET /v1/analytics/alert-rules`
+- `POST /v1/analytics/alert-rules`
+- `PUT /v1/analytics/alert-rules/{rule_id}`
+- `DELETE /v1/analytics/alert-rules/{rule_id}`
+- `GET /v1/analytics/alerts?months=1&limit=100`
+
+Alert types:
+
+- **Scheduled report delivery failure:** notify when a report delivery attempt fails. Events include only a normalized failure category and short report references.
+- **Queue delay:** notify when a due report is overdue beyond the configured threshold (60–86,400 seconds).
+- **Unusual metric change:** compare yesterday's completed UTC-day metric count to the average of the preceding 3–30 completed days. Rules support a change threshold (10–1,000%), increase/decrease/any direction, and a minimum baseline count to avoid low-volume noise. Supported metrics are the existing workspace analytics metric allowlist; arbitrary queries are not accepted.
+
+Rules allow a 60–86,400 second cooldown. Repeated queue-delay events use this cooldown. The same report-attempt failure is recorded once per worker attempt. A metric anomaly is evaluated once per tenant per UTC day and will not repeatedly alert on the same metric/day. Baseline evaluation is checkpointed in Cassandra.
+
+Alerts are sent as in-app notifications to active workspace owners and appear in the existing Notifications page. When `SMTP_HOST` is configured, alert emails are also sent BCC to active owners by default. Set `VYTRON_ANALYTICS_ALERT_EMAIL=false` to disable alert email while keeping in-app notifications. SMTP settings are shared with existing scheduled report delivery and OTP email.
+
+The report worker reads a sharded tenant discovery index, evaluates metric anomalies once daily, and checks due report rows for queue delay. One worker replica per environment is required; cooldown and evaluation checkpointing are not a distributed multi-worker claim protocol. The existing report worker heartbeat and delivery monitor remain available.
+
+For existing installations, apply `database/analytics_alerts.cql` after `database/advanced_analytics_dashboards.cql`, then update/restart the API and the report worker. Alert rules and history start accumulating after the migration; historical anomalies and prior report failures are not backfilled.
