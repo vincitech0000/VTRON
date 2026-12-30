@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Query
 from pydantic import BaseModel, Field
 from .auth import current_user, owner
 from .telemetry import record_analytics_event
+from .telemetry import record_customer_lifecycle_event
 from .workflow_events import publish_workflow_trigger
 
 router=APIRouter()
@@ -124,8 +125,21 @@ def create_resource(resource:str,body:ResourceInput,request:Request,user=Depends
     session=request.app.state.cassandra_session
     if resource=="contacts":
         _customer_event(session,tid,rid,"created",data.get("full_name") or "Contact created","Contact created","contact",rid,uid)
+        record_customer_lifecycle_event(
+            session, tid, rid, "contact_created", "contact", rid, now,
+            {**prepared, "created_at": now},
+        )
         publish_workflow_trigger(request,tid,"contact.created","contact",rid,now,{"contact_id":str(rid),"full_name":data.get("full_name"),"email":data.get("email"),"status":data.get("status")},uid)
     _maintain_customer_index(session,resource,tid,rid,prepared,now,uid,"created")
+    if resource == "deals" and prepared.get("contact_id"):
+        record_customer_lifecycle_event(
+            session, tid, prepared["contact_id"], "deal_created", "deal", rid, now,
+        )
+        won_states = {"won", "closed_won", "closed won", "successful"}
+        if str(prepared.get("stage") or "").casefold() in won_states or str(prepared.get("status") or "").casefold() in won_states:
+            record_customer_lifecycle_event(
+                session, tid, prepared["contact_id"], "deal_won", "deal", rid, now,
+            )
     metric={"contacts":"contacts_created","deals":"deals_created","tasks":"tasks_created"}.get(resource)
     if metric:
         record_analytics_event(session,tid,metric,resource+".created",resource,rid,now,uid)
@@ -174,6 +188,15 @@ def update_resource(resource:str,resource_id:str,body:ResourceInput,request:Requ
         record_analytics_event(s,tid,resource+"_updated",resource+".updated",resource,rid,update_time,UUID(user["user_id"]))
     if resource=="contacts":
         publish_workflow_trigger(request,tid,"contact.updated","contact",rid,update_time,{"contact_id":str(rid),"full_name":prepared.get("full_name",getattr(found,"full_name",None)),"status":prepared.get("status",getattr(found,"status",None))},UUID(user["user_id"]))
+    if resource == "deals":
+        old_won = str(getattr(found, "stage", "") or "").casefold() in {"won", "closed_won", "closed won", "successful"} or str(getattr(found, "status", "") or "").casefold() in {"won", "closed_won", "closed won", "successful"}
+        merged_deal = {key: getattr(found, key, None) for key in found._fields}
+        merged_deal.update(prepared)
+        new_won = str(merged_deal.get("stage") or "").casefold() in {"won", "closed_won", "closed won", "successful"} or str(merged_deal.get("status") or "").casefold() in {"won", "closed_won", "closed won", "successful"}
+        if new_won and not old_won and merged_deal.get("contact_id"):
+            record_customer_lifecycle_event(
+                s, tid, merged_deal["contact_id"], "deal_won", "deal", rid, update_time,
+            )
     if resource=="deals" and "stage" in prepared and prepared["stage"] != getattr(found,"stage",None):
         publish_workflow_trigger(request,tid,"deal.stage_changed","deal",rid,update_time,{"deal_id":str(rid),"contact_id":str(prepared.get("contact_id",getattr(found,"contact_id",None))) if prepared.get("contact_id",getattr(found,"contact_id",None)) else None,"stage":prepared["stage"]},UUID(user["user_id"]))
     _audit(s,user["tenant_id"],user["user_id"],"update",resource,resource_id)
