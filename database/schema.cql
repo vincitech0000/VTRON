@@ -26,7 +26,14 @@ CREATE TABLE IF NOT EXISTS vytron.canned_replies_by_tenant (tenant_id uuid, repl
 CREATE TABLE IF NOT EXISTS vytron.custom_fields_by_tenant (tenant_id uuid, field_id uuid, name text, field_type text, required boolean, options_json text, visibility text, created_at timestamp, updated_at timestamp, PRIMARY KEY ((tenant_id), field_id));
 CREATE TABLE IF NOT EXISTS vytron.pipelines_by_tenant (tenant_id uuid, pipeline_id uuid, name text, stages_json text, is_default boolean, created_at timestamp, updated_at timestamp, PRIMARY KEY ((tenant_id), pipeline_id));
 CREATE TABLE IF NOT EXISTS vytron.automations_by_tenant (tenant_id uuid, automation_id uuid, name text, trigger_type text, trigger_config_json text, conditions_json text, actions_json text, status text, created_at timestamp, updated_at timestamp, PRIMARY KEY ((tenant_id), automation_id));
-\n-- Email-verified signup challenges. Payload contains pending account data only until verified.\nCREATE TABLE IF NOT EXISTS vytron.signup_challenges_by_email (email text, challenge_id uuid, code_hash text, payload_json text, expires_at timestamp, attempts int, consumed boolean, created_at timestamp, PRIMARY KEY ((email), challenge_id));\n
+
+-- Email-verified signup challenges. Payload contains pending account data only until verified.
+CREATE TABLE IF NOT EXISTS vytron.signup_challenges_by_email (email text, challenge_id uuid, code_hash text, payload_json text, expires_at timestamp, attempts int, consumed boolean, created_at timestamp, PRIMARY KEY ((email), challenge_id));
+
 -- Workflow definitions and execution history.
 CREATE TABLE IF NOT EXISTS vytron.workflows_by_tenant (tenant_id uuid, workflow_id uuid, name text, description text, status text, trigger_type text, trigger_config_json text, steps_json text, version int, created_at timestamp, updated_at timestamp, PRIMARY KEY ((tenant_id), workflow_id));
 CREATE TABLE IF NOT EXISTS vytron.workflow_runs_by_workflow (tenant_id uuid, workflow_id uuid, run_id timeuuid, status text, trigger_source text, payload_json text, workflow_version int, started_at timestamp, finished_at timestamp, error_text text, PRIMARY KEY ((tenant_id, workflow_id), run_id)) WITH CLUSTERING ORDER BY (run_id DESC);
+
+-- Owner-managed UPI QR and manual payment submissions.
+CREATE TABLE IF NOT EXISTS vytron.upi_settings_by_tenant (tenant_id uuid PRIMARY KEY, upi_id text, payee_name text, instructions text, qr_image blob, qr_mime text, updated_at timestamp);
+CREATE TABLE IF NOT EXISTS vytron.payments_by_tenant (tenant_id uuid, payment_id uuid, amount decimal, currency text, description text, status text, utr text, payer_name text, review_note text, created_by uuid, created_at timestamp, updated_at timestamp, PRIMARY KEY ((tenant_id), payment_id));
