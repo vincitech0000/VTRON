@@ -127,6 +127,24 @@ services:
       kafka:
         condition: service_healthy
 
+  analytics-report-worker:
+    build:
+      context: ./backend
+    container_name: vytron-analytics-report-worker
+    restart: unless-stopped
+    command: ["python", "-m", "app.analytics_report_worker"]
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      CASSANDRA_HOSTS: cassandra
+      CASSANDRA_PORT: 9042
+      CASSANDRA_KEYSPACE: vytron
+      VYTRON_REPORT_POLL_SECONDS: ${VYTRON_REPORT_POLL_SECONDS:-30}
+    depends_on:
+      schema-init:
+        condition: service_completed_successfully
+
   campaign-sender-worker:
     build:
       context: ./backend
