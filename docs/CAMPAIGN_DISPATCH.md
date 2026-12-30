@@ -124,15 +124,18 @@ Workspace owners can manage channel configuration through:
 
 Supported channels are WhatsApp, Telegram, Email and SMS. Writes require the
 authenticated user's owner role. Each row is partitioned by tenant and channel.
-The API accepts only external reference URIs using `secret://`, `vault://`
-or `env://`; it never accepts a raw credential value by design. List and write
+The API accepts external `secret://` and `vault://` references, or a tenant-bound
+`env://<tenant-uuid>/<alias>` reference; it never accepts a raw credential value.
+The built-in environment resolver maps the latter to
+`VYTRON_TENANT_SECRET_<TENANT_UUID_HEX>_<ALIAS>`. Vault/secret references require
+an injected secret-manager resolver and fail closed until one is installed. List and write
 responses report only whether a reference is configured and never echo the
 reference itself. The reference remains stored in Cassandra, so access to the
 Cassandra cluster and backups must be restricted accordingly.
 
-This is configuration storage, not a credential resolver. No secret-manager
-client or provider adapter is installed yet, and a saved/enabled provider is
-not dispatch-ready. Campaign launch remains HTTP 503. Existing installations
+The environment resolver and injectable secret-resolver contract are available,
+but no Vault/secret-manager client or provider adapter is installed yet. A
+saved/enabled provider is not dispatch-ready. Campaign launch remains HTTP 503. Existing installations
 must apply `database/campaign_provider_config.cql`; fresh installs receive
 the table from `database/schema.cql`.
 
