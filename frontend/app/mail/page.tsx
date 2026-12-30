@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { CSSProperties, FormEvent } from "react";
 import { Archive, ArrowLeft, Check, ChevronDown, Download, Flag, Inbox, LogOut, Mail, MailOpen, Paperclip, PenSquare, Plus, RefreshCw, Search, Send, Star, Trash2, X } from "lucide-react";
 
@@ -49,6 +49,11 @@ export default function MailPage() {
   const [loadingMessages, setLoadingMessages] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [liveSync, setLiveSync] = useState<"connecting" | "connected" | "reconnecting" | "expired">("connecting");
+  const folderRef = useRef(folderId);
+  const searchRef = useRef(search);
+  folderRef.current = folderId;
+  searchRef.current = search;
 
   const call = useCallback(async (path: string, options: RequestInit = {}) => {
     const formBody = typeof FormData !== "undefined" && options.body instanceof FormData;
@@ -110,6 +115,71 @@ export default function MailPage() {
   useEffect(() => {
     if (mailbox && folderId) void loadMessages(folderId, search);
   }, [mailbox, folderId, search, loadMessages]);
+
+  useEffect(() => {
+    if (!token || !mailbox) return;
+    let active = true;
+    let stream: EventSource | null = null;
+
+    const connect = async () => {
+      try {
+        const result = await call("/v1/mail/events-ticket", { method: "POST" });
+        if (!active) return;
+        stream?.close();
+        const source = new EventSource(
+          API + "/v1/mail/events?ticket=" + encodeURIComponent(result.ticket),
+          { withCredentials: true },
+        );
+        stream = source;
+        source.onopen = () => { if (active) setLiveSync("connected"); };
+        const synchronize = async () => {
+          if (!active) return;
+          try {
+            const folderData = await call("/v1/mail/folders");
+            if (!active) return;
+            setFolders(folderData.items || []);
+            const currentFolder = folderRef.current;
+            if (currentFolder) {
+              const params = new URLSearchParams({ mailbox_id: currentFolder, limit: "50" });
+              if (searchRef.current) params.set("q", searchRef.current);
+              const messageData = await call("/v1/mail/messages?" + params.toString());
+              if (active) setMessages(messageData.items || []);
+            }
+          } catch (e) {
+            if (active) setError(e instanceof Error ? e.message : "Live mailbox refresh failed.");
+          }
+        };
+        source.addEventListener("StateChange", () => { void synchronize(); });
+        source.onmessage = () => { void synchronize(); };
+        source.addEventListener("auth-error", () => {
+          if (active) {
+            setLiveSync("expired");
+            source.close();
+            setMailbox("");
+          }
+        });
+        source.addEventListener("sync-error", () => {
+          if (active) setLiveSync("reconnecting");
+        });
+        source.onerror = () => {
+          if (active) setLiveSync("reconnecting");
+        };
+      } catch {
+        if (active) setLiveSync("reconnecting");
+      }
+    };
+
+    setLiveSync("connecting");
+    void connect();
+    // Rotate the short-lived URL ticket before it expires. The encrypted
+    // mailbox cookie and VYTRON bearer session are still checked server-side.
+    const renewal = window.setInterval(() => { void connect(); }, 12 * 60 * 1000);
+    return () => {
+      active = false;
+      window.clearInterval(renewal);
+      stream?.close();
+    };
+  }, [token, mailbox, call]);
 
   async function signIn(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
