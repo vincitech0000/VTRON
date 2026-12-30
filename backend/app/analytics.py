@@ -442,6 +442,184 @@ def export_overview_csv(
     )
 
 
+ALERT_EXPORT_FIELDS = (
+    "event_id", "rule_id", "rule_name", "alert_type", "severity", "status",
+    "occurred_at", "acknowledged_at", "acknowledgement_seconds",
+    "ack_sla_seconds", "ack_sla_result", "resolved_at",
+    "resolution_seconds", "resolution_sla_seconds", "resolution_sla_result",
+    "escalation_at", "escalated_at", "escalation_delay_seconds",
+    "escalation_status", "delivery_channels", "escalation_channels",
+)
+ALERT_AUDIT_EXPORT_FIELDS = (
+    "audit_id", "event_id", "rule_id", "action", "actor_id", "status",
+    "occurred_at", "details",
+)
+
+
+def _validate_alert_export_range(start_date, end_date):
+    start = _parse_report_date(start_date, "start_date")
+    end = _parse_report_date(end_date, "end_date")
+    if end < start:
+        raise HTTPException(422, "end_date must be on or after start_date")
+    if (end - start).days + 1 > ALERT_REPORT_MAX_DAYS:
+        raise HTTPException(422, "Alert exports are limited to 90 days")
+    return start, end
+
+
+def _alert_sla_result(event, field, now):
+    created = event["_occurred_at"]
+    completed = event.get(field)
+    target_field = "ack_sla_seconds" if field == "acknowledged_at" else "resolution_sla_seconds"
+    target = event.get(target_field)
+    if not isinstance(target, int) or target <= 0:
+        return "", ""
+    if completed:
+        elapsed = max(0, int((completed - created).total_seconds()))
+        return elapsed, "met" if elapsed <= target else "breached"
+    if field == "acknowledged_at" and event.get("resolved_at"):
+        return "", "breached"
+    return "", "breached" if (now - created).total_seconds() > target else "pending"
+
+
+@router.get("/analytics/export/alerts.csv")
+def export_alerts_csv(
+    request: Request,
+    start_date: str,
+    end_date: str,
+    fields: str = Query(",".join(ALERT_EXPORT_FIELDS)),
+    user=Depends(owner),
+):
+    """Export sanitized alert event and SLA metrics to tenant-scoped CSV."""
+    from .analytics_alerts import load_alert_events_for_period
+
+    start, end = _validate_alert_export_range(start_date, end_date)
+    selected = [item.strip() for item in fields.split(",") if item.strip()]
+    if not selected or len(set(selected)) != len(selected) or any(item not in ALERT_EXPORT_FIELDS for item in selected):
+        raise HTTPException(422, "fields must contain unique supported alert export columns")
+    session = request.app.state.cassandra_session
+    tenant_id, actor_id = UUID(user["tenant_id"]), UUID(user["user_id"])
+    events, truncated = load_alert_events_for_period(
+        session, tenant_id, start, end, ALERT_REPORT_PARTITION_LIMIT
+    )
+    now = datetime.now(timezone.utc)
+    output = io.StringIO(newline="")
+    writer = csv.DictWriter(output, fieldnames=selected, extrasaction="ignore")
+    writer.writeheader()
+    for event in events:
+        ack_seconds, ack_result = _alert_sla_result(event, "acknowledged_at", now)
+        resolution_seconds, resolution_result = _alert_sla_result(event, "resolved_at", now)
+        due, sent = event.get("escalation_at"), event.get("escalated_at")
+        if not due:
+            escalation_status = "not_scheduled"
+            escalation_delay = ""
+        elif sent:
+            escalation_status = "sent"
+            escalation_delay = max(0, int((sent - due).total_seconds()))
+        elif event["status"] != "open":
+            escalation_status = "cancelled"
+            escalation_delay = ""
+        elif due <= now:
+            escalation_status = "overdue"
+            escalation_delay = ""
+        else:
+            escalation_status = "pending"
+            escalation_delay = ""
+        writer.writerow({
+            "event_id": event["event_id"],
+            "rule_id": event["rule_id"],
+            "rule_name": event["rule_name"],
+            "alert_type": event["alert_type"],
+            "severity": event["severity"],
+            "status": event["status"],
+            "occurred_at": event["_occurred_at"].isoformat(),
+            "acknowledged_at": event["acknowledged_at"].isoformat() if event["acknowledged_at"] else "",
+            "acknowledgement_seconds": ack_seconds,
+            "ack_sla_seconds": event["ack_sla_seconds"] or "",
+            "ack_sla_result": ack_result,
+            "resolved_at": event["resolved_at"].isoformat() if event["resolved_at"] else "",
+            "resolution_seconds": resolution_seconds,
+            "resolution_sla_seconds": event["resolution_sla_seconds"] or "",
+            "resolution_sla_result": resolution_result,
+            "escalation_at": due.isoformat() if due else "",
+            "escalated_at": sent.isoformat() if sent else "",
+            "escalation_delay_seconds": escalation_delay,
+            "escalation_status": escalation_status,
+            "delivery_channels": event["delivery_channels"],
+            "escalation_channels": event["escalation_channels"] or "",
+        })
+    if truncated:
+        output.write("# NOTE: At least one month partition reached the 200-event export cap; rows are a lower-bound sample.\n")
+    content = output.getvalue()
+    filename = f"vytron-alert-sla-{start.isoformat()}-to-{end.isoformat()}.csv"
+    _record_report_download(session, tenant_id, actor_id, "alert_sla", start, end, filename, content.encode("utf-8"))
+    return StreamingResponse(
+        iter([content]), media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@router.get("/analytics/export/alert-audit.csv")
+def export_alert_audit_csv(
+    request: Request,
+    start_date: str,
+    end_date: str,
+    user=Depends(owner),
+):
+    """Export privacy-safe alert/rule audit activity for a bounded UTC period."""
+    start, end = _validate_alert_export_range(start_date, end_date)
+    tenant_id, actor_id = UUID(user["tenant_id"]), UUID(user["user_id"])
+    session = request.app.state.cassandra_session
+    first_month = _report_month(datetime.combine(start, datetime.min.time(), tzinfo=timezone.utc))
+    last_month = _report_month(datetime.combine(end, datetime.min.time(), tzinfo=timezone.utc))
+    months = []
+    month = first_month
+    while month <= last_month:
+        months.append(month)
+        month = _month_offset(month, 1)
+    output = io.StringIO(newline="")
+    writer = csv.DictWriter(output, fieldnames=ALERT_AUDIT_EXPORT_FIELDS)
+    writer.writeheader()
+    truncated = False
+    for event_month in months:
+        rows = list(session.execute(
+            "SELECT audit_id,event_id,rule_id,action,actor_id,status,occurred_at,details_json "
+            "FROM analytics_alert_audit_by_tenant_month "
+            "WHERE tenant_id=%s AND event_month=%s LIMIT %s",
+            (tenant_id, event_month, ALERT_REPORT_PARTITION_LIMIT),
+        ))
+        if len(rows) >= ALERT_REPORT_PARTITION_LIMIT:
+            truncated = True
+        for row in rows:
+            occurred_at = row.occurred_at
+            if occurred_at and occurred_at.tzinfo is None:
+                occurred_at = occurred_at.replace(tzinfo=timezone.utc)
+            if not occurred_at or not start <= occurred_at.date() <= end:
+                continue
+            try:
+                details = json.loads(getattr(row, "details_json", None) or "{}")
+            except (TypeError, ValueError):
+                details = {}
+            writer.writerow({
+                "audit_id": str(row.audit_id),
+                "event_id": str(row.event_id) if getattr(row, "event_id", None) else "",
+                "rule_id": str(row.rule_id) if getattr(row, "rule_id", None) else "",
+                "action": row.action,
+                "actor_id": str(row.actor_id) if getattr(row, "actor_id", None) else "",
+                "status": getattr(row, "status", None) or "",
+                "occurred_at": occurred_at.isoformat(),
+                "details": json.dumps(details, separators=(",", ":")),
+            })
+    if truncated:
+        output.write("# NOTE: At least one month partition reached the 200-row audit export cap; rows are a lower-bound sample.\n")
+    content = output.getvalue()
+    filename = f"vytron-alert-audit-{start.isoformat()}-to-{end.isoformat()}.csv"
+    _record_report_download(session, tenant_id, actor_id, "alert_audit", start, end, filename, content.encode("utf-8"))
+    return StreamingResponse(
+        iter([content]), media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
 @router.get("/analytics/dashboard-preferences")
 def get_dashboard_preferences(request: Request, user=Depends(current_user)):
     session = request.app.state.cassandra_session
