@@ -314,5 +314,24 @@ def test_mailbox_list_only_returns_current_tenant_partition():
         display_name="Alice", password="a-strong-test-password"), req(session, fake), user(tenant))
     create_mailbox(MailboxInput(domain="other.example", local_part="bob",
         display_name="Bob", password="a-strong-test-password"), req(session, fake), user(other))
-    items = list_mailboxes(req(session), user(tenant))["items"]
+    items = list_mailboxes(req(session), user=user(tenant))["items"]
     assert [item["email"] for item in items] == ["alice@example.com"]
+
+
+
+def test_reregistering_same_domain_preserves_verified_stalwart_mapping():
+    tenant = uuid4()
+    session = FakeSession()
+    fake = FakeStalwart()
+    register_mail_domain(MailDomainInput(name="example.com"), req(session), user(tenant))
+    registration_claim = session.domain_claims["example.com"]
+    registration_claim.status = "active"
+    registration_claim.verification_status = "verified"
+    registration_claim.stalwart_domain_id = "domain-stalwart-id"
+    first_token = registration_claim.verification_token
+    result = register_mail_domain(MailDomainInput(name="example.com"), req(session, fake), user(tenant))
+    row = session.domain_rows[(tenant, "example.com")]
+    assert result["status"] == "active"
+    assert result["verification"]["record_value"] == "vytron-verification=" + first_token
+    assert row.status == "active"
+    assert row.stalwart_domain_id == "domain-stalwart-id"
