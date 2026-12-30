@@ -10,7 +10,7 @@ Workflow definitions and run history remain in Cassandra. Domain writes and manu
 - `workflow_waits_by_shard`: due-time queue; wait steps do not block a worker thread.
 - `workflow_trigger_runs_by_event`: stable mapping prevents one repeated domain event from creating a second run for the same workflow.
 - `workflow_runs_by_workflow`: customer-visible run history.
-- `notifications_by_tenant`: private in-app notification records.
+- `notifications_by_tenant` and `notifications_by_id`: private in-app notification records and read-state lookup; `/app/notifications` is the user inbox.
 
 ## Supported triggers
 
