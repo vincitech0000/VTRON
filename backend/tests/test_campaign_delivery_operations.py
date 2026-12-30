@@ -25,11 +25,12 @@ class Rows:
 
 
 class Session:
-    def __init__(self, campaign, dispatches, events, claims):
+    def __init__(self, campaign, dispatches, events, claims, replay_history=None):
         self.campaign = campaign
         self.dispatches = dispatches
         self.events = events
         self.claims = iter(claims)
+        self.replay_history = replay_history or {}
         self.calls = []
 
     def execute(self, query, params=None):
@@ -43,7 +44,7 @@ class Session:
         if "FROM campaign_delivery_event_claims_by_dispatch" in query:
             return Rows([next(self.claims, None)] if self.claims else [])
         if "FROM campaign_delivery_replay_history_by_dispatch" in query:
-            return Rows([])
+            return Rows(self.replay_history.get(params[1], []))
         raise AssertionError(f"Unexpected query: {query}")
 
 
@@ -339,3 +340,60 @@ def test_campaign_delivery_operations_csv_does_not_disclose_other_tenants_campai
         )
     assert caught.value.status_code == 404
     assert len(session.calls) == 1
+
+
+def test_campaign_delivery_operations_stops_when_callback_scan_exceeds_budget():
+    tenant, campaign_id, dispatch_id = uuid4(), uuid4(), uuid4()
+    campaign = SimpleNamespace(
+        campaign_id=campaign_id, name="Large callback campaign", channel="email", status="scheduled"
+    )
+    dispatch = SimpleNamespace(dispatch_id=dispatch_id, status="sent")
+    event = SimpleNamespace(
+        provider_event_id="large-event",
+        event_type="email.delivered",
+        occurred_at=datetime.now(timezone.utc),
+        received_at=datetime.now(timezone.utc),
+        processed=True,
+        terminal=False,
+        attempts=1,
+        last_error=None,
+    )
+    session = Session(campaign, [dispatch], {dispatch_id: [event] * 10001}, [])
+    with pytest.raises(HTTPException) as caught:
+        campaign_delivery_operations(
+            str(campaign_id), _request(session),
+            user={"tenant_id": str(tenant), "role": "owner"},
+        )
+    assert caught.value.status_code == 413
+    event_query = next(query for query, _params in session.calls if "campaign_delivery_event_processing_by_dispatch" in query)
+    assert "LIMIT %s" in event_query
+
+
+def test_campaign_delivery_operations_stops_when_replay_history_scan_exceeds_budget():
+    tenant, campaign_id = uuid4(), uuid4()
+    campaign = SimpleNamespace(
+        campaign_id=campaign_id, name="Large replay history", channel="email", status="scheduled"
+    )
+    dispatches = [SimpleNamespace(dispatch_id=uuid4(), status="sent") for _ in range(101)]
+    replay_history = {
+        dispatch.dispatch_id: [
+            SimpleNamespace(
+                replay_id=uuid4(), provider_event_id=f"event-{index}",
+                requested_by=uuid4(), reason=None,
+                requested_at=datetime.now(timezone.utc), status="completed",
+                completed_at=datetime.now(timezone.utc), outcome="processed",
+                last_error=None,
+            )
+            for index in range(100)
+        ]
+        for dispatch in dispatches
+    }
+    session = Session(campaign, dispatches, {}, [], replay_history=replay_history)
+    with pytest.raises(HTTPException) as caught:
+        campaign_delivery_operations(
+            str(campaign_id), _request(session),
+            user={"tenant_id": str(tenant), "role": "owner"},
+        )
+    assert caught.value.status_code == 413
+    replay_query = next(query for query, _params in session.calls if "campaign_delivery_replay_history_by_dispatch" in query)
+    assert "LIMIT %s" in replay_query
