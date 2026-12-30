@@ -1,0 +1,173 @@
+import json
+from datetime import datetime, timezone
+from uuid import UUID, uuid4
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from pydantic import BaseModel, Field
+from .auth import current_user
+
+router = APIRouter()
+
+
+def _tenant(user):
+    return UUID(user["tenant_id"])
+
+
+def _serialize(row):
+    result = {}
+    for key in row._fields:
+        value = getattr(row, key)
+        if isinstance(value, (UUID, datetime)):
+            value = str(value)
+        result[key] = value
+    for key in ("audience_json", "content_json"):
+        if result.get(key):
+            try:
+                result[key] = json.loads(result[key])
+            except (TypeError, ValueError):
+                pass
+    return result
+
+
+class CampaignCreate(BaseModel):
+    name: str = Field(min_length=2, max_length=160)
+    channel: str = Field(pattern="^(whatsapp|telegram|email|sms)$")
+    audience: dict = Field(default_factory=dict)
+    content: dict = Field(default_factory=dict)
+
+
+class ScheduleInput(BaseModel):
+    scheduled_at: datetime
+
+
+@router.get("/campaigns")
+def list_campaigns(request: Request, limit: int = Query(50, ge=1, le=200), user=Depends(current_user)):
+    rows = request.app.state.cassandra_session.execute(
+        "SELECT * FROM campaigns_by_tenant WHERE tenant_id=%s LIMIT %s",
+        (_tenant(user), limit),
+    )
+    return {"items": [_serialize(row) for row in rows]}
+
+
+@router.post("/campaigns", status_code=201)
+def create_campaign(body: CampaignCreate, request: Request, user=Depends(current_user)):
+    campaign_id = uuid4()
+    now = datetime.now(timezone.utc)
+    request.app.state.cassandra_session.execute(
+        "INSERT INTO campaigns_by_tenant (tenant_id,campaign_id,name,channel,status,audience_json,content_json,created_at,updated_at) "
+        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+        (_tenant(user), campaign_id, body.name, body.channel, "draft", json.dumps(body.audience), json.dumps(body.content), now, now),
+    )
+    return {"campaign_id": str(campaign_id), "status": "draft"}
+
+
+@router.get("/campaigns/{campaign_id}")
+def get_campaign(campaign_id: str, request: Request, user=Depends(current_user)):
+    try:
+        cid = UUID(campaign_id)
+    except ValueError:
+        raise HTTPException(400, "Invalid campaign id")
+    row = request.app.state.cassandra_session.execute(
+        "SELECT * FROM campaigns_by_tenant WHERE tenant_id=%s AND campaign_id=%s",
+        (_tenant(user), cid),
+    ).one()
+    if not row:
+        raise HTTPException(404, "Campaign not found")
+    return _serialize(row)
+
+
+@router.post("/campaigns/{campaign_id}/preview")
+def preview_campaign(campaign_id: str, request: Request, user=Depends(current_user)):
+    try:
+        cid = UUID(campaign_id)
+    except ValueError:
+        raise HTTPException(400, "Invalid campaign id")
+    session, tid = request.app.state.cassandra_session, _tenant(user)
+    row = session.execute(
+        "SELECT channel,audience_json,content_json,status FROM campaigns_by_tenant WHERE tenant_id=%s AND campaign_id=%s",
+        (tid, cid),
+    ).one()
+    if not row:
+        raise HTTPException(404, "Campaign not found")
+    audience = json.loads(row.audience_json or "{}")
+    contact_ids = audience.get("contact_ids", [])
+    if not isinstance(contact_ids, list) or len(contact_ids) > 500:
+        raise HTTPException(422, "Preview supports up to 500 explicit contact_ids")
+    valid = []
+    for value in contact_ids:
+        try:
+            contact_id = UUID(str(value))
+        except (ValueError, TypeError):
+            raise HTTPException(422, "Audience contains an invalid contact id")
+        contact = session.execute(
+            "SELECT contact_id,full_name,email,phone FROM contacts_by_tenant WHERE tenant_id=%s AND contact_id=%s",
+            (tid, contact_id),
+        ).one()
+        if contact:
+            valid.append({"contact_id": str(contact.contact_id), "name": contact.full_name, "email": contact.email, "phone": contact.phone})
+    return {
+        "campaign_id": str(cid),
+        "channel": row.channel,
+        "recipient_count": len(valid),
+        "recipients": valid,
+        "content": json.loads(row.content_json or "{}"),
+        "dispatch_ready": False,
+        "notice": "Preview only. No messages have been sent; provider consent checks and a dispatch worker are required before launch.",
+    }
+
+
+@router.post("/campaigns/{campaign_id}/schedule")
+def schedule_campaign(campaign_id: str, body: ScheduleInput, request: Request, user=Depends(current_user)):
+    try:
+        cid = UUID(campaign_id)
+    except ValueError:
+        raise HTTPException(400, "Invalid campaign id")
+    scheduled = body.scheduled_at
+    if scheduled.tzinfo is None:
+        raise HTTPException(422, "scheduled_at must include a timezone")
+    scheduled = scheduled.astimezone(timezone.utc)
+    if scheduled <= datetime.now(timezone.utc):
+        raise HTTPException(422, "scheduled_at must be in the future")
+    session, tid = request.app.state.cassandra_session, _tenant(user)
+    row = session.execute(
+        "SELECT status FROM campaigns_by_tenant WHERE tenant_id=%s AND campaign_id=%s",
+        (tid, cid),
+    ).one()
+    if not row:
+        raise HTTPException(404, "Campaign not found")
+    if row.status not in ("draft", "paused", "scheduled"):
+        raise HTTPException(409, "Only draft, paused or scheduled campaigns can be scheduled")
+    session.execute(
+        "UPDATE campaigns_by_tenant SET status=%s,scheduled_at=%s,updated_at=%s WHERE tenant_id=%s AND campaign_id=%s",
+        ("scheduled", scheduled, datetime.now(timezone.utc), tid, cid),
+    )
+    return {"campaign_id": str(cid), "status": "scheduled", "scheduled_at": scheduled.isoformat(), "dispatch_status": "not_dispatched"}
+
+
+@router.post("/campaigns/{campaign_id}/pause")
+def pause_campaign(campaign_id: str, request: Request, user=Depends(current_user)):
+    try:
+        cid = UUID(campaign_id)
+    except ValueError:
+        raise HTTPException(400, "Invalid campaign id")
+    session, tid = request.app.state.cassandra_session, _tenant(user)
+    row = session.execute(
+        "SELECT status FROM campaigns_by_tenant WHERE tenant_id=%s AND campaign_id=%s",
+        (tid, cid),
+    ).one()
+    if not row:
+        raise HTTPException(404, "Campaign not found")
+    if row.status != "scheduled":
+        raise HTTPException(409, "Only scheduled campaigns can be paused")
+    session.execute(
+        "UPDATE campaigns_by_tenant SET status=%s,updated_at=%s WHERE tenant_id=%s AND campaign_id=%s",
+        ("paused", datetime.now(timezone.utc), tid, cid),
+    )
+    return {"campaign_id": str(cid), "status": "paused"}
+
+
+@router.post("/campaigns/{campaign_id}/launch")
+def launch_campaign(campaign_id: str, request: Request, user=Depends(current_user)):
+    raise HTTPException(
+        503,
+        "Campaign dispatch is not enabled. Configure approved channel providers, per-channel consent enforcement, idempotent queueing and delivery webhooks first.",
+    )
