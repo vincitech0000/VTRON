@@ -5,7 +5,7 @@ from fastapi import HTTPException
 from app.customer360 import customer_360
 
 class FakeResult:
-    def __init__(self, rows): self.rows = rows
+    def __init__(self, rows): self.rows = rows; self.current_rows = rows; self.paging_state = None
     def one(self): return self.rows[0] if self.rows else None
     def __iter__(self): return iter(self.rows)
 
