@@ -102,3 +102,12 @@ Campaign sender preflight now revalidates active campaign state, dispatch owners
 - Generate `VYTRON_MAIL_SESSION_KEY` with `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`. Set `VYTRON_MAIL_COOKIE_SECURE=true` under HTTPS; use false only for local HTTP development.
 - Existing Docker installs: after pulling latest main, back up Cassandra and run `docker compose up --force-recreate --no-deps schema-init` to apply the idempotent consolidated schema. New mail client endpoints require no additional Cassandra tables.
 - See `docs/VYTRON_MAIL_CLIENT.md`, `docs/STALWART_MAIL_ADMIN.md` and `docs/EMAIL_STALWART.md`. Live external Stalwart/DNS/mail delivery still requires deployment-level configuration and acceptance tests.
+
+
+## Hosted email in Team Inbox
+
+- Stalwart Inbox and Sent mail are synchronized into the existing `email` channel in Team Inbox. JMAP Thread IDs map to one VYTRON conversation; JMAP Email IDs provide idempotent message imports.
+- Each mailbox receives a separate read-only Stalwart API key, limited to JMAP mailbox/email get/query/changes permissions. VYTRON encrypts the one-time API key secret with `VYTRON_MAIL_SYNC_KEY`; it does not persist mailbox passwords for background sync.
+- New mailboxes enable shared Inbox sync during provisioning. Existing mailboxes can be enabled from Mail hosting settings or `POST /v1/mailboxes/{mailbox_id}/enable-inbox-sync`.
+- The single-replica `email-inbox-sync-worker` polls Stalwart JMAP changes. Team Inbox has a manual `Sync email` action at `POST /v1/inbox/email/sync`. Replies sent from the separate `/app/mail` workspace are imported from Sent into the same shared conversation.
+- Apply `database/mail_shared_inbox_sync.cql` as part of the combined `database/schema.cql` (or standalone alongside `database/stalwart_mail_admin.cql`). Configure a dedicated Fernet key shared by API and worker. See `docs/SHARED_EMAIL_INBOX.md`.
