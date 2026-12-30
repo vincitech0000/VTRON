@@ -28,17 +28,23 @@ class WorkflowUpdate(BaseModel):
     trigger_config: dict|None=None
     steps: list[dict]|None=Field(default=None,min_length=1,max_length=50)
 
-def _validate_steps(steps):
+def _validate_steps(steps, nested=False):
     allowed={"create_task","add_tag","send_notification","wait","condition"}
     for i,step in enumerate(steps):
         if not isinstance(step,dict) or step.get("type") not in allowed:
             raise HTTPException(422,f"Unsupported workflow step at index {i}")
         if step["type"]=="wait":
             seconds=step.get("seconds")
+            if nested:
+                raise HTTPException(422,"Wait steps are only allowed at the top workflow level")
             if not isinstance(seconds,int) or seconds<1 or seconds>2592000:
                 raise HTTPException(422,f"Invalid wait duration at step {i}")
-        if step["type"]=="condition" and not isinstance(step.get("rules",[]),list):
-            raise HTTPException(422,f"Condition rules must be a list at step {i}")
+        if step["type"]=="condition":
+            for branch in ("then_steps","else_steps"):
+                branch_steps=step.get(branch,[])
+                if not isinstance(branch_steps,list):
+                    raise HTTPException(422,f"{branch} must be a list at step {i}")
+                _validate_steps(branch_steps,nested=True)
 
 @router.get("/workflows")
 def list_workflows(request:Request,user=Depends(current_user)):
