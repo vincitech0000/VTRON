@@ -514,6 +514,10 @@ DELIVERY_EVENT_RETRY_BASE_SECONDS = 5
 DELIVERY_EVENT_RETRY_MAX_SECONDS = 300
 
 
+def _delivery_utc(value: datetime) -> datetime:
+    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
+
+
 @dataclass(frozen=True)
 class DeliveryEventClaim:
     tenant_id: UUID
@@ -551,10 +555,8 @@ def prepare_delivery_event_processing_record(
         )
     except (KeyError, ValueError, TypeError) as exc:
         raise DispatchBlocked("Malformed verified delivery event") from exc
-    if occurred_at.tzinfo is None:
-        occurred_at = occurred_at.replace(tzinfo=timezone.utc)
-    if received_at.tzinfo is None:
-        received_at = received_at.replace(tzinfo=timezone.utc)
+    occurred_at = _delivery_utc(occurred_at)
+    received_at = _delivery_utc(received_at)
     normalized = str(payload.get("delivery_event_type", "")).casefold()
     if normalized not in DELIVERY_EVENT_STATUS:
         raise DispatchBlocked("Unsupported provider delivery event type")
@@ -628,7 +630,7 @@ def claim_delivery_event_processing(
         raise ValueError("worker_id must be between 1 and 160 characters")
     if lease_seconds < 5 or lease_seconds > 900:
         raise ValueError("lease_seconds must be between 5 and 900")
-    current_time = now or datetime.now(timezone.utc)
+    current_time = _delivery_utc(now or datetime.now(timezone.utc))
     processing = session.execute(
         "SELECT processed FROM campaign_delivery_event_processing_by_dispatch "
         "WHERE tenant_id=%s AND dispatch_id=%s AND provider_event_id=%s",
@@ -657,7 +659,7 @@ def claim_delivery_event_processing(
         attempts = 1
     else:
         old_until = existing.lease_until
-        if old_until is not None and old_until > current_time:
+        if old_until is not None and _delivery_utc(old_until) > current_time:
             return None
         old_token = existing.lease_token
         attempts = int(existing.attempts or 0) + 1
@@ -684,7 +686,7 @@ def verify_delivery_event_claim(
     claim: DeliveryEventClaim,
     now: datetime | None = None,
 ) -> bool:
-    current_time = now or datetime.now(timezone.utc)
+    current_time = _delivery_utc(now or datetime.now(timezone.utc))
     row = session.execute(
         "SELECT lease_token,lease_until FROM campaign_delivery_event_claims_by_dispatch "
         "WHERE tenant_id=%s AND dispatch_id=%s AND provider_event_id=%s",
@@ -694,7 +696,7 @@ def verify_delivery_event_claim(
         row
         and row.lease_token == claim.lease_token
         and row.lease_until is not None
-        and row.lease_until > current_time
+        and _delivery_utc(row.lease_until) > current_time
     )
 
 
@@ -722,7 +724,7 @@ def defer_delivery_event_claim(
     now: datetime | None = None,
 ) -> datetime | None:
     """Persist failure details and hold the row through bounded exponential backoff."""
-    current_time = now or datetime.now(timezone.utc)
+    current_time = _delivery_utc(now or datetime.now(timezone.utc))
     delay = min(
         DELIVERY_EVENT_RETRY_BASE_SECONDS * (2 ** max(0, claim.attempts - 1)),
         DELIVERY_EVENT_RETRY_MAX_SECONDS,
@@ -765,7 +767,9 @@ def apply_verified_delivery_event(
         provider = str(payload["provider"])
         provider_event_id = str(payload["provider_event_id"])
         provider_message_id = str(payload["provider_message_id"])
-        occurred_at = datetime.fromisoformat(str(payload["occurred_at"]).replace("Z", "+00:00"))
+        occurred_at = _delivery_utc(
+            datetime.fromisoformat(str(payload["occurred_at"]).replace("Z", "+00:00"))
+        )
     except (KeyError, ValueError, TypeError) as exc:
         raise DispatchBlocked("Malformed verified delivery event") from exc
     normalized = str(payload.get("delivery_event_type", "")).casefold()
