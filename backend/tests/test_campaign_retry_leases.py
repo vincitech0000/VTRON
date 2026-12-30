@@ -19,9 +19,10 @@ class Result:
 
 
 class LeaseSession:
-    def __init__(self, due_rows, claim_results):
+    def __init__(self, due_rows, claim_results, claim_row=None):
         self.due_rows = due_rows
         self.claim_results = iter(claim_results)
+        self.claim_row = claim_row
         self.calls = []
 
     def execute(self, query, params=None):
@@ -31,7 +32,7 @@ class LeaseSession:
         if query.startswith("INSERT INTO campaign_dispatch_retry_claims"):
             return Result(applied=next(self.claim_results))
         if query.startswith("SELECT worker_id"):
-            return Result(SimpleNamespace(worker_id="old-worker", lease_until=datetime(2026, 1, 1, tzinfo=timezone.utc)))
+            return Result(self.claim_row or SimpleNamespace(worker_id="old-worker", lease_until=datetime(2026, 1, 1, tzinfo=timezone.utc)))
         if query.startswith("UPDATE campaign_dispatch_retry_claims"):
             return Result(applied=next(self.claim_results))
         if query.startswith("DELETE"):
@@ -83,8 +84,24 @@ def test_release_requires_current_worker_ownership():
     assert "IF worker_id=%s" in session.calls[0][0]
 
 
-def test_complete_retry_removes_queue_row_only_after_owned_claim_release():
+def test_complete_retry_renews_owned_claim_before_deleting_retry_row():
     now = datetime(2026, 1, 1, tzinfo=timezone.utc)
-    session = LeaseSession([], [True])
-    assert complete_dispatch_retry(session, 4, now, uuid4(), uuid4(), "worker-a") is True
-    assert session.calls[1][0].startswith("DELETE FROM campaign_dispatch_retry_by_shard")
+    tenant, dispatch = uuid4(), uuid4()
+    session = LeaseSession(
+        [], [True, True],
+        SimpleNamespace(worker_id="worker-a", lease_until=now + timedelta(seconds=30)),
+    )
+    assert complete_dispatch_retry(session, 4, now, tenant, dispatch, "worker-a", now) is True
+    assert session.calls[1][0].startswith("UPDATE campaign_dispatch_retry_claims")
+    assert session.calls[2][0].startswith("DELETE FROM campaign_dispatch_retry_by_shard")
+    assert session.calls[3][0].startswith("DELETE FROM campaign_dispatch_retry_claims")
+
+
+def test_complete_retry_rejects_an_expired_or_foreign_lease():
+    now = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    session = LeaseSession(
+        [], [],
+        SimpleNamespace(worker_id="other-worker", lease_until=now + timedelta(seconds=30)),
+    )
+    assert complete_dispatch_retry(session, 4, now, uuid4(), uuid4(), "worker-a", now) is False
+    assert len(session.calls) == 1
