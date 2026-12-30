@@ -6,6 +6,7 @@ from pydantic import BaseModel, Field
 from .auth import current_user, owner
 from .telemetry import record_analytics_event
 from .segments import resolve_segment
+from .campaign_dispatch import DispatchBlocked, enqueue_delivery_event_replay
 
 router = APIRouter()
 
@@ -39,6 +40,12 @@ class CampaignCreate(BaseModel):
 
 class ScheduleInput(BaseModel):
     scheduled_at: datetime
+
+
+class DeliveryReplayInput(BaseModel):
+    dispatch_id: str
+    provider_event_id: str = Field(min_length=1, max_length=255)
+    reason: str | None = Field(default=None, max_length=500)
 
 
 @router.get("/campaigns")
@@ -278,9 +285,16 @@ def campaign_delivery_operations(
     items = []
     for dispatch in dispatches:
         events = list(session.execute(
-            "SELECT provider_event_id,event_type,occurred_at,received_at,processed,terminal,attempts,last_error "
+            "SELECT provider_event_id,event_type,occurred_at,received_at,processed,terminal,attempts,last_error,"
+            "payload_json,replay_count,last_replayed_at "
             "FROM campaign_delivery_event_processing_by_dispatch "
             "WHERE tenant_id=%s AND dispatch_id=%s",
+            (tid, dispatch.dispatch_id),
+        ))
+        replay_rows = list(session.execute(
+            "SELECT replay_id,provider_event_id,requested_by,reason,requested_at,status,completed_at,outcome,last_error "
+            "FROM campaign_delivery_replay_history_by_dispatch "
+            "WHERE tenant_id=%s AND dispatch_id=%s LIMIT 100",
             (tid, dispatch.dispatch_id),
         ))
         for event in events:
@@ -332,6 +346,25 @@ def campaign_delivery_operations(
                     else "pending"
                 ),
                 "attempts": event_attempts,
+                "replay_count": int(getattr(event, "replay_count", 0) or 0),
+                "last_replayed_at": (
+                    event.last_replayed_at.isoformat()
+                    if getattr(event, "last_replayed_at", None) else None
+                ),
+                "replays": [
+                    {
+                        "replay_id": str(replay.replay_id),
+                        "requested_by": str(replay.requested_by) if replay.requested_by else None,
+                        "reason": replay.reason,
+                        "requested_at": replay.requested_at.isoformat() if replay.requested_at else None,
+                        "status": replay.status,
+                        "completed_at": replay.completed_at.isoformat() if replay.completed_at else None,
+                        "outcome": replay.outcome,
+                        "last_error": replay.last_error,
+                    }
+                    for replay in replay_rows
+                    if replay.provider_event_id == event.provider_event_id
+                ],
                 "last_error": last_error,
                 "lease_owner": getattr(claim, "worker_id", None) if active_until else None,
                 "lease_until": active_until.isoformat() if active_until else None,
@@ -362,6 +395,114 @@ def campaign_delivery_operations(
         "generated_at": now.isoformat(),
         "stale_after_seconds": 300,
         "notice": "Diagnostics are tenant-scoped. Pending and stale events are not proof of provider delivery; they reflect callback processing state recorded by VYTRON.",
+    }
+
+
+@router.post("/campaigns/{campaign_id}/delivery-replays", status_code=202)
+def request_campaign_delivery_replay(
+    campaign_id: str,
+    body: DeliveryReplayInput,
+    request: Request,
+    user=Depends(owner),
+):
+    """Queue an owner-authorized replay of one terminal, verified callback."""
+    try:
+        cid = UUID(campaign_id)
+        dispatch_id = UUID(body.dispatch_id)
+    except ValueError:
+        raise HTTPException(400, "Invalid campaign or dispatch id")
+
+    session, tid = request.app.state.cassandra_session, _tenant(user)
+    campaign = session.execute(
+        "SELECT campaign_id FROM campaigns_by_tenant "
+        "WHERE tenant_id=%s AND campaign_id=%s",
+        (tid, cid),
+    ).one()
+    if not campaign:
+        raise HTTPException(404, "Campaign not found")
+
+    dispatch = session.execute(
+        "SELECT dispatch_id FROM campaign_dispatch_by_campaign "
+        "WHERE tenant_id=%s AND campaign_id=%s AND dispatch_id=%s",
+        (tid, cid, dispatch_id),
+    ).one()
+    if not dispatch:
+        raise HTTPException(404, "Dispatch not found in this campaign")
+
+    event = session.execute(
+        "SELECT provider,processed,terminal,payload_json "
+        "FROM campaign_delivery_event_processing_by_dispatch "
+        "WHERE tenant_id=%s AND dispatch_id=%s AND provider_event_id=%s",
+        (tid, dispatch_id, body.provider_event_id),
+    ).one()
+    if not event:
+        raise HTTPException(404, "Delivery callback not found")
+    if bool(event.processed):
+        raise HTTPException(409, "This delivery callback has already been processed")
+    if not bool(getattr(event, "terminal", False)):
+        raise HTTPException(409, "Only dead-letter callbacks can be replayed")
+
+    payload = None
+    payload_json = getattr(event, "payload_json", None)
+    if payload_json:
+        try:
+            payload = json.loads(payload_json)
+        except (TypeError, ValueError):
+            payload = None
+    if payload is None:
+        # Older installations may have dead letters created before the
+        # processing ledger retained its own normalized payload.
+        history = session.execute(
+            "SELECT provider_event_id,payload_json FROM campaign_delivery_events_by_dispatch "
+            "WHERE tenant_id=%s AND dispatch_id=%s",
+            (tid, dispatch_id),
+        )
+        for record in history:
+            if record.provider_event_id == body.provider_event_id:
+                try:
+                    payload = json.loads(record.payload_json)
+                except (TypeError, ValueError):
+                    payload = None
+                break
+    if not isinstance(payload, dict):
+        raise HTTPException(
+            409,
+            "The verified callback payload is unavailable; this legacy dead letter cannot be replayed safely",
+        )
+
+    active_replays = session.execute(
+        "SELECT provider_event_id,status FROM campaign_delivery_replay_history_by_dispatch "
+        "WHERE tenant_id=%s AND dispatch_id=%s LIMIT 100",
+        (tid, dispatch_id),
+    )
+    if any(
+        item.provider_event_id == body.provider_event_id
+        and item.status in ("queued", "retrying")
+        for item in active_replays
+    ):
+        raise HTTPException(409, "A replay for this callback is already queued or running")
+
+    try:
+        replay_id = enqueue_delivery_event_replay(
+            session,
+            tid,
+            cid,
+            dispatch_id,
+            body.provider_event_id,
+            payload,
+            UUID(user["user_id"]),
+            body.reason,
+        )
+    except (DispatchBlocked, ValueError) as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+    return {
+        "campaign_id": str(cid),
+        "dispatch_id": str(dispatch_id),
+        "provider_event_id": body.provider_event_id,
+        "replay_id": str(replay_id),
+        "status": "queued",
+        "notice": "The verified callback was queued for reprocessing. No provider message will be sent.",
     }
 
 
