@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 from .auth import current_user
 from .telemetry import record_analytics_event
+from .telemetry import record_customer_lifecycle_event
 from .workflow_events import publish_workflow_trigger
 
 router = APIRouter()
@@ -130,6 +131,13 @@ def create_conversation(body: ConversationCreate, request: Request, user=Depends
         preview = body.initial_message[:500] if body.initial_message else None
         s.execute("INSERT INTO conversations_by_contact (tenant_id,contact_id,updated_at,conversation_id,channel,status,priority,subject,last_message_preview) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)", (tid, contact_id, now, cid, body.channel, status, priority, body.subject, preview))
         s.execute("INSERT INTO customer_activity_by_contact (tenant_id,contact_id,event_id,occurred_at,event_type,title,description,resource_type,resource_id,actor_id) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)", (tid, contact_id, uuid1(), now, "conversation_created", body.subject or "New conversation", "Inbox conversation created", "conversation", cid, UUID(user["user_id"])))
+        record_customer_lifecycle_event(
+            s, tid, contact_id, "conversation_started", "conversation", cid, now,
+        )
+        if body.initial_message:
+            record_customer_lifecycle_event(
+                s, tid, contact_id, "message_received", "message", mid, now,
+            )
     publish_workflow_trigger(request,tid,"conversation.created","conversation",cid,now,{"conversation_id":str(cid),"contact_id":str(contact_id) if contact_id else None,"channel":body.channel,"status":status},UUID(user["user_id"]))
     return {"conversation_id": str(cid), "status": status, "channel": body.channel, "inbox_bucket": bucket}
 
@@ -305,4 +313,8 @@ def add_message(conversation_id: str, body: MessageCreate, request: Request, use
         s.execute("DELETE FROM conversations_by_contact WHERE tenant_id=%s AND contact_id=%s AND updated_at=%s AND conversation_id=%s", (tid, conversation.contact_id, conversation.updated_at, cid))
         s.execute("INSERT INTO conversations_by_contact (tenant_id,contact_id,updated_at,conversation_id,channel,status,priority,subject,last_message_preview) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)", (tid, conversation.contact_id, now, cid, conversation.channel, conversation.status, conversation.priority, conversation.subject, preview))
         s.execute("INSERT INTO customer_activity_by_contact (tenant_id,contact_id,event_id,occurred_at,event_type,title,description,resource_type,resource_id,actor_id) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)", (tid, conversation.contact_id, uuid1(), now, "message_" + body.direction, "Conversation updated", body.content[:500], "conversation", cid, UUID(user["user_id"])))
+        if body.direction == "inbound":
+            record_customer_lifecycle_event(
+                s, tid, conversation.contact_id, "message_received", "message", mid, now,
+            )
     return {"message_id": str(mid), "conversation_id": conversation_id, "delivery_status": delivery}
