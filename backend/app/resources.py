@@ -142,14 +142,27 @@ def update_resource(resource:str,resource_id:str,body:ResourceInput,request:Requ
     table,idcol,allowed=RESOURCE[resource]; data=body.data
     if not data or set(data)-allowed: raise HTTPException(422,"Empty or invalid update fields")
     assignments=[]; values=[]
-    for key,value in data.items():
-        value=_coerce(key,value)
+    prepared={key:_coerce(key,value) for key,value in data.items()}
+    for key,value in prepared.items():
         assignments.append(f"{key}=%s"); values.append(value)
     if resource!="tags": assignments.append("updated_at=%s"); values.append(datetime.now(timezone.utc))
     values.extend([UUID(user["tenant_id"]),rid]); s=request.app.state.cassandra_session
-    found=s.execute(f"SELECT {idcol} FROM {table} WHERE tenant_id=%s AND {idcol}=%s",(UUID(user["tenant_id"]),rid)).one()
+    found=s.execute(f"SELECT * FROM {table} WHERE tenant_id=%s AND {idcol}=%s",(UUID(user["tenant_id"]),rid)).one()
     if not found: raise HTTPException(404,"Not found")
+    tid=UUID(user["tenant_id"])
+    if resource in ("deals","tasks"):
+        if "contact_id" in prepared:
+            _validate_contact(s,tid,prepared["contact_id"])
+        old_contact=getattr(found,"contact_id",None)
+        if old_contact:
+            index_table="deals_by_contact" if resource=="deals" else "tasks_by_contact"
+            index_id="deal_id" if resource=="deals" else "task_id"
+            s.execute(f"DELETE FROM {index_table} WHERE tenant_id=%s AND contact_id=%s AND updated_at=%s AND {index_id}=%s",(tid,old_contact,found.updated_at,rid))
     s.execute(f"UPDATE {table} SET {','.join(assignments)} WHERE tenant_id=%s AND {idcol}=%s",tuple(values))
+    if resource in ("deals","tasks"):
+        merged={key:getattr(found,key,None) for key in found._fields}
+        merged.update(prepared)
+        _maintain_customer_index(s,resource,tid,rid,merged,datetime.now(timezone.utc),UUID(user["user_id"]),"updated")
     _audit(s,user["tenant_id"],user["user_id"],"update",resource,resource_id)
     return {"id":resource_id,"status":"updated"}
 @router.delete("/{resource}/{resource_id}")
