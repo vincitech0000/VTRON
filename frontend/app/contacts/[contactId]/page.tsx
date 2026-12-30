@@ -19,10 +19,10 @@ export default function Customer360Page(){
       .then(setData).catch(e=>setError(e.message)).finally(()=>setLoading(false));
   },[params.contactId]);
   if(loading)return <main className="customer-page"><p>Loading Customer 360…</p></main>;
-  if(error||!data)return <main className="customer-page"><Link href="/app/contacts">← Contacts</Link><p className="customer-error">{error||"No profile data."}</p></main>;
+  if(error||!data)return <main className="customer-page"><Link href="/contacts">← Contacts</Link><p className="customer-error">{error||"No profile data."}</p></main>;
   const c=data.contact;
   return <main className="customer-page">
-    <Link className="customer-back" href="/app/contacts">← All contacts</Link>
+    <Link className="customer-back" href="/contacts">← All contacts</Link>
     <header className="customer-header"><div><p className="customer-eyebrow">CUSTOMER 360</p><h1>{c.full_name||"Unnamed contact"}</h1><p>{c.email||"No email"} · {c.phone||"No phone"} · {c.status||"Active"}</p></div></header>
     <div className="customer-kpis"><div><b>{data.deals.length}</b><span>Deals</span></div><div><b>{data.tasks.length}</b><span>Tasks</span></div><div><b>{data.conversations.length}</b><span>Conversations</span></div><div><b>{data.activity.length}</b><span>Activity events</span></div></div>
     <div className="customer-grid">
