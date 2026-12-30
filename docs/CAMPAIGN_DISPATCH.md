@@ -384,3 +384,12 @@ Owner-only campaign delivery diagnostics are exposed through
 `GET /v1/campaigns/{campaign_id}/delivery-operations`. The response lists
 pending/stale callback records, attempts and bounded error summaries; all
 queries are tenant-scoped and capped to 5,000 dispatches.
+
+
+Verified callbacks for provider messages that have no tenant-scoped
+VYTRON correlation are acknowledged as unmatched and ignored by the delivery
+worker, rather than repeatedly retrying and blocking a Kafka partition. This
+covers messages sent outside VYTRON through the same Resend account. Deferred
+events expose a `retry_after` timestamp in the owner diagnostics; deferred
+claim rows clear their worker owner while retaining the compare-and-set token
+until the next attempt is due.
