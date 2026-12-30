@@ -9,7 +9,12 @@ from cassandra.cluster import Cluster
 from kafka import KafkaConsumer, KafkaProducer
 from kafka.structs import OffsetAndMetadata, TopicPartition
 
-from app.campaign_dispatch import apply_verified_delivery_event
+from app.campaign_dispatch import (
+    apply_verified_delivery_event,
+    claim_delivery_event_processing,
+    defer_delivery_event_claim,
+    prepare_delivery_event_processing_record,
+)
 
 log = logging.getLogger("vytron.campaign_delivery_worker")
 SHARDS = 64
@@ -45,11 +50,43 @@ def relay_outbox_once(session, producer, limit=100):
     return published
 
 
-def process_event(session, event):
-    """Process only verified webhook envelopes; other campaign events remain available to other groups."""
-    if event.get("event_type") != "campaign.delivery.webhook.received":
+def process_event(session, event, worker_id="campaign-delivery-worker"):
+    """Claim a verified callback before applying it; failed attempts back off durably."""
+    if not isinstance(event, dict) or event.get("event_type") != "campaign.delivery.webhook.received":
         return {"ignored": True}
-    return apply_verified_delivery_event(session, event)
+    identity = prepare_delivery_event_processing_record(session, event)
+    if identity["processed"]:
+        return {
+            "applied": False,
+            "duplicate": True,
+            "dispatch_id": str(identity["dispatch_id"]),
+        }
+    claim = claim_delivery_event_processing(
+        session,
+        identity["tenant_id"],
+        identity["dispatch_id"],
+        identity["provider_event_id"],
+        worker_id,
+    )
+    if claim is None:
+        return {"applied": False, "busy": True, "dispatch_id": str(identity["dispatch_id"])}
+    try:
+        return apply_verified_delivery_event(session, event, claim=claim)
+    except Exception as exc:
+        retry_at = defer_delivery_event_claim(session, claim, str(exc))
+        log.warning(
+            "Delivery event %s deferred until %s after attempt %s: %s",
+            claim.provider_event_id,
+            retry_at.isoformat() if retry_at else "lease lost",
+            claim.attempts,
+            str(exc)[:300],
+        )
+        return {
+            "applied": False,
+            "busy": True,
+            "retry_at": retry_at.isoformat() if retry_at else None,
+            "attempts": claim.attempts,
+        }
 
 
 def main():
@@ -76,7 +113,10 @@ def main():
         value_deserializer=lambda value: json.loads(value.decode("utf-8")),
         max_poll_interval_ms=600000,
     )
-    log.info("VYTRON campaign delivery worker started")
+    worker_id = os.getenv("VYTRON_CAMPAIGN_DELIVERY_WORKER_ID") or (
+        f"{os.uname().nodename}:{os.getpid()}"
+    )
+    log.info("VYTRON campaign delivery worker started as %s", worker_id)
     last_relay = 0.0
     try:
         while True:
@@ -93,7 +133,14 @@ def main():
             for _partition, messages in records.items():
                 for message in messages:
                     try:
-                        result = process_event(session, message.value)
+                        result = process_event(session, message.value, worker_id)
+                        if result.get("busy"):
+                            consumer.seek(
+                                TopicPartition(message.topic, message.partition),
+                                message.offset,
+                            )
+                            time.sleep(1)
+                            break
                         if result.get("applied"):
                             log.info("Delivery state updated: %s", result)
                         consumer.commit({
