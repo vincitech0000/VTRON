@@ -90,7 +90,7 @@ def test_custom_chart_create_is_owner_scoped_and_rejects_unknown_metrics():
     assert created["metric"] == "contacts_created"
     query, params = session.calls[-1]
     assert "INSERT INTO analytics_custom_charts_by_tenant" in query
-    assert params[0] == uuid4() if False else params[0]  # UUID tenant is supplied from the caller
+    assert params[0].__str__() == user["tenant_id"]
 
     with pytest.raises(HTTPException) as caught:
         create_custom_analytics_chart(
