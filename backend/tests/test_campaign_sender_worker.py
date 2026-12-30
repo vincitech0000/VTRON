@@ -202,3 +202,76 @@ def test_retry_worker_completes_claim_after_success(monkeypatch):
     assert result["status"] == "sent"
     assert result["retry_claim_completed"] is True
     assert len(completed) == 1
+
+
+
+def test_materialize_repairs_both_missing_dispatch_projections():
+    tenant, campaign_id, dispatch_id, contact_id = (uuid4() for _ in range(4))
+    from app.campaign_dispatch import recipient_idempotency_key
+    channel = "email"
+    created_at = datetime(2026, 12, 30, 12, 0, tzinfo=timezone.utc)
+    event = {
+        "event_type": "campaign.dispatch.queued",
+        "tenant_id": str(tenant),
+        "campaign_id": str(campaign_id),
+        "dispatch_id": str(dispatch_id),
+        "contact_id": str(contact_id),
+        "channel": channel,
+        "idempotency_key": recipient_idempotency_key(tenant, campaign_id, contact_id, channel),
+        "created_at": created_at.isoformat(),
+    }
+    session = Session([SimpleNamespace(channel="email"), None, None])
+    assert worker.materialize_dispatch_projections(session, event) is True
+    assert len(session.calls) == 3
+    assert "campaigns_by_tenant" in session.calls[0][0]
+    assert "campaign_dispatch_by_campaign" in session.calls[1][0]
+    assert "campaign_dispatch_by_id" in session.calls[2][0]
+    assert "IF NOT EXISTS" in session.calls[1][0]
+    assert "IF NOT EXISTS" in session.calls[2][0]
+
+
+def test_materialize_rejects_wrong_idempotency_key_or_campaign_channel():
+    tenant, campaign_id, dispatch_id, contact_id = (uuid4() for _ in range(4))
+    from app.campaign_dispatch import recipient_idempotency_key
+    event = {
+        "event_type": "campaign.dispatch.queued",
+        "tenant_id": str(tenant),
+        "campaign_id": str(campaign_id),
+        "dispatch_id": str(dispatch_id),
+        "contact_id": str(contact_id),
+        "channel": "email",
+        "idempotency_key": "not-the-tenant-recipient-key",
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    session = Session([])
+    assert not worker.materialize_dispatch_projections(session, event)
+    assert session.calls == []
+
+    event["idempotency_key"] = recipient_idempotency_key(
+        tenant, campaign_id, contact_id, "email"
+    )
+    session = Session([SimpleNamespace(channel="telegram")])
+    assert not worker.materialize_dispatch_projections(session, event)
+    assert len(session.calls) == 1
+
+
+def test_queue_event_materializes_before_processing(monkeypatch):
+    tenant, campaign_id, dispatch_id, contact_id = (uuid4() for _ in range(4))
+    event = {
+        "event_type": "campaign.dispatch.queued",
+        "tenant_id": str(tenant),
+        "campaign_id": str(campaign_id),
+        "dispatch_id": str(dispatch_id),
+        "contact_id": str(contact_id),
+        "channel": "email",
+        "idempotency_key": "already-validated-by-materializer",
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    calls = []
+    monkeypatch.setattr(worker, "materialize_dispatch_projections",
+                        lambda _session, _event: calls.append("materialize") or True)
+    monkeypatch.setattr(worker, "process_queued_dispatch",
+                        lambda *_args, **_kwargs: calls.append("process") or {"status": "sent"})
+    result = worker.process_dispatch_event(Session([]), event, "worker-1")
+    assert result == {"status": "sent"}
+    assert calls == ["materialize", "process"]
