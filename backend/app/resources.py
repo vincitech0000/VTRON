@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Query
 from pydantic import BaseModel, Field
 from .auth import current_user, owner
 from .telemetry import record_analytics_event
+from .workflow_events import publish_workflow_trigger
 
 router=APIRouter()
 JSON_FIELDS={"custom_fields","audience_json","content_json","stages_json","options_json","checklist_json","dependencies_json","notifications_json","recurrence_json","trigger_config_json","conditions_json","actions_json","metadata_json"}
@@ -123,6 +124,7 @@ def create_resource(resource:str,body:ResourceInput,request:Request,user=Depends
     session=request.app.state.cassandra_session
     if resource=="contacts":
         _customer_event(session,tid,rid,"created",data.get("full_name") or "Contact created","Contact created","contact",rid,uid)
+        publish_workflow_trigger(request,tid,"contact.created","contact",rid,now,{"contact_id":str(rid),"full_name":data.get("full_name"),"email":data.get("email"),"status":data.get("status")},uid)
     _maintain_customer_index(session,resource,tid,rid,prepared,now,uid,"created")
     metric={"contacts":"contacts_created","deals":"deals_created","tasks":"tasks_created"}.get(resource)
     if metric:
@@ -149,7 +151,8 @@ def update_resource(resource:str,resource_id:str,body:ResourceInput,request:Requ
     prepared={key:_coerce(key,value) for key,value in data.items()}
     for key,value in prepared.items():
         assignments.append(f"{key}=%s"); values.append(value)
-    if resource!="tags": assignments.append("updated_at=%s"); values.append(datetime.now(timezone.utc))
+    update_time=datetime.now(timezone.utc)
+    if resource!="tags": assignments.append("updated_at=%s"); values.append(update_time)
     values.extend([UUID(user["tenant_id"]),rid]); s=request.app.state.cassandra_session
     found=s.execute(f"SELECT * FROM {table} WHERE tenant_id=%s AND {idcol}=%s",(UUID(user["tenant_id"]),rid)).one()
     if not found: raise HTTPException(404,"Not found")
@@ -168,7 +171,11 @@ def update_resource(resource:str,resource_id:str,body:ResourceInput,request:Requ
         merged.update(prepared)
         _maintain_customer_index(s,resource,tid,rid,merged,datetime.now(timezone.utc),UUID(user["user_id"]),"updated")
     if resource in ("contacts","deals","tasks"):
-        record_analytics_event(s,tid,resource+"_updated",resource+".updated",resource,rid,datetime.now(timezone.utc),UUID(user["user_id"]))
+        record_analytics_event(s,tid,resource+"_updated",resource+".updated",resource,rid,update_time,UUID(user["user_id"]))
+    if resource=="contacts":
+        publish_workflow_trigger(request,tid,"contact.updated","contact",rid,update_time,{"contact_id":str(rid),"full_name":prepared.get("full_name",getattr(found,"full_name",None)),"status":prepared.get("status",getattr(found,"status",None))},UUID(user["user_id"]))
+    if resource=="deals" and "stage" in prepared and prepared["stage"] != getattr(found,"stage",None):
+        publish_workflow_trigger(request,tid,"deal.stage_changed","deal",rid,update_time,{"deal_id":str(rid),"contact_id":str(prepared.get("contact_id",getattr(found,"contact_id",None))) if prepared.get("contact_id",getattr(found,"contact_id",None)) else None,"stage":prepared["stage"]},UUID(user["user_id"]))
     _audit(s,user["tenant_id"],user["user_id"],"update",resource,resource_id)
     return {"id":resource_id,"status":"updated"}
 @router.delete("/{resource}/{resource_id}")
