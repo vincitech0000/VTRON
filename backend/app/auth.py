@@ -36,6 +36,12 @@ class Bootstrap(BaseModel):
     display_name: str=Field(min_length=1,max_length=120)
     password: str=Field(min_length=12,max_length=200)
     bootstrap_key: str
+class Signup(BaseModel):
+    tenant_name: str=Field(min_length=2,max_length=120)
+    email: EmailStr
+    display_name: str=Field(min_length=1,max_length=120)
+    password: str=Field(min_length=12,max_length=200)
+
 class Login(BaseModel):
     email: EmailStr
     password: str
@@ -67,6 +73,41 @@ def _send_otp(email, code):
         if os.getenv("SMTP_STARTTLS","true").lower()=="true": smtp.starttls()
         if os.getenv("SMTP_USERNAME"): smtp.login(os.getenv("SMTP_USERNAME"),os.getenv("SMTP_PASSWORD",""))
         smtp.send_message(msg)
+
+@router.post("/auth/signup",status_code=202)
+def signup(body: Signup, request: Request):
+    email=str(body.email).lower()
+    s=db(request)
+    if s.execute("SELECT email FROM users_by_email WHERE email=%s",(email,)).one():
+        raise HTTPException(409,"Email already registered")
+    challenge_id,tid,uid=uuid4(),uuid4(),uuid4()
+    code=f"{secrets.randbelow(1000000):06d}"
+    payload=json.dumps({"tenant_name":body.tenant_name,"display_name":body.display_name,"password_hash":_hash(body.password),"tenant_id":str(tid),"user_id":str(uid)})
+    now=datetime.now(timezone.utc)
+    s.execute("INSERT INTO signup_challenges_by_email (email,challenge_id,code_hash,payload_json,expires_at,attempts,consumed,created_at) VALUES (%s,%s,%s,%s,%s,%s,%s,%s)",(email,challenge_id,_hash(code),payload,now+timedelta(minutes=10),0,False,now))
+    _send_otp(email,code)
+    return {"challenge_id":str(challenge_id),"expires_in":600,"message":"Verify your email to finish creating your workspace"}
+
+@router.post("/auth/signup/verify",status_code=201)
+def verify_signup(body: OtpVerify, request: Request):
+    email=str(body.email).lower()
+    try: cid=UUID(body.challenge_id)
+    except ValueError: raise HTTPException(400,"Invalid challenge id")
+    s=db(request)
+    row=s.execute("SELECT code_hash,payload_json,expires_at,attempts,consumed FROM signup_challenges_by_email WHERE email=%s AND challenge_id=%s",(email,cid)).one()
+    if not row or row.consumed or row.expires_at.replace(tzinfo=timezone.utc)<datetime.now(timezone.utc) or row.attempts>=5:
+        raise HTTPException(401,"OTP expired or unavailable")
+    s.execute("UPDATE signup_challenges_by_email SET attempts=%s WHERE email=%s AND challenge_id=%s",(row.attempts+1,email,cid))
+    if not _check(body.code,row.code_hash):
+        raise HTTPException(401,"Incorrect OTP")
+    payload=json.loads(row.payload_json); tid=UUID(payload["tenant_id"]); uid=UUID(payload["user_id"]); now=datetime.now(timezone.utc)
+    if s.execute("SELECT email FROM users_by_email WHERE email=%s",(email,)).one():
+        raise HTTPException(409,"Email already registered")
+    s.execute("INSERT INTO tenants_by_id (tenant_id,name,status,created_at) VALUES (%s,%s,%s,%s)",(tid,payload["tenant_name"],"active",now))
+    s.execute("INSERT INTO users_by_tenant (tenant_id,user_id,email,display_name,role,password_hash,status,created_at) VALUES (%s,%s,%s,%s,%s,%s,%s,%s)",(tid,uid,email,payload["display_name"],"owner",payload["password_hash"],"active",now))
+    s.execute("INSERT INTO users_by_email (email,tenant_id,user_id,status) VALUES (%s,%s,%s,%s)",(email,tid,uid,"active"))
+    s.execute("UPDATE signup_challenges_by_email SET consumed=true WHERE email=%s AND challenge_id=%s",(email,cid))
+    return {"tenant_id":str(tid),"user_id":str(uid),"email":email,"role":"owner","message":"Email verified. Workspace created; sign in to continue."}
 
 @router.post("/auth/bootstrap",status_code=201)
 def bootstrap(body: Bootstrap, request: Request):
