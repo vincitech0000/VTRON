@@ -338,16 +338,21 @@ def register_mail_domain(body: MailDomainInput, request: FastAPIRequest, user=De
         existing = _domain_claim(session, domain_name)
         if not existing or existing.tenant_id != tenant_id:
             raise HTTPException(409, "This mail domain is already claimed")
+        # Preserve the canonical remote ID and verification state on a retry.
         token = existing.verification_token
         status = existing.status
         verification_status = existing.verification_status
+        remote_id = existing.stalwart_domain_id
+        created_at = existing.created_at or now
+        updated_at = existing.updated_at or now
     else:
         status, verification_status = "pending_verification", "pending"
+        remote_id, created_at, updated_at = None, now, now
     session.execute(
         "INSERT INTO mail_domains_by_tenant "
         "(tenant_id,domain_name,verification_status,status,verification_token,stalwart_domain_id,created_at,updated_at) "
         "VALUES (%s,%s,%s,%s,%s,%s,%s,%s)",
-        (tenant_id, domain_name, verification_status, status, token, None, now, now),
+        (tenant_id, domain_name, verification_status, status, token, remote_id, created_at, updated_at),
     )
     return {
         "domain": domain_name,
