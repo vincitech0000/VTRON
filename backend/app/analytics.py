@@ -1655,11 +1655,12 @@ def retry_analytics_report_run(
         raise HTTPException(422, "run_month must be the first day of a month")
     tenant_id = UUID(user["tenant_id"])
     session = request.app.state.cassandra_session
-    run = session.execute(
-        "SELECT report_id,scheduled_for,status FROM analytics_report_runs_by_tenant_month "
-        "WHERE tenant_id=%s AND run_month=%s AND run_id=%s LIMIT 1",
-        (tenant_id, run_month, rid),
-    ).one()
+    rows = session.execute(
+        "SELECT run_id,report_id,scheduled_for,status FROM analytics_report_runs_by_tenant_month "
+        "WHERE tenant_id=%s AND run_month=%s LIMIT %s",
+        (tenant_id, run_month, REPORT_HISTORY_MAX_LIMIT),
+    )
+    run = next((row for row in rows if row.run_id == rid), None)
     if not run:
         raise HTTPException(404, "Report run not found")
     if str(run.status or "").casefold() != "failed":
