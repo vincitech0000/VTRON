@@ -359,3 +359,26 @@ re-consent is preserved when its timestamp is newer than the complaint event,
 so delayed webhook retries cannot revoke a newer explicit grant. Configure
 the webhook URL and signing secret in Resend only after production
 infrastructure and tenant secret storage are ready.
+
+
+## Delivery event reconciliation and retry leases
+
+The delivery worker now claims each pending callback in Cassandra before
+changing a campaign dispatch. A separate tenant/dispatch/event lease row
+prevents two worker replicas from applying the same provider event at once.
+Claims expire automatically and can be taken over after a worker crash.
+Processing rows retain attempt counts and the latest error for operations
+visibility. Failed attempts are deferred using bounded exponential backoff
+from 5 seconds up to 5 minutes; the Kafka offset is not committed while the
+event is pending or its lease/backoff is active. Successful processing marks
+the callback complete and deletes only the matching claim token.
+
+Existing installations apply
+`database/campaign_delivery_reconciliation.cql` after
+`database/campaign_delivery_state.cql`. Fresh installs include the claims
+table and diagnostic fields in `database/schema.cql`.
+
+Owner-only campaign delivery diagnostics are exposed through
+`GET /v1/campaigns/{campaign_id}/delivery-operations`. The response lists
+pending/stale callback records, attempts and bounded error summaries; all
+queries are tenant-scoped and capped to 5,000 dispatches.
