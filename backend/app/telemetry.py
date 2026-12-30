@@ -34,12 +34,12 @@ def campaign_failure_reason_code(reason: str | None) -> str:
         return "transient_provider_error"
     if any(token in value for token in ("invalid recipient", "mailbox not found", "unknown address", "invalid number", "not a valid")):
         return "invalid_recipient"
-    if any(token in value for token in ("rejected", "blocked", "policy", "spam", "prohibited")):
-        return "provider_rejected"
-    if any(token in value for token in ("consent", "opt out", "opt-out", "unsubscribed")):
-        return "consent_not_granted"
     if any(token in value for token in ("template", "content rejected", "message format")):
         return "template_issue"
+    if any(token in value for token in ("consent", "opt out", "opt-out", "unsubscribed")):
+        return "consent_not_granted"
+    if any(token in value for token in ("rejected", "blocked", "policy", "spam", "prohibited")):
+        return "provider_rejected"
     return "other"
 
 
