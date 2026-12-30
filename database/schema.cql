@@ -108,3 +108,10 @@ CREATE TABLE IF NOT EXISTS vytron.segments_by_tenant (
   created_at timestamp, updated_at timestamp,
   PRIMARY KEY ((tenant_id), segment_id)
 );
+
+
+-- Immutable workflow definition snapshots.
+CREATE TABLE IF NOT EXISTS vytron.workflow_versions_by_tenant (
+  tenant_id uuid, workflow_id uuid, version int, snapshot_json text, published_at timestamp,
+  PRIMARY KEY ((tenant_id, workflow_id), version)
+);
