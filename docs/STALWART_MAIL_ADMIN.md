@@ -84,3 +84,31 @@ Backend CI covers:
 - [Stalwart Account object](https://www.stalwart.email/docs/ref/object/account/)
 - [Stalwart API key permissions](https://www.stalwart.email/docs/auth/authentication/api-key/)
 - [Managing accounts](https://www.stalwart.email/docs/auth/accounts/manage/)
+\n\n## VYTRON webmail client
+
+The owner-only mail workspace is available at `/app/mail`. It signs in to a mailbox with the mailbox's own Stalwart password (not the VYTRON password), then calls the account's JMAP API through FastAPI.
+
+- `POST /v1/mail/session`: verify mailbox credentials and issue a 30-minute encrypted, HttpOnly cookie.
+- `GET/DELETE /v1/mail/session`: inspect or end the current mailbox session.
+- `GET /v1/mail/folders`: list folders and unread counts.
+- `GET /v1/mail/messages?mailbox_id=<id>&q=<search>&limit=50`: list/search messages.
+- `GET /v1/mail/messages/{message_id}`: read plain-text body and attachment metadata.
+- `POST /v1/mail/messages/{message_id}/read`, `/unread`, `/flag`, `/trash`: change message state.
+- `POST /v1/mail/send`: send text email with optional file attachments.
+- `GET /v1/mail/messages/{message_id}/attachments/{blob_id}`: download an attachment belonging to that message.
+
+### Mailbox session security
+
+Generate a Fernet key and set it as `VYTRON_MAIL_SESSION_KEY`. The encrypted cookie contains the mailbox credential so FastAPI can authenticate to Stalwart without sending the password to the browser on every request. The cookie is HttpOnly, SameSite=Strict, and is bound to the authenticated VYTRON tenant and user. The mailbox-to-tenant mapping is rechecked on every request. Set `VYTRON_MAIL_COOKIE_SECURE=true` behind HTTPS; for local HTTP development only, set it to `false`. Do not rotate the key while active users have mail sessions, because those sessions will be invalidated.
+
+The mail client is owner-only in this initial increment because the current Cassandra mailbox model has workspace-level ownership, not per-user mailbox ACLs. No mailbox password is saved in Cassandra or browser storage. The management API key is not used for user mail access. Mail bodies are returned as plain text and are not rendered as HTML. Attachments are limited to 10 MiB each and 20 MiB total per outgoing message.
+
+### Applying the Cassandra schema to an existing Docker installation
+
+The four Stalwart domain/mailbox ownership tables are already included in `database/schema.cql` and in the standalone `database/stalwart_mail_admin.cql` migration. After pulling the repository, apply the consolidated idempotent schema with:
+
+```powershell
+docker compose run --rm schema-init
+```
+
+Then rebuild/restart the API and frontend. This runs the repository's schema-init service against the running Cassandra container and applies the `CREATE TABLE IF NOT EXISTS` definitions. Back up Cassandra before schema changes. This command has to be run on the Docker host; a GitHub commit does not execute against your running Cassandra instance.
