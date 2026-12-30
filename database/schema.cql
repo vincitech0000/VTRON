@@ -418,3 +418,26 @@ CREATE TABLE IF NOT EXISTS vytron.analytics_alert_audit_by_tenant_month (
   event_id uuid, rule_id uuid, action text, actor_id uuid, status text, details_json text,
   PRIMARY KEY ((tenant_id, event_month), occurred_at, audit_id)
 ) WITH CLUSTERING ORDER BY (occurred_at DESC, audit_id ASC);
+
+
+-- Stalwart mail domain claims and tenant-scoped mailbox mappings.
+CREATE TABLE IF NOT EXISTS vytron.mail_domain_claims_by_name (
+  domain_name text PRIMARY KEY, tenant_id uuid, verification_token text,
+  verification_status text, status text, stalwart_domain_id text,
+  created_at timestamp, updated_at timestamp
+);
+CREATE TABLE IF NOT EXISTS vytron.mail_domains_by_tenant (
+  tenant_id uuid, domain_name text, verification_status text, status text,
+  verification_token text, stalwart_domain_id text, created_at timestamp,
+  updated_at timestamp, PRIMARY KEY ((tenant_id), domain_name)
+);
+CREATE TABLE IF NOT EXISTS vytron.mailbox_claims_by_email (
+  email text PRIMARY KEY, tenant_id uuid, mailbox_id uuid, status text,
+  created_at timestamp, updated_at timestamp
+);
+CREATE TABLE IF NOT EXISTS vytron.mailboxes_by_tenant (
+  tenant_id uuid, mailbox_id uuid, email text, domain_name text,
+  stalwart_account_id text, display_name text, quota_bytes bigint,
+  status text, created_at timestamp, updated_at timestamp,
+  PRIMARY KEY ((tenant_id), mailbox_id)
+);
