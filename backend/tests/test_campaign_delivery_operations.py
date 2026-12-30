@@ -58,14 +58,14 @@ def test_campaign_delivery_operations_returns_stale_callback_and_retry_diagnosti
         provider_event_id="svix-event-1",
         event_type="email.delivered",
         occurred_at=event_time - timedelta(days=1),
-        received_at=event_time,
+        received_at=event_time.replace(tzinfo=None),
         processed=False,
-        attempts=3,
+        attempts=2,
         last_error="temporary Cassandra timeout",
     )
     claim = SimpleNamespace(
         worker_id="delivery-worker-2",
-        lease_until=lease_until,
+        lease_until=lease_until.replace(tzinfo=None),
         attempts=3,
     )
     session = Session(campaign, [dispatch], {dispatch_id: [event]}, [claim])
