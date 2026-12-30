@@ -471,3 +471,325 @@ def update_dashboard_preferences(
         (tenant_id, json.dumps(widgets), UUID(user["user_id"]), datetime.now(timezone.utc)),
     )
     return {"widgets": widgets, "saved": True}
+
+
+from calendar import monthrange
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from email.message import EmailMessage
+from email.utils import formatdate
+import smtplib
+from reportlab.lib import colors
+from reportlab.lib.pagesizes import A4
+from reportlab.lib.styles import getSampleStyleSheet
+from reportlab.lib.units import mm
+from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle
+
+
+REPORT_TYPES = {"overview", "campaign_delivery", "customer_lifecycle"}
+REPORT_FREQUENCIES = {"daily", "weekly", "monthly"}
+REPORT_SHARDS = 32
+MAX_PDF_DAYS = 366
+
+
+def _next_report_run(now, frequency, timezone_name, local_time, weekday=0, month_day=1):
+    zone = ZoneInfo(timezone_name)
+    local_now = now.astimezone(zone)
+    hour, minute = (int(part) for part in local_time.split(":"))
+    candidate_date = local_now.date()
+    for _ in range(370):
+        candidate = datetime(
+            candidate_date.year, candidate_date.month, candidate_date.day,
+            hour, minute, tzinfo=zone,
+        )
+        valid_day = (
+            frequency == "daily"
+            or (frequency == "weekly" and candidate_date.weekday() == weekday)
+            or (frequency == "monthly" and candidate_date.day == month_day)
+        )
+        if valid_day and candidate > local_now:
+            return candidate.astimezone(timezone.utc)
+        candidate_date += timedelta(days=1)
+    raise ValueError("Could not calculate next report run")
+
+
+def _report_period(scheduled_for, frequency, timezone_name):
+    zone = ZoneInfo(timezone_name)
+    local = scheduled_for.astimezone(zone)
+    end = local.date() - timedelta(days=1)
+    if frequency == "weekly":
+        start = end - timedelta(days=6)
+    elif frequency == "monthly":
+        first_this_month = end.replace(day=1)
+        end = first_this_month - timedelta(days=1)
+        start = end.replace(day=1)
+    else:
+        start = end
+    return start, end
+
+
+def generate_analytics_pdf(session, tenant_id, report_type, start, end):
+    """Build an aggregate-only PDF. The caller enforces report type and range."""
+    from reportlab.lib.styles import ParagraphStyle
+
+    buffer = io.BytesIO()
+    document = SimpleDocTemplate(
+        buffer, pagesize=A4, rightMargin=16 * mm, leftMargin=16 * mm,
+        topMargin=16 * mm, bottomMargin=16 * mm,
+        title="VYTRON Analytics Report",
+        author="VYTRON",
+    )
+    styles = getSampleStyleSheet()
+    story = [
+        Paragraph("VYTRON Analytics Report", styles["Title"]),
+        Paragraph(
+            f"{report_type.replace('_', ' ').title()} · {start.isoformat()} to {end.isoformat()} · UTC",
+            styles["Normal"],
+        ),
+        Spacer(1, 8 * mm),
+    ]
+    if report_type == "overview":
+        rows = [["Date", *METRICS.keys()]]
+        day = start
+        while day <= end:
+            values = []
+            for metric in METRICS:
+                row = session.execute(
+                    "SELECT COUNT(*) AS total FROM analytics_events_by_tenant_day "
+                    "WHERE tenant_id=%s AND metric_day=%s AND metric=%s",
+                    (tenant_id, day, metric),
+                ).one()
+                values.append(int(getattr(row, "total", 0) or 0) if row else 0)
+            rows.append([day.isoformat(), *values])
+            day += timedelta(days=1)
+        story.append(Paragraph("Workspace activity by day", styles["Heading2"]))
+        story.append(Paragraph("Aggregate event counts only. No contact details or message content are included.", styles["BodyText"]))
+        table = Table(rows, repeatRows=1)
+        table.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#243247")),
+            ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+            ("GRID", (0, 0), (-1, -1), 0.25, colors.HexColor("#CBD5E1")),
+            ("FONTSIZE", (0, 0), (-1, -1), 6),
+            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ]))
+        story.append(table)
+    elif report_type == "campaign_delivery":
+        outcomes = {key: 0 for key in CAMPAIGN_OUTCOMES}
+        scanned = 0
+        day = start
+        while day <= end:
+            for channel in CAMPAIGN_CHANNELS:
+                remaining = MAX_CAMPAIGN_ANALYTICS_ROWS - scanned
+                rows = list(session.execute(
+                    "SELECT outcome FROM campaign_delivery_analytics_by_tenant_day "
+                    "WHERE tenant_id=%s AND metric_day=%s AND channel=%s LIMIT %s",
+                    (tenant_id, day, channel, remaining + 1),
+                ))
+                if len(rows) > remaining:
+                    raise ValueError("Campaign report exceeds the 10,000-event scan limit")
+                scanned += len(rows)
+                for row in rows:
+                    if row.outcome in outcomes:
+                        outcomes[row.outcome] += 1
+            day += timedelta(days=1)
+        story.append(Paragraph("Campaign delivery outcomes", styles["Heading2"]))
+        story.append(Paragraph(f"Events scanned: {scanned}", styles["BodyText"]))
+        table = Table([["Outcome", "Count"]] + [[key.title(), value] for key, value in outcomes.items()], repeatRows=1)
+        table.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#243247")),
+            ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+            ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#CBD5E1")),
+            ("FONTSIZE", (0, 0), (-1, -1), 9),
+        ]))
+        story.append(table)
+    else:
+        counts = {key: set() for key in CUSTOMER_LIFECYCLE_EVENT_TYPES}
+        first_month = start.replace(day=1)
+        last_month = end.replace(day=1)
+        month = first_month
+        scanned = 0
+        while month <= last_month:
+            for event_type in CUSTOMER_LIFECYCLE_EVENT_TYPES:
+                remaining = MAX_CUSTOMER_LIFECYCLE_EVENTS - scanned
+                rows = list(session.execute(
+                    "SELECT contact_id FROM customer_lifecycle_events_by_tenant_month "
+                    "WHERE tenant_id=%s AND event_month=%s AND event_type=%s LIMIT %s",
+                    (tenant_id, month, event_type, remaining + 1),
+                ))
+                if len(rows) > remaining:
+                    raise ValueError("Customer lifecycle report exceeds the 20,000-event scan limit")
+                scanned += len(rows)
+                counts[event_type].update(row.contact_id for row in rows if row.contact_id)
+            month = _month_offset(month, 1)
+        story.append(Paragraph("Customer lifecycle funnel", styles["Heading2"]))
+        table = Table(
+            [["Stage", "Distinct contacts"]] +
+            [[key.replace("_", " ").title(), len(value)] for key, value in counts.items()],
+            repeatRows=1,
+        )
+        table.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#243247")),
+            ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+            ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#CBD5E1")),
+            ("FONTSIZE", (0, 0), (-1, -1), 9),
+        ]))
+        story.append(table)
+        story.append(Spacer(1, 3 * mm))
+        story.append(Paragraph("Funnel stages are distinct contacts observed in each event type, not a strict sequential conversion path.", styles["BodyText"]))
+    story.append(Spacer(1, 6 * mm))
+    story.append(Paragraph(f"Generated at {datetime.now(timezone.utc).isoformat()}. Historical event coverage depends on when analytics instrumentation was enabled.", styles["Italic"]))
+    document.build(story)
+    return buffer.getvalue()
+
+
+@router.get("/analytics/export/{report_type}.pdf")
+def export_analytics_pdf(
+    report_type: str,
+    request: Request,
+    start_date: str,
+    end_date: str,
+    user=Depends(current_user),
+):
+    if report_type not in REPORT_TYPES:
+        raise HTTPException(404, "Unsupported analytics report type")
+    start = _parse_report_date(start_date, "start_date")
+    end = _parse_report_date(end_date, "end_date")
+    if end < start:
+        raise HTTPException(422, "end_date must be on or after start_date")
+    if (end - start).days + 1 > MAX_PDF_DAYS:
+        raise HTTPException(422, "PDF reports are limited to 366 days")
+    try:
+        content = generate_analytics_pdf(
+            request.app.state.cassandra_session, UUID(user["tenant_id"]),
+            report_type, start, end,
+        )
+    except ValueError as exc:
+        raise HTTPException(413, str(exc))
+    filename = f"vytron-{report_type}-{start.isoformat()}-to-{end.isoformat()}.pdf"
+    return StreamingResponse(
+        iter([content]), media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@router.get("/analytics/report-schedules")
+def list_analytics_report_schedules(request: Request, user=Depends(owner)):
+    tenant_id = UUID(user["tenant_id"])
+    rows = request.app.state.cassandra_session.execute(
+        "SELECT report_id,name,report_type,frequency,timezone,local_time,weekday,month_day,"
+        "recipients_json,enabled,next_run_at,last_run_at,last_status "
+        "FROM analytics_report_schedules_by_tenant WHERE tenant_id=%s",
+        (tenant_id,),
+    )
+    return {"items": [{
+        "report_id": str(row.report_id), "name": row.name,
+        "report_type": row.report_type, "frequency": row.frequency,
+        "timezone": row.timezone, "local_time": row.local_time,
+        "weekday": row.weekday, "month_day": row.month_day,
+        "recipients": json.loads(row.recipients_json or "[]"),
+        "enabled": bool(row.enabled),
+        "next_run_at": row.next_run_at.isoformat() if row.next_run_at else None,
+        "last_run_at": row.last_run_at.isoformat() if row.last_run_at else None,
+        "last_status": row.last_status,
+    } for row in rows]}
+
+
+@router.post("/analytics/report-schedules", status_code=201)
+def create_analytics_report_schedule(request: Request, body: dict, user=Depends(owner)):
+    name = str(body.get("name", "")).strip()
+    report_type = body.get("report_type")
+    frequency = body.get("frequency")
+    timezone_name = str(body.get("timezone", "UTC"))
+    local_time = str(body.get("local_time", "09:00"))
+    weekday = body.get("weekday", 0)
+    month_day = body.get("month_day", 1)
+    recipients = body.get("recipients")
+    if not name or len(name) > 100:
+        raise HTTPException(422, "name must contain 1–100 characters")
+    if report_type not in REPORT_TYPES or frequency not in REPORT_FREQUENCIES:
+        raise HTTPException(422, "Unsupported report type or frequency")
+    if not isinstance(recipients, list) or not recipients or len(recipients) > 10:
+        raise HTTPException(422, "Choose between 1 and 10 tenant member recipients")
+    try:
+        hour, minute = (int(part) for part in local_time.split(":"))
+        if len(local_time) != 5 or not (0 <= hour <= 23 and 0 <= minute <= 59):
+            raise ValueError()
+        zone = ZoneInfo(timezone_name)
+    except (ValueError, TypeError, ZoneInfoNotFoundError):
+        raise HTTPException(422, "timezone or local_time is invalid")
+    if not isinstance(weekday, int) or isinstance(weekday, bool) or not 0 <= weekday <= 6:
+        raise HTTPException(422, "weekday must be between 0 (Monday) and 6 (Sunday)")
+    if not isinstance(month_day, int) or isinstance(month_day, bool) or not 1 <= month_day <= 28:
+        raise HTTPException(422, "month_day must be between 1 and 28")
+    try:
+        recipient_ids = list(dict.fromkeys(UUID(str(value)) for value in recipients))
+    except (TypeError, ValueError):
+        raise HTTPException(422, "Each recipient must be a valid tenant user ID")
+    if len(recipient_ids) != len(recipients):
+        raise HTTPException(422, "Recipient IDs must be unique")
+    session = request.app.state.cassandra_session
+    tenant_id, user_id = UUID(user["tenant_id"]), UUID(user["user_id"])
+    for recipient_id in recipient_ids:
+        if not session.execute(
+            "SELECT user_id FROM users_by_tenant WHERE tenant_id=%s AND user_id=%s",
+            (tenant_id, recipient_id),
+        ).one():
+            raise HTTPException(422, "Every recipient must be a member of this workspace")
+    now = datetime.now(timezone.utc)
+    next_run = _next_report_run(now, frequency, timezone_name, local_time, weekday, month_day)
+    report_id = uuid4()
+    shard = tenant_id.int % REPORT_SHARDS
+    recipients_json = json.dumps([str(value) for value in recipient_ids])
+    session.execute(
+        "INSERT INTO analytics_report_schedules_by_tenant "
+        "(tenant_id,report_id,name,report_type,frequency,timezone,local_time,weekday,month_day,"
+        "recipients_json,enabled,next_run_at,created_by,updated_at,last_run_at,last_status) "
+        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+        (tenant_id,report_id,name,report_type,frequency,timezone_name,local_time,weekday,month_day,
+         recipients_json,True,next_run,user_id,now,None,"scheduled"),
+    )
+    session.execute(
+        "INSERT INTO analytics_report_schedule_due_by_shard "
+        "(shard,next_run_at,report_id,tenant_id) VALUES (%s,%s,%s,%s)",
+        (shard,next_run,report_id,tenant_id),
+    )
+    return {"report_id": str(report_id), "next_run_at": next_run.isoformat(), "enabled": True}
+
+
+@router.post("/analytics/report-schedules/{report_id}/enabled")
+def set_analytics_report_schedule_enabled(
+    report_id: str, request: Request, body: dict, user=Depends(owner)
+):
+    try:
+        rid = UUID(report_id)
+    except ValueError:
+        raise HTTPException(400, "Invalid report schedule ID")
+    enabled = body.get("enabled")
+    if not isinstance(enabled, bool):
+        raise HTTPException(422, "enabled must be a boolean")
+    tenant_id = UUID(user["tenant_id"])
+    session = request.app.state.cassandra_session
+    row = session.execute(
+        "SELECT next_run_at,report_type,frequency,timezone,local_time,weekday,month_day "
+        "FROM analytics_report_schedules_by_tenant WHERE tenant_id=%s AND report_id=%s",
+        (tenant_id, rid),
+    ).one()
+    if not row:
+        raise HTTPException(404, "Report schedule not found")
+    now = datetime.now(timezone.utc)
+    next_run = row.next_run_at
+    if enabled and not next_run or (enabled and next_run <= now):
+        next_run = _next_report_run(
+            now, row.frequency, row.timezone, row.local_time, row.weekday, row.month_day
+        )
+    session.execute(
+        "UPDATE analytics_report_schedules_by_tenant SET enabled=%s,next_run_at=%s,updated_at=%s "
+        "WHERE tenant_id=%s AND report_id=%s",
+        (enabled,next_run,now,tenant_id,rid),
+    )
+    if enabled:
+        session.execute(
+            "INSERT INTO analytics_report_schedule_due_by_shard "
+            "(shard,next_run_at,report_id,tenant_id) VALUES (%s,%s,%s,%s)",
+            (tenant_id.int % REPORT_SHARDS,next_run,rid,tenant_id),
+        )
+    return {"report_id": report_id, "enabled": enabled, "next_run_at": next_run.isoformat() if next_run else None}
