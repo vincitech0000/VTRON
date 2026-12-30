@@ -512,6 +512,7 @@ def withdraw_email_consent_for_complaint(
 DELIVERY_EVENT_LEASE_SECONDS = 60
 DELIVERY_EVENT_RETRY_BASE_SECONDS = 5
 DELIVERY_EVENT_RETRY_MAX_SECONDS = 300
+DELIVERY_EVENT_MAX_ATTEMPTS = 10
 
 
 def _delivery_utc(value: datetime) -> datetime:
@@ -527,6 +528,12 @@ class DeliveryEventClaim:
     lease_token: UUID
     lease_until: datetime
     attempts: int
+
+
+@dataclass(frozen=True)
+class DeliveryEventDeferral:
+    retry_at: datetime | None
+    terminal: bool
 
 
 def prepare_delivery_event_processing_record(
@@ -581,7 +588,7 @@ def prepare_delivery_event_processing_record(
     dispatch_id = mapping.dispatch_id
     event_key = (tenant_id, dispatch_id, provider_event_id)
     existing = session.execute(
-        "SELECT processed FROM campaign_delivery_event_processing_by_dispatch "
+        "SELECT processed,terminal FROM campaign_delivery_event_processing_by_dispatch "
         "WHERE tenant_id=%s AND dispatch_id=%s AND provider_event_id=%s",
         event_key,
     ).one()
@@ -589,11 +596,11 @@ def prepare_delivery_event_processing_record(
         event_batch = BatchStatement()
         event_batch.add(
             "INSERT INTO campaign_delivery_event_processing_by_dispatch "
-            "(tenant_id,dispatch_id,provider_event_id,provider,event_type,occurred_at,received_at,processed,attempts,last_error) "
-            "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) IF NOT EXISTS",
+            "(tenant_id,dispatch_id,provider_event_id,provider,event_type,occurred_at,received_at,processed,terminal,attempts,last_error) "
+            "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) IF NOT EXISTS",
             (
                 tenant_id, dispatch_id, provider_event_id, provider, normalized,
-                occurred_at, received_at, False, 0, None,
+                occurred_at, received_at, False, False, 0, None,
             ),
         )
         event_batch.add(
@@ -609,7 +616,7 @@ def prepare_delivery_event_processing_record(
         )
         session.execute(event_batch).one()
         existing = session.execute(
-            "SELECT processed FROM campaign_delivery_event_processing_by_dispatch "
+            "SELECT processed,terminal FROM campaign_delivery_event_processing_by_dispatch "
             "WHERE tenant_id=%s AND dispatch_id=%s AND provider_event_id=%s",
             event_key,
         ).one()
@@ -620,6 +627,7 @@ def prepare_delivery_event_processing_record(
         "dispatch_id": dispatch_id,
         "provider_event_id": provider_event_id,
         "processed": bool(existing.processed),
+        "terminal": bool(getattr(existing, "terminal", False)),
         "campaign_id": mapping.campaign_id,
     }
 
@@ -640,11 +648,11 @@ def claim_delivery_event_processing(
         raise ValueError("lease_seconds must be between 5 and 900")
     current_time = _delivery_utc(now or datetime.now(timezone.utc))
     processing = session.execute(
-        "SELECT processed FROM campaign_delivery_event_processing_by_dispatch "
+        "SELECT processed,terminal FROM campaign_delivery_event_processing_by_dispatch "
         "WHERE tenant_id=%s AND dispatch_id=%s AND provider_event_id=%s",
         (tenant_id, dispatch_id, provider_event_id),
     ).one()
-    if not processing or bool(processing.processed):
+    if not processing or bool(processing.processed) or bool(getattr(processing, "terminal", False)):
         return None
 
     existing = session.execute(
@@ -730,9 +738,29 @@ def defer_delivery_event_claim(
     claim: DeliveryEventClaim,
     error: str,
     now: datetime | None = None,
-) -> datetime | None:
-    """Persist failure details and hold the row through bounded exponential backoff."""
+) -> DeliveryEventDeferral | None:
+    """Record a retry/backoff, or terminally close a callback after max attempts."""
     current_time = _delivery_utc(now or datetime.now(timezone.utc))
+    message = str(error)[:1000]
+    if not verify_delivery_event_claim(session, claim, now=current_time):
+        return None
+
+    if claim.attempts >= DELIVERY_EVENT_MAX_ATTEMPTS:
+        result = session.execute(
+            "UPDATE campaign_delivery_event_processing_by_dispatch "
+            "SET attempts=%s,last_error=%s,terminal=%s "
+            "WHERE tenant_id=%s AND dispatch_id=%s AND provider_event_id=%s "
+            "IF processed=%s AND terminal=%s",
+            (
+                claim.attempts, message, True, claim.tenant_id,
+                claim.dispatch_id, claim.provider_event_id, False, False,
+            ),
+        ).one()
+        if not bool(getattr(result, "applied", False)):
+            return None
+        complete_delivery_event_claim(session, claim, now=current_time)
+        return DeliveryEventDeferral(retry_at=None, terminal=True)
+
     delay = min(
         DELIVERY_EVENT_RETRY_BASE_SECONDS * (2 ** max(0, claim.attempts - 1)),
         DELIVERY_EVENT_RETRY_MAX_SECONDS,
@@ -755,11 +783,11 @@ def defer_delivery_event_claim(
         "SET attempts=%s,last_error=%s "
         "WHERE tenant_id=%s AND dispatch_id=%s AND provider_event_id=%s",
         (
-            claim.attempts, str(error)[:1000], claim.tenant_id,
+            claim.attempts, message, claim.tenant_id,
             claim.dispatch_id, claim.provider_event_id,
         ),
     )
-    return retry_at
+    return DeliveryEventDeferral(retry_at=retry_at, terminal=False)
 
 
 def apply_verified_delivery_event(
