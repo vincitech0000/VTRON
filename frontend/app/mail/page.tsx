@@ -133,7 +133,7 @@ export default function MailPage() {
     setBusy(true);
     try {
       await call("/v1/mail/session", { method: "DELETE" });
-      setMailbox(""); setFolders([]); setMessages([]); setSelected(null);
+      setMailbox(""); setFolders([]); setMessages([]); setSelected(null); setFolderId("");
       setNotice("Mailbox signed out.");
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not sign out.");
