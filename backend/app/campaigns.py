@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 from .auth import current_user
 from .telemetry import record_analytics_event
+from .segments import resolve_segment
 
 router = APIRouter()
 
@@ -93,25 +94,32 @@ def preview_campaign(campaign_id: str, request: Request, user=Depends(current_us
     if not row:
         raise HTTPException(404, "Campaign not found")
     audience = json.loads(row.audience_json or "{}")
-    contact_ids = audience.get("contact_ids", [])
-    if not isinstance(contact_ids, list) or len(contact_ids) > 500:
-        raise HTTPException(422, "Preview supports up to 500 explicit contact_ids")
+    if audience.get("segment_id"):
+        _, audience_contacts = resolve_segment(session, tid, audience["segment_id"])
+        if len(audience_contacts) > 500:
+            raise HTTPException(422, "Campaign preview supports up to 500 matched contacts; narrow the segment")
+    else:
+        contact_ids = audience.get("contact_ids", [])
+        if not isinstance(contact_ids, list) or len(contact_ids) > 500:
+            raise HTTPException(422, "Preview supports up to 500 explicit contact_ids")
+        audience_contacts = []
+        for value in contact_ids:
+            try:
+                contact_id = UUID(str(value))
+            except (ValueError, TypeError):
+                raise HTTPException(422, "Audience contains an invalid contact id")
+            contact = session.execute(
+                "SELECT contact_id,full_name,email,phone FROM contacts_by_tenant WHERE tenant_id=%s AND contact_id=%s",
+                (tid, contact_id),
+            ).one()
+            if contact:
+                audience_contacts.append(contact)
     valid = []
     ineligible = 0
-    for value in contact_ids:
-        try:
-            contact_id = UUID(str(value))
-        except (ValueError, TypeError):
-            raise HTTPException(422, "Audience contains an invalid contact id")
-        contact = session.execute(
-            "SELECT contact_id,full_name,email,phone FROM contacts_by_tenant WHERE tenant_id=%s AND contact_id=%s",
-            (tid, contact_id),
-        ).one()
-        if not contact:
-            continue
+    for contact in audience_contacts:
         consent = session.execute(
             "SELECT consent_status FROM contact_channel_consent_by_contact WHERE tenant_id=%s AND contact_id=%s AND channel=%s",
-            (tid, contact_id, row.channel),
+            (tid, contact.contact_id, row.channel),
         ).one()
         if not consent or consent.consent_status != "granted":
             ineligible += 1
