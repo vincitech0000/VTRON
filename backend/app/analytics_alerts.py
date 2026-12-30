@@ -1,0 +1,473 @@
+"""Owner-managed analytics alert rules and notification dispatch.
+
+The report worker is intentionally a single replica per environment. Alert
+cooldowns use a read/update row in Cassandra and are not a distributed lock.
+"""
+import json
+import logging
+import os
+import smtplib
+from datetime import date, datetime, timedelta, timezone
+from email.message import EmailMessage
+from uuid import UUID, uuid4
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+
+from .auth import current_user, owner
+from .analytics import METRICS, REPORT_SHARDS, _month_offset, _report_month
+
+router = APIRouter()
+log = logging.getLogger("vytron.analytics_alerts")
+
+ALERT_TYPES = {"delivery_failure", "queue_delay", "metric_anomaly"}
+ALERT_SHARDS = REPORT_SHARDS
+MAX_RULES_PER_TENANT = 100
+MAX_ALERT_HISTORY_MONTHS = 3
+MAX_ALERT_HISTORY_LIMIT = 200
+DEFAULT_COOLDOWN_SECONDS = 900
+
+
+def _validate_alert_rule(body):
+    name = body.get("name")
+    alert_type = body.get("alert_type")
+    config = body.get("config", {})
+    enabled = body.get("enabled", True)
+    cooldown_seconds = body.get("cooldown_seconds", DEFAULT_COOLDOWN_SECONDS)
+
+    if not isinstance(name, str) or not name.strip() or len(name.strip()) > 80:
+        raise HTTPException(422, "name must contain 1–80 characters")
+    if alert_type not in ALERT_TYPES:
+        raise HTTPException(422, "alert_type must be delivery_failure, queue_delay or metric_anomaly")
+    if not isinstance(config, dict):
+        raise HTTPException(422, "config must be an object")
+    if not isinstance(enabled, bool):
+        raise HTTPException(422, "enabled must be a boolean")
+    if (
+        isinstance(cooldown_seconds, bool)
+        or not isinstance(cooldown_seconds, int)
+        or not 60 <= cooldown_seconds <= 86400
+    ):
+        raise HTTPException(422, "cooldown_seconds must be between 60 and 86400")
+
+    normalized = {}
+    if alert_type == "delivery_failure":
+        normalized = {}
+    elif alert_type == "queue_delay":
+        threshold = config.get("threshold_seconds", 300)
+        if isinstance(threshold, bool) or not isinstance(threshold, int) or not 60 <= threshold <= 86400:
+            raise HTTPException(422, "threshold_seconds must be between 60 and 86400")
+        normalized = {"threshold_seconds": threshold}
+    else:
+        metric = config.get("metric")
+        baseline_days = config.get("baseline_days", 7)
+        threshold_percent = config.get("threshold_percent", 50)
+        direction = config.get("direction", "any")
+        minimum_baseline = config.get("minimum_baseline", 5)
+        if not isinstance(metric, str) or metric not in METRICS:
+            raise HTTPException(422, "metric must be a supported workspace analytics metric")
+        if isinstance(baseline_days, bool) or not isinstance(baseline_days, int) or not 3 <= baseline_days <= 30:
+            raise HTTPException(422, "baseline_days must be between 3 and 30")
+        if (
+            isinstance(threshold_percent, bool)
+            or not isinstance(threshold_percent, (int, float))
+            or not 10 <= threshold_percent <= 1000
+        ):
+            raise HTTPException(422, "threshold_percent must be between 10 and 1000")
+        if direction not in {"increase", "decrease", "any"}:
+            raise HTTPException(422, "direction must be increase, decrease or any")
+        if (
+            isinstance(minimum_baseline, bool)
+            or not isinstance(minimum_baseline, int)
+            or not 1 <= minimum_baseline <= 1000000
+        ):
+            raise HTTPException(422, "minimum_baseline must be between 1 and 1000000")
+        normalized = {
+            "metric": metric,
+            "baseline_days": baseline_days,
+            "threshold_percent": float(threshold_percent),
+            "direction": direction,
+            "minimum_baseline": minimum_baseline,
+        }
+    return {
+        "name": name.strip(),
+        "alert_type": alert_type,
+        "config": normalized,
+        "enabled": enabled,
+        "cooldown_seconds": cooldown_seconds,
+    }
+
+
+def _rule_dict(row):
+    try:
+        config = json.loads(row.config_json or "{}")
+    except (TypeError, ValueError):
+        config = {}
+    return {
+        "rule_id": str(row.rule_id),
+        "name": row.name,
+        "alert_type": row.alert_type,
+        "config": config,
+        "enabled": bool(row.enabled),
+        "cooldown_seconds": int(row.cooldown_seconds or DEFAULT_COOLDOWN_SECONDS),
+        "created_at": row.created_at.isoformat() if getattr(row, "created_at", None) else None,
+        "updated_at": row.updated_at.isoformat() if getattr(row, "updated_at", None) else None,
+    }
+
+
+@router.get("/analytics/alert-rules")
+def list_analytics_alert_rules(request: Request, user=Depends(owner)):
+    tenant_id = UUID(user["tenant_id"])
+    rows = request.app.state.cassandra_session.execute(
+        "SELECT rule_id,name,alert_type,config_json,enabled,cooldown_seconds,created_at,updated_at "
+        "FROM analytics_alert_rules_by_tenant WHERE tenant_id=%s LIMIT %s",
+        (tenant_id, MAX_RULES_PER_TENANT),
+    )
+    return {"items": [_rule_dict(row) for row in rows]}
+
+
+@router.post("/analytics/alert-rules", status_code=201)
+def create_analytics_alert_rule(request: Request, body: dict, user=Depends(owner)):
+    values = _validate_alert_rule(body)
+    tenant_id, actor_id = UUID(user["tenant_id"]), UUID(user["user_id"])
+    session = request.app.state.cassandra_session
+    count_rows = list(session.execute(
+        "SELECT rule_id FROM analytics_alert_rules_by_tenant WHERE tenant_id=%s LIMIT %s",
+        (tenant_id, MAX_RULES_PER_TENANT + 1),
+    ))
+    if len(count_rows) >= MAX_RULES_PER_TENANT:
+        raise HTTPException(409, "A workspace can have at most 100 analytics alert rules")
+    now, rule_id = datetime.now(timezone.utc), uuid4()
+    session.execute(
+        "INSERT INTO analytics_alert_rules_by_tenant "
+        "(tenant_id,rule_id,name,alert_type,config_json,enabled,cooldown_seconds,created_by,created_at,updated_at) "
+        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+        (tenant_id, rule_id, values["name"], values["alert_type"],
+         json.dumps(values["config"], separators=(",", ":")), values["enabled"],
+         values["cooldown_seconds"], actor_id, now, now),
+    )
+    session.execute(
+        "INSERT INTO analytics_alert_rule_tenants_by_shard "
+        "(shard,tenant_id,updated_at) VALUES (%s,%s,%s)",
+        (tenant_id.int % ALERT_SHARDS, tenant_id, now),
+    )
+    return {"rule_id": str(rule_id), **values, "created_at": now.isoformat()}
+
+
+@router.put("/analytics/alert-rules/{rule_id}")
+def update_analytics_alert_rule(rule_id: str, request: Request, body: dict, user=Depends(owner)):
+    try:
+        rid = UUID(rule_id)
+    except ValueError:
+        raise HTTPException(400, "Invalid alert rule ID")
+    values = _validate_alert_rule(body)
+    tenant_id = UUID(user["tenant_id"])
+    session = request.app.state.cassandra_session
+    if not session.execute(
+        "SELECT rule_id FROM analytics_alert_rules_by_tenant WHERE tenant_id=%s AND rule_id=%s",
+        (tenant_id, rid),
+    ).one():
+        raise HTTPException(404, "Alert rule not found")
+    now = datetime.now(timezone.utc)
+    session.execute(
+        "UPDATE analytics_alert_rules_by_tenant SET name=%s,alert_type=%s,config_json=%s,"
+        "enabled=%s,cooldown_seconds=%s,updated_at=%s WHERE tenant_id=%s AND rule_id=%s",
+        (values["name"], values["alert_type"], json.dumps(values["config"], separators=(",", ":")),
+         values["enabled"], values["cooldown_seconds"], now, tenant_id, rid),
+    )
+    session.execute(
+        "INSERT INTO analytics_alert_rule_tenants_by_shard "
+        "(shard,tenant_id,updated_at) VALUES (%s,%s,%s)",
+        (tenant_id.int % ALERT_SHARDS, tenant_id, now),
+    )
+    return {"rule_id": rule_id, **values, "updated_at": now.isoformat()}
+
+
+@router.delete("/analytics/alert-rules/{rule_id}")
+def delete_analytics_alert_rule(rule_id: str, request: Request, user=Depends(owner)):
+    try:
+        rid = UUID(rule_id)
+    except ValueError:
+        raise HTTPException(400, "Invalid alert rule ID")
+    tenant_id = UUID(user["tenant_id"])
+    request.app.state.cassandra_session.execute(
+        "DELETE FROM analytics_alert_rules_by_tenant WHERE tenant_id=%s AND rule_id=%s",
+        (tenant_id, rid),
+    )
+    return {"rule_id": rule_id, "deleted": True}
+
+
+@router.get("/analytics/alerts")
+def list_analytics_alert_events(
+    request: Request,
+    months: int = Query(1, ge=1, le=MAX_ALERT_HISTORY_MONTHS),
+    limit: int = Query(100, ge=1, le=MAX_ALERT_HISTORY_LIMIT),
+    user=Depends(owner),
+):
+    tenant_id = UUID(user["tenant_id"])
+    session = request.app.state.cassandra_session
+    current_month = _report_month(datetime.now(timezone.utc))
+    items = []
+    for offset in range(months):
+        month = _month_offset(current_month, -offset)
+        rows = session.execute(
+            "SELECT event_id,rule_id,rule_name,alert_type,severity,title,body,occurred_at,"
+            "observed_value,threshold_value,delivery_channels "
+            "FROM analytics_alert_events_by_tenant_month "
+            "WHERE tenant_id=%s AND event_month=%s LIMIT %s",
+            (tenant_id, month, limit),
+        )
+        for row in rows:
+            items.append({
+                "event_id": str(row.event_id),
+                "rule_id": str(row.rule_id),
+                "rule_name": row.rule_name,
+                "alert_type": row.alert_type,
+                "severity": row.severity,
+                "title": row.title,
+                "body": row.body,
+                "occurred_at": row.occurred_at.isoformat() if row.occurred_at else None,
+                "observed_value": getattr(row, "observed_value", None),
+                "threshold_value": getattr(row, "threshold_value", None),
+                "delivery_channels": getattr(row, "delivery_channels", "in_app"),
+            })
+    items.sort(key=lambda item: item["occurred_at"] or "", reverse=True)
+    return {"items": items[:limit], "months": months, "limit": limit}
+
+
+def _rule_rows(session, tenant_id, alert_type=None):
+    rows = session.execute(
+        "SELECT rule_id,name,alert_type,config_json,enabled,cooldown_seconds "
+        "FROM analytics_alert_rules_by_tenant WHERE tenant_id=%s LIMIT %s",
+        (tenant_id, MAX_RULES_PER_TENANT),
+    )
+    result = []
+    for row in rows:
+        if not row.enabled:
+            continue
+        if alert_type and row.alert_type != alert_type:
+            continue
+        try:
+            config = json.loads(row.config_json or "{}")
+        except (TypeError, ValueError):
+            continue
+        result.append({
+            "rule_id": row.rule_id,
+            "name": row.name,
+            "alert_type": row.alert_type,
+            "config": config,
+            "cooldown_seconds": int(row.cooldown_seconds or DEFAULT_COOLDOWN_SECONDS),
+        })
+    return result
+
+
+def _notify_owners(session, tenant_id, title, body, now):
+    rows = session.execute(
+        "SELECT user_id,email,role,status FROM users_by_tenant WHERE tenant_id=%s",
+        (tenant_id,),
+    )
+    owners = [
+        row for row in rows
+        if str(getattr(row, "role", "")).casefold() == "owner"
+        and str(getattr(row, "status", "active")).casefold() == "active"
+    ]
+    notification_ids = []
+    emails = []
+    for recipient in owners:
+        user_id = getattr(recipient, "user_id", None)
+        if not user_id:
+            continue
+        notification_id = uuid4()
+        session.execute(
+            "INSERT INTO notifications_by_tenant "
+            "(tenant_id,user_id,created_at,notification_id,title,body,read_at) "
+            "VALUES (%s,%s,%s,%s,%s,%s,%s)",
+            (tenant_id, user_id, now, notification_id, title[:160], body[:2000], None),
+        )
+        session.execute(
+            "INSERT INTO notifications_by_id "
+            "(tenant_id,user_id,notification_id,created_at,title,body,read_at) "
+            "VALUES (%s,%s,%s,%s,%s,%s,%s)",
+            (tenant_id, user_id, notification_id, now, title[:160], body[:2000], None),
+        )
+        notification_ids.append(notification_id)
+        email = getattr(recipient, "email", None)
+        if email:
+            emails.append(str(email))
+
+    email_sent = False
+    if emails and os.getenv("SMTP_HOST") and os.getenv("VYTRON_ANALYTICS_ALERT_EMAIL", "true").lower() == "true":
+        try:
+            message = EmailMessage()
+            message["Subject"] = title[:160]
+            message["From"] = os.getenv("SMTP_FROM", "no-reply@localhost")
+            message["To"] = "undisclosed-recipients:;"
+            message["Bcc"] = ", ".join(dict.fromkeys(emails))
+            message.set_content(body[:2000])
+            with smtplib.SMTP(
+                os.getenv("SMTP_HOST"), int(os.getenv("SMTP_PORT", "587")), timeout=15
+            ) as smtp:
+                if os.getenv("SMTP_STARTTLS", "true").lower() == "true":
+                    smtp.starttls()
+                if os.getenv("SMTP_USERNAME"):
+                    smtp.login(os.getenv("SMTP_USERNAME"), os.getenv("SMTP_PASSWORD", ""))
+                smtp.send_message(message)
+            email_sent = True
+        except Exception:
+            log.exception("Analytics alert email delivery failed; in-app notifications were saved")
+    return "in_app,email" if email_sent else "in_app"
+
+
+def _emit_alert(
+    session, tenant_id, rule, fingerprint, title, body, now=None,
+    severity="warning", observed_value=None, threshold_value=None,
+):
+    now = now or datetime.now(timezone.utc)
+    tenant_id = tenant_id if isinstance(tenant_id, UUID) else UUID(str(tenant_id))
+    rule_id = rule["rule_id"]
+    fingerprint = str(fingerprint)[:160]
+    previous = session.execute(
+        "SELECT last_triggered_at FROM analytics_alert_dedup_by_tenant_rule "
+        "WHERE tenant_id=%s AND rule_id=%s AND fingerprint=%s",
+        (tenant_id, rule_id, fingerprint),
+    ).one()
+    previous_at = getattr(previous, "last_triggered_at", None) if previous else None
+    if previous_at is not None:
+        if previous_at.tzinfo is None:
+            previous_at = previous_at.replace(tzinfo=timezone.utc)
+        if (now - previous_at).total_seconds() < rule["cooldown_seconds"]:
+            return None
+
+    event_id = uuid4()
+    channels = _notify_owners(session, tenant_id, title, body, now)
+    session.execute(
+        "INSERT INTO analytics_alert_events_by_tenant_month "
+        "(tenant_id,event_month,occurred_at,event_id,rule_id,rule_name,alert_type,severity,"
+        "title,body,fingerprint,observed_value,threshold_value,delivery_channels) "
+        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+        (tenant_id, _report_month(now), now, event_id, rule_id, rule["name"],
+         rule["alert_type"], severity, title[:160], body[:2000], fingerprint,
+         str(observed_value) if observed_value is not None else None,
+         str(threshold_value) if threshold_value is not None else None, channels),
+    )
+    session.execute(
+        "INSERT INTO analytics_alert_dedup_by_tenant_rule "
+        "(tenant_id,rule_id,fingerprint,last_triggered_at) VALUES (%s,%s,%s,%s)",
+        (tenant_id, rule_id, fingerprint, now),
+    )
+    return event_id
+
+
+def alert_delivery_failure(session, tenant_id, report_id, run_id, report_name, error_code, now=None):
+    """Notify owners when a scheduled delivery attempt fails."""
+    now = now or datetime.now(timezone.utc)
+    for rule in _rule_rows(session, tenant_id, "delivery_failure"):
+        title = "Scheduled report delivery failed"
+        body = (
+            f"{report_name or 'Scheduled report'} could not be delivered. "
+            f"Failure category: {error_code or 'delivery_error'}. "
+            f"Report reference: {str(report_id)[:8]}; attempt reference: {str(run_id)[:8]}."
+        )
+        try:
+            _emit_alert(
+                session, tenant_id, rule, f"delivery:{run_id}", title, body,
+                now=now, severity="critical",
+            )
+        except Exception:
+            log.exception("Could not persist report delivery alert for tenant %s", tenant_id)
+
+
+def alert_queue_delay(session, tenant_id, lag_seconds, now=None):
+    """Notify owners when an overdue report due row exceeds the rule threshold."""
+    now = now or datetime.now(timezone.utc)
+    for rule in _rule_rows(session, tenant_id, "queue_delay"):
+        threshold = int(rule["config"].get("threshold_seconds", 300))
+        if lag_seconds < threshold:
+            continue
+        title = "Scheduled report queue is delayed"
+        body = (
+            f"The oldest observed due report is {lag_seconds} seconds overdue, "
+            f"exceeding the configured threshold of {threshold} seconds."
+        )
+        try:
+            _emit_alert(
+                session, tenant_id, rule, "queue-delay", title, body,
+                now=now, severity="warning", observed_value=lag_seconds,
+                threshold_value=threshold,
+            )
+        except Exception:
+            log.exception("Could not persist report queue delay alert for tenant %s", tenant_id)
+
+
+def _metric_count(session, tenant_id, metric_day, metric):
+    row = session.execute(
+        "SELECT COUNT(*) AS total FROM analytics_events_by_tenant_day "
+        "WHERE tenant_id=%s AND metric_day=%s AND metric=%s",
+        (tenant_id, metric_day, metric),
+    ).one()
+    return int(getattr(row, "total", 0) or 0) if row else 0
+
+
+def evaluate_metric_anomaly_rules(session, tenant_id, now=None):
+    """Compare yesterday's metric count with a rolling, completed-day baseline."""
+    now = now or datetime.now(timezone.utc)
+    today = now.astimezone(timezone.utc).date()
+    observed_day = today - timedelta(days=1)
+    for rule in _rule_rows(session, tenant_id, "metric_anomaly"):
+        config = rule["config"]
+        metric = config.get("metric")
+        if metric not in METRICS:
+            continue
+        baseline_days = int(config.get("baseline_days", 7))
+        samples = [
+            _metric_count(session, tenant_id, observed_day - timedelta(days=offset), metric)
+            for offset in range(1, baseline_days + 1)
+        ]
+        baseline = sum(samples) / max(1, len(samples))
+        if baseline < int(config.get("minimum_baseline", 5)):
+            continue
+        observed = _metric_count(session, tenant_id, observed_day, metric)
+        delta_percent = ((observed - baseline) / baseline) * 100.0
+        threshold = float(config.get("threshold_percent", 50))
+        direction = config.get("direction", "any")
+        qualifies = abs(delta_percent) >= threshold
+        qualifies = qualifies and (
+            direction == "any"
+            or (direction == "increase" and delta_percent > 0)
+            or (direction == "decrease" and delta_percent < 0)
+        )
+        if not qualifies:
+            continue
+        title = f"Unusual change in {METRICS[metric].lower()}"
+        body = (
+            f"{METRICS[metric]} recorded {observed} events on {observed_day.isoformat()}, "
+            f"compared with a {baseline_days}-day baseline average of {baseline:.1f} "
+            f"({delta_percent:+.1f}%). The configured threshold is {threshold:.1f}%."
+        )
+        try:
+            _emit_alert(
+                session, tenant_id, rule, f"metric:{metric}:{observed_day.isoformat()}",
+                title, body, now=now, severity="warning",
+                observed_value=observed, threshold_value=round(baseline * (1 + threshold / 100), 2),
+            )
+        except Exception:
+            log.exception("Could not persist metric anomaly alert for tenant %s", tenant_id)
+
+
+def evaluate_metric_anomaly_alerts_once(session, now=None, tenant_limit=500):
+    """Discover only tenants that have saved alert rules, using sharded index partitions."""
+    tenants = 0
+    evaluated = 0
+    for shard in range(ALERT_SHARDS):
+        rows = session.execute(
+            "SELECT tenant_id FROM analytics_alert_rule_tenants_by_shard "
+            "WHERE shard=%s LIMIT %s",
+            (shard, tenant_limit),
+        )
+        for row in rows:
+            tenant_id = getattr(row, "tenant_id", None)
+            if not tenant_id:
+                continue
+            tenants += 1
+            evaluate_metric_anomaly_rules(session, tenant_id, now=now)
+            evaluated += 1
+    return {"tenants": tenants, "evaluated": evaluated}
