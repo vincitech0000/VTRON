@@ -1,0 +1,77 @@
+# VYTRON implementation completion plan
+
+This plan covers the complete next feature set requested for VYTRON. Cassandra remains the operational source of truth. Redis is for ephemeral cache/locks, Kafka for durable asynchronous events, MinIO for media, and Ollama is the only AI inference provider in this scope. No PostgreSQL, MySQL, paid AI API fallback, provider dispatch simulation, or live deployment is introduced.
+
+## Delivery sequence
+
+### Phase 1 — Customer 360 production readiness
+- [x] Tenant-scoped profile API and frontend.
+- [x] Contact-to-inbox profile navigation.
+- [x] Cassandra schema migration and fresh-install schema.
+- [x] Tenant-scoped, repeatable backfill for linked deals, tasks and conversations.
+- [x] Remove linked deal/task materialized rows when canonical records are deleted.
+- [ ] Add durable outbox writes and an idempotent index consumer.
+- [ ] Add periodic reconciliation metrics and failure repair.
+- [ ] Add activity cursor pagination and historical activity backfill policy.
+- [ ] Add contact linking controls to existing deals/tasks and bulk association.
+
+Acceptance: a repeatable backfill produces the same profile cards after multiple runs; no tenant can read another tenant's rows; partial secondary-index failure is repaired without duplicate cards or fabricated activity.
+
+### Phase 2 — Campaign Studio
+- [x] Tenant-scoped campaign drafts, audience preview, timezone-aware scheduling and pause.
+- [x] Campaign draft/list/preview/schedule UI.
+- [x] Explicitly block launch until dispatch is safe.
+- [ ] Add consent records independently for WhatsApp, Telegram, Email and SMS.
+- [ ] Add audience segments and channel eligibility validation.
+- [ ] Add approved template validation and provider adapters.
+- [ ] Add Kafka dispatch queue, rate limits, retries, idempotency, delivery webhooks and unsubscribe handling.
+- [ ] Add resume, approval workflow, send windows and campaign analytics.
+
+Acceptance: preview counts only eligible, consented recipients; a duplicate queue event cannot send twice; launch is enabled only when the selected provider and webhook are configured.
+
+### Phase 3 — Workflow execution engine
+- [ ] Add Cassandra outbox and Kafka event publication.
+- [ ] Add a separate worker container and durable run/step state.
+- [ ] Implement create_task, add_tag, send_notification, wait and nested conditions.
+- [ ] Add retries, dead-letter handling, leases, idempotency and execution logs.
+- [ ] Emit supported domain events from contacts, inbox, deals, tasks and campaigns.
+- [ ] Add pause/resume/cancel and version snapshots.
+
+Acceptance: a worker restart resumes without silently losing a run; each step is idempotent; waits survive process restarts; failures are visible and retryable.
+
+### Phase 4 — Local AI assistant
+- [x] Local-only Ollama reply-suggestion API and inbox UI.
+- [ ] Add model health/configuration and configurable local model selection.
+- [ ] Add redaction controls, prompt-injection boundaries, audit events and response feedback.
+- [ ] Add optional local contact summaries and knowledge retrieval from tenant-owned sources.
+- [ ] Ensure suggestions never send messages without a human action and a configured provider.
+
+Acceptance: no customer content is sent to a remote inference endpoint; the UI identifies generated text as a suggestion and does not claim it was sent.
+
+### Phase 5 — Analytics
+- [ ] Add an idempotent event ledger and rollup worker.
+- [ ] Add tenant/day metrics for contacts, conversations, agent workload, deals and campaigns.
+- [ ] Add date-range API, dashboard charts, export and retention controls.
+- [ ] Replace all illustrative dashboard metrics with live API data or explicit empty states.
+
+Acceptance: every displayed metric has a defined event source, timezone, aggregation window and reconciliation path; no sample values are presented as live results.
+
+### Phase 6 — Integration and production verification
+- [ ] Run all Cassandra migrations on a disposable staging cluster and test backup/restore.
+- [ ] Test tenant isolation, pagination, concurrent updates, worker restarts and failure injection.
+- [ ] Verify Kafka, Redis, MinIO and Ollama health and resource limits.
+- [ ] Verify provider credentials, webhooks, consent and opt-out flows.
+- [ ] Run full backend tests, frontend production build, security checks and load tests.
+- [ ] Prepare deployment runbook and rollback plan.
+
+## Current implemented scope
+
+Customer 360 backfill and Inbox linking are in the repository. Campaign Studio supports drafts, explicit-contact preview, scheduling and pause, but it does not dispatch messages. Local Ollama reply suggestions are available, but are not outbound delivery. The Kafka workflow worker, provider dispatch, full consent management and analytics rollups are still pending.
+
+## Safety and rollout constraints
+
+- Existing live VYTRON services are not modified by this work.
+- Apply migrations to staging first and take a verified backup before production migration.
+- Never run a broad Cassandra scan for a tenant profile; backfill requires an explicit tenant UUID.
+- Do not enable campaign launch until consent, provider approvals, queue idempotency and delivery callbacks are implemented.
+- Do not expose Ollama or Cassandra publicly. Use private networking and TLS/authentication for production.
