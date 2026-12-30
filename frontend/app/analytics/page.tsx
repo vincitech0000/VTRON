@@ -60,7 +60,7 @@ export default function AnalyticsPage(){
     const ld=await lr.json().catch(()=>({}));
     if(!lr.ok){
      const detail=ld.detail||"Customer lifecycle analytics could not be loaded.";
-     throw new Error(lr.status===413?detail+" Choose a shorter month range.":detail);
+     throw new Error(lr.status===413?detail+" Choose a shorter month range.":detail+" Confirm the customer lifecycle analytics migration has been applied.");
     }
     setLifecycleData(ld);
    }catch(e){
@@ -128,7 +128,7 @@ export default function AnalyticsPage(){
    <div><h2>Customer lifecycle analytics</h2><span>Conversion funnels, monthly retention cohorts and segment performance</span></div>
    <label className="analytics-month-range">Cohort range<select value={lifecycleMonths} onChange={e=>setLifecycleMonths(Number(e.target.value))}><option value={3}>Last 3 months</option><option value={6}>Last 6 months</option><option value={12}>Last 12 months</option></select></label>
   </section>
-  {lifecycleError&&<p className="analytics-error">{lifecycleError}. Apply <code>database/customer_lifecycle_analytics.cql</code> to enable this report.</p>}
+  {lifecycleError&&<p className="analytics-error">{lifecycleError}</p>}
   {lifecycleData&&<>
    <div className="analytics-insight-grid">
     <section className="analytics-panel"><h2>Lifecycle conversion funnel</h2><p>Unique linked contacts reaching each recorded lifecycle stage.</p>
