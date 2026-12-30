@@ -4,7 +4,11 @@ from types import SimpleNamespace
 from uuid import uuid4
 import pytest
 from fastapi import HTTPException
-from app.campaigns import schedule_campaign, preview_campaign, campaign_delivery_report
+from app import campaigns
+from app.campaigns import (
+    schedule_campaign, preview_campaign, campaign_delivery_report,
+    DeliveryReplayInput, request_campaign_delivery_replay,
+)
 
 class Result:
     def __init__(self, row=None): self.row=row
@@ -76,4 +80,93 @@ def test_campaign_report_returns_404_for_campaign_outside_tenant():
     request=SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(cassandra_session=session)))
     with pytest.raises(HTTPException) as exc:
         campaign_delivery_report(str(uuid4()),request,{"tenant_id":str(uuid4())})
+    assert exc.value.status_code == 404
+
+
+def test_owner_can_queue_replay_only_for_tenant_owned_terminal_callback(monkeypatch):
+    tid, cid, did, actor = uuid4(), uuid4(), uuid4(), uuid4()
+    replay_id = uuid4()
+    payload = {
+        "event_type": "campaign.delivery.webhook.received",
+        "tenant_id": str(tid),
+        "provider": "resend",
+        "provider_event_id": "svix-event-1",
+        "provider_message_id": "message-1",
+        "delivery_event_type": "email.delivered",
+        "occurred_at": datetime.now(timezone.utc).isoformat(),
+        "raw_payload": {},
+    }
+
+    class ReplaySession:
+        def __init__(self):
+            self.calls = []
+        def execute(self, query, params):
+            self.calls.append((query, params))
+            if "FROM campaigns_by_tenant" in query:
+                return Result(SimpleNamespace(campaign_id=cid))
+            if "FROM campaign_dispatch_by_campaign" in query:
+                return Result(SimpleNamespace(dispatch_id=did))
+            if "FROM campaign_delivery_event_processing_by_dispatch" in query:
+                return Result(SimpleNamespace(
+                    provider="resend", processed=False, terminal=True,
+                    payload_json=json.dumps(payload),
+                ))
+            if "FROM campaign_delivery_replay_history_by_dispatch" in query:
+                return []
+            raise AssertionError("unexpected query: " + query)
+
+    session = ReplaySession()
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(cassandra_session=session)))
+    queued = []
+    monkeypatch.setattr(
+        campaigns, "enqueue_delivery_event_replay",
+        lambda *args: queued.append(args) or replay_id,
+    )
+    result = request_campaign_delivery_replay(
+        str(cid),
+        DeliveryReplayInput(dispatch_id=str(did), provider_event_id="svix-event-1", reason="review"),
+        request,
+        {"tenant_id": str(tid), "user_id": str(actor)},
+    )
+    assert result["status"] == "queued"
+    assert result["replay_id"] == str(replay_id)
+    assert result["provider_event_id"] == "svix-event-1"
+    assert queued[0][:4] == (session, tid, cid, did)
+    assert queued[0][4] == "svix-event-1"
+    assert queued[0][5] == payload
+    assert queued[0][6] == actor
+    assert all(params[0] == tid for _, params in session.calls)
+
+
+def test_delivery_replay_rejects_non_terminal_events():
+    tid, cid, did = uuid4(), uuid4(), uuid4()
+    class ReplaySession:
+        def execute(self, query, params):
+            if "FROM campaigns_by_tenant" in query:
+                return Result(SimpleNamespace(campaign_id=cid))
+            if "FROM campaign_dispatch_by_campaign" in query:
+                return Result(SimpleNamespace(dispatch_id=did))
+            if "FROM campaign_delivery_event_processing_by_dispatch" in query:
+                return Result(SimpleNamespace(processed=False, terminal=False, payload_json="{}"))
+            raise AssertionError("replay history should not be read for non-terminal event")
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(cassandra_session=ReplaySession())))
+    with pytest.raises(HTTPException) as exc:
+        request_campaign_delivery_replay(
+            str(cid),
+            DeliveryReplayInput(dispatch_id=str(did), provider_event_id="event-1"),
+            request,
+            {"tenant_id": str(tid), "user_id": str(uuid4())},
+        )
+    assert exc.value.status_code == 409
+
+
+def test_delivery_replay_cannot_access_campaign_outside_tenant():
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(cassandra_session=Session([None]))))
+    with pytest.raises(HTTPException) as exc:
+        request_campaign_delivery_replay(
+            str(uuid4()),
+            DeliveryReplayInput(dispatch_id=str(uuid4()), provider_event_id="event-1"),
+            request,
+            {"tenant_id": str(uuid4()), "user_id": str(uuid4())},
+        )
     assert exc.value.status_code == 404
