@@ -120,6 +120,10 @@ def create_conversation(body: ConversationCreate, request: Request, user=Depends
             "UPDATE conversations_by_id SET last_message_preview=%s WHERE tenant_id=%s AND conversation_id=%s",
             (preview, tid, cid),
         )
+    if contact_id:
+        preview = body.initial_message[:500] if body.initial_message else None
+        s.execute("INSERT INTO conversations_by_contact (tenant_id,contact_id,updated_at,conversation_id,channel,status,priority,subject,last_message_preview) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)", (tid, contact_id, now, cid, body.channel, status, priority, body.subject, preview))
+        s.execute("INSERT INTO customer_activity_by_contact (tenant_id,contact_id,event_id,occurred_at,event_type,title,description,resource_type,resource_id,actor_id) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)", (tid, contact_id, uuid1(), now, "conversation_created", body.subject or "New conversation", "Inbox conversation created", "conversation", cid, UUID(user["user_id"]))
     return {"conversation_id": str(cid), "status": status, "channel": body.channel, "inbox_bucket": bucket}
 
 @router.get("/inbox/conversations/{conversation_id}")
@@ -263,4 +267,8 @@ def add_message(conversation_id: str, body: MessageCreate, request: Request, use
         "INSERT INTO conversations_by_status (tenant_id,status,inbox_bucket,updated_at,conversation_id,channel,priority,contact_id,external_contact_id,subject,last_message_preview,created_at) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
         (tid, conversation.status, bucket, now, cid, conversation.channel, conversation.priority, conversation.contact_id, conversation.external_contact_id, conversation.subject, preview, conversation.created_at),
     )
+    if conversation.contact_id:
+        s.execute("DELETE FROM conversations_by_contact WHERE tenant_id=%s AND contact_id=%s AND updated_at=%s AND conversation_id=%s", (tid, conversation.contact_id, conversation.updated_at, cid))
+        s.execute("INSERT INTO conversations_by_contact (tenant_id,contact_id,updated_at,conversation_id,channel,status,priority,subject,last_message_preview) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)", (tid, conversation.contact_id, now, cid, conversation.channel, conversation.status, conversation.priority, conversation.subject, preview))
+        s.execute("INSERT INTO customer_activity_by_contact (tenant_id,contact_id,event_id,occurred_at,event_type,title,description,resource_type,resource_id,actor_id) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)", (tid, conversation.contact_id, uuid1(), now, "message_" + body.direction, "Conversation updated", body.content[:500], "conversation", cid, UUID(user["user_id"])))
     return {"message_id": str(mid), "conversation_id": conversation_id, "delivery_status": delivery}
