@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 from .auth import current_user
 from .telemetry import record_analytics_event
+from .workflow_events import publish_workflow_trigger
 
 router = APIRouter()
 BUCKET_RE = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
@@ -129,6 +130,7 @@ def create_conversation(body: ConversationCreate, request: Request, user=Depends
         preview = body.initial_message[:500] if body.initial_message else None
         s.execute("INSERT INTO conversations_by_contact (tenant_id,contact_id,updated_at,conversation_id,channel,status,priority,subject,last_message_preview) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)", (tid, contact_id, now, cid, body.channel, status, priority, body.subject, preview))
         s.execute("INSERT INTO customer_activity_by_contact (tenant_id,contact_id,event_id,occurred_at,event_type,title,description,resource_type,resource_id,actor_id) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)", (tid, contact_id, uuid1(), now, "conversation_created", body.subject or "New conversation", "Inbox conversation created", "conversation", cid, UUID(user["user_id"])))
+    publish_workflow_trigger(request,tid,"conversation.created","conversation",cid,now,{"conversation_id":str(cid),"contact_id":str(contact_id) if contact_id else None,"channel":body.channel,"status":status},UUID(user["user_id"]))
     return {"conversation_id": str(cid), "status": status, "channel": body.channel, "inbox_bucket": bucket}
 
 @router.get("/inbox/conversations/{conversation_id}")
@@ -222,6 +224,8 @@ def update_conversation(conversation_id: str, body: ConversationUpdate, request:
         event_type = "conversation_linked" if new_contact != current.contact_id else "conversation_updated"
         description = "Conversation linked to this contact" if new_contact != current.contact_id else "Conversation status, priority, or assignment changed"
         s.execute("INSERT INTO customer_activity_by_contact (tenant_id,contact_id,event_id,occurred_at,event_type,title,description,resource_type,resource_id,actor_id) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)", (tid, new_contact, uuid1(), now, event_type, "Conversation updated", description, "conversation", cid, UUID(user["user_id"])))
+    if new_status=="resolved" and current.status!="resolved":
+        publish_workflow_trigger(request,tid,"conversation.resolved","conversation",cid,now,{"conversation_id":str(cid),"contact_id":str(new_contact) if new_contact else None,"channel":current.channel,"status":new_status},UUID(user["user_id"]))
     return {"conversation_id": conversation_id, "status": "updated"}
 
 @router.get("/inbox/conversations/{conversation_id}/messages")
