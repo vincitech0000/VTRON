@@ -1,0 +1,122 @@
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+from uuid import uuid4
+
+import pytest
+from fastapi import HTTPException
+
+from app.campaigns import campaign_delivery_operations
+
+
+class Rows:
+    def __init__(self, rows):
+        self.rows = rows
+
+    def __iter__(self):
+        return iter(self.rows)
+
+    def one(self):
+        return self.rows[0] if self.rows else None
+
+
+class Session:
+    def __init__(self, campaign, dispatches, events, claims):
+        self.campaign = campaign
+        self.dispatches = dispatches
+        self.events = events
+        self.claims = iter(claims)
+        self.calls = []
+
+    def execute(self, query, params=None):
+        self.calls.append((query, params))
+        if "FROM campaigns_by_tenant" in query:
+            return Rows([self.campaign] if self.campaign else [])
+        if "FROM campaign_dispatch_by_campaign" in query:
+            return Rows(self.dispatches)
+        if "FROM campaign_delivery_event_processing_by_dispatch" in query:
+            return Rows(self.events.get(params[1], []))
+        if "FROM campaign_delivery_event_claims_by_dispatch" in query:
+            return Rows([next(self.claims, None)] if self.claims else [])
+        raise AssertionError(f"Unexpected query: {query}")
+
+
+def _request(session):
+    return SimpleNamespace(
+        app=SimpleNamespace(state=SimpleNamespace(cassandra_session=session))
+    )
+
+
+def test_campaign_delivery_operations_returns_stale_callback_and_retry_diagnostics():
+    tenant, campaign_id, dispatch_id = uuid4(), uuid4(), uuid4()
+    event_time = datetime.now(timezone.utc) - timedelta(minutes=15)
+    lease_until = datetime.now(timezone.utc) + timedelta(seconds=30)
+    campaign = SimpleNamespace(
+        campaign_id=campaign_id, name="Winter launch", channel="email", status="scheduled"
+    )
+    dispatch = SimpleNamespace(dispatch_id=dispatch_id, status="sent")
+    event = SimpleNamespace(
+        provider_event_id="svix-event-1",
+        event_type="email.delivered",
+        occurred_at=event_time,
+        processed=False,
+        attempts=3,
+        last_error="temporary Cassandra timeout",
+    )
+    claim = SimpleNamespace(
+        worker_id="delivery-worker-2",
+        lease_until=lease_until,
+        attempts=3,
+    )
+    session = Session(campaign, [dispatch], {dispatch_id: [event]}, [claim])
+
+    result = campaign_delivery_operations(
+        str(campaign_id), _request(session), {"tenant_id": str(tenant), "role": "owner"}
+    )
+
+    assert result["dispatch_count"] == 1
+    assert result["callback_event_count"] == 1
+    assert result["pending_events"] == 1
+    assert result["stale_events"] == 1
+    assert result["events_with_errors"] == 1
+    assert result["total_processing_attempts"] == 3
+    assert result["items"][0]["state"] == "stale"
+    assert result["items"][0]["last_error"] == "temporary Cassandra timeout"
+    assert result["items"][0]["lease_owner"] == "delivery-worker-2"
+    assert all(params[0] == tenant for _query, params in session.calls)
+
+
+def test_campaign_delivery_operations_marks_completed_callbacks():
+    tenant, campaign_id, dispatch_id = uuid4(), uuid4(), uuid4()
+    campaign = SimpleNamespace(
+        campaign_id=campaign_id, name="Completed", channel="email", status="completed"
+    )
+    dispatch = SimpleNamespace(dispatch_id=dispatch_id, status="delivered")
+    event = SimpleNamespace(
+        provider_event_id="svix-event-2",
+        event_type="email.delivered",
+        occurred_at=datetime.now(timezone.utc),
+        processed=True,
+        attempts=1,
+        last_error=None,
+    )
+    session = Session(campaign, [dispatch], {dispatch_id: [event]}, [None])
+    result = campaign_delivery_operations(
+        str(campaign_id), _request(session), {"tenant_id": str(tenant), "role": "owner"}
+    )
+    assert result["processed_events"] == 1
+    assert result["pending_events"] == 0
+    assert result["stale_events"] == 0
+    assert result["items"][0]["state"] == "processed"
+    assert result["items"][0]["lease_owner"] is None
+
+
+def test_campaign_delivery_operations_is_tenant_scoped_and_returns_404():
+    tenant = uuid4()
+    session = Session(None, [], {}, [])
+    with pytest.raises(HTTPException) as caught:
+        campaign_delivery_operations(
+            str(uuid4()), _request(session), {"tenant_id": str(tenant), "role": "owner"}
+        )
+    assert caught.value.status_code == 404
+    assert session.calls[0][1][0] == tenant
+    assert len(session.calls) == 1
