@@ -304,7 +304,7 @@ def _mailbox_claim(session, email: str):
 def list_mail_domains(request: FastAPIRequest, user=Depends(owner)):
     tenant_id = _tenant_id(user)
     rows = _session(request).execute(
-        "SELECT domain_name,verification_status,status,stalwart_domain_id,created_at,updated_at "
+        "SELECT domain_name,verification_status,status,verification_token,stalwart_domain_id,created_at,updated_at "
         "FROM mail_domains_by_tenant WHERE tenant_id=%s",
         (tenant_id,),
     )
@@ -314,6 +314,11 @@ def list_mail_domains(request: FastAPIRequest, user=Depends(owner)):
             "domain": row.domain_name,
             "verification_status": row.verification_status,
             "status": row.status,
+            "verification_record": ({
+                "record_type": "TXT",
+                "record_name": f"{DOMAIN_TXT_PREFIX}.{row.domain_name}",
+                "record_value": f"vytron-verification={row.verification_token}",
+            } if row.verification_status == "pending" else None),
             "stalwart_domain_id": row.stalwart_domain_id,
             "created_at": row.created_at.isoformat() if row.created_at else None,
             "updated_at": row.updated_at.isoformat() if row.updated_at else None,
