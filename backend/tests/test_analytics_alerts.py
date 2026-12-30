@@ -36,11 +36,17 @@ class Session:
         ]
         self.counts = counts or {}
         self.previous = previous
+        self.evaluated_days = set()
 
     def execute(self, query, params=None):
         self.calls.append((query, params))
         if "SELECT rule_id,name,alert_type,config_json,enabled,cooldown_seconds" in query:
             return Result(rows=self.rules)
+        if "SELECT evaluated_at FROM analytics_alert_anomaly_evaluations_by_tenant_day" in query:
+            return Result(row=SimpleNamespace(evaluated_at=datetime.now(timezone.utc)) if params[1] in self.evaluated_days else None)
+        if query.startswith("INSERT INTO analytics_alert_anomaly_evaluations_by_tenant_day"):
+            self.evaluated_days.add(params[1])
+            return Result()
         if "SELECT last_triggered_at FROM analytics_alert_dedup_by_tenant_rule" in query:
             return Result(row=self.previous)
         if "FROM users_by_tenant" in query and query.startswith("SELECT user_id"):
@@ -180,6 +186,7 @@ def test_metric_anomaly_compares_completed_day_to_prior_baseline():
         },
     )], counts=counts)
     evaluate_metric_anomaly_rules(session, tenant_id, now=now)
+    evaluate_metric_anomaly_rules(session, tenant_id, now=now + timedelta(hours=1))
     event_calls = [params for query, params in session.calls if query.startswith("INSERT INTO analytics_alert_events_by_tenant_month")]
     assert len(event_calls) == 1
     assert event_calls[0][7] == "warning"
