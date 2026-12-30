@@ -8,6 +8,7 @@ import json
 import smtplib
 from datetime import datetime, timezone
 from email.message import EmailMessage
+from email.utils import make_msgid
 from typing import Any
 from uuid import UUID
 
@@ -46,7 +47,10 @@ class SmtpEmailAdapter:
         self.starttls = bool(credentials.get("starttls", not self.use_ssl))
         if self.use_ssl and self.starttls:
             raise DispatchBlocked("SMTP SSL and STARTTLS cannot both be enabled")
-        self.timeout = min(max(int(credentials.get("timeout", 10)), 3), 30)
+        try:
+            self.timeout = min(max(int(credentials.get("timeout", 10)), 3), 30)
+        except (TypeError, ValueError) as exc:
+            raise DispatchBlocked("SMTP provider timeout is invalid") from exc
         self.smtp_factory = smtp_factory or smtplib.SMTP
         self.smtp_ssl_factory = smtp_ssl_factory or smtplib.SMTP_SSL
 
@@ -64,7 +68,7 @@ class SmtpEmailAdapter:
         message["Subject"] = subject[:998]
         message["From"] = self.from_email
         message["To"] = recipient
-        message["Message-ID"] = EmailMessage().as_string().splitlines()[0] if False else None
+        message["Message-ID"] = make_msgid()
         message.set_content(body)
         factory = self.smtp_ssl_factory if self.use_ssl else self.smtp_factory
         with factory(self.host, self.port, timeout=self.timeout) as smtp:
