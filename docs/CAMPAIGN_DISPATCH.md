@@ -147,8 +147,10 @@ take over an expired lease using a compare-and-set update against the previous
 lease expiry. Claim release is conditional on the current worker ID, preventing
 one worker from clearing another worker's claim.
 
-The code exposes bounded claim, release and completion primitives with a
-default 90-second lease. This is not yet an active retry consumer: no sender is
+The code exposes bounded claim, renewal, release and completion primitives
+with a default 90-second lease. A live owner can renew by compare-and-set;
+completion first extends the lease, removes the due row, then releases the
+claim. This is not yet an active retry consumer: no sender is
 installed, and no worker currently drains or executes these claims. The sender
 must renew or finish work within its lease, recheck consent/campaign state
 before each attempt, and use provider idempotency where available. Multi-node
