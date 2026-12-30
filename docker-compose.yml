@@ -81,6 +81,9 @@ services:
       CASSANDRA_HOSTS: cassandra
       CASSANDRA_PORT: 9042
       CASSANDRA_KEYSPACE: vytron
+      VYTRON_REPORT_STORAGE_DIR: /data/reports
+    volumes:
+      - report_data:/data/reports
     ports:
       - "127.0.0.1:8000:8000"
     depends_on:
@@ -141,6 +144,9 @@ services:
       CASSANDRA_PORT: 9042
       CASSANDRA_KEYSPACE: vytron
       VYTRON_REPORT_POLL_SECONDS: ${VYTRON_REPORT_POLL_SECONDS:-30}
+      VYTRON_REPORT_STORAGE_DIR: /data/reports
+    volumes:
+      - report_data:/data/reports
     depends_on:
       schema-init:
         condition: service_completed_successfully
@@ -171,3 +177,4 @@ services:
 volumes:
   cassandra_data:
   kafka_data:
+  report_data:
