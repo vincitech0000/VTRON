@@ -74,7 +74,7 @@ def test_resend_webhook_returns_duplicate_success(monkeypatch):
         campaign_webhooks, "reserve_verified_webhook_event",
         lambda *args: False,
     )
-    request = FakeRequest(b'{"type":"email.delivered"}', {"svix-id":"e"})
+    request = FakeRequest(b'{"type":"email.delivered"}', {"svix-id":"e"}, session=object())
     result = asyncio.run(campaign_webhooks.receive_resend_webhook(str(tenant), request))
     assert result == {
         "accepted": True, "ignored": False, "duplicate": True,
@@ -93,7 +93,7 @@ def test_resend_webhook_invalid_signature_returns_401(monkeypatch):
         campaign_webhooks, "reserve_verified_webhook_event",
         lambda *args: pytest.fail("invalid webhook must not be persisted"),
     )
-    request = FakeRequest(b"not-saved", {"svix-id":"bad"})
+    request = FakeRequest(b"not-saved", {"svix-id":"bad"}, session=object())
     with pytest.raises(HTTPException) as caught:
         asyncio.run(campaign_webhooks.receive_resend_webhook(str(tenant), request))
     assert caught.value.status_code == 401
