@@ -21,7 +21,8 @@ log = logging.getLogger("vytron.analytics_alerts")
 
 ALERT_TYPES = {"delivery_failure", "queue_delay", "metric_anomaly"}
 ALERT_SHARDS = REPORT_SHARDS
-MAX_RULES_PER_TENANT = 100
+MAX_RULES_PER_TENANT = 25
+MAX_METRIC_ANOMALY_RULES_PER_TENANT = 10
 MAX_ALERT_HISTORY_MONTHS = 3
 MAX_ALERT_HISTORY_LIMIT = 200
 DEFAULT_COOLDOWN_SECONDS = 900
@@ -131,11 +132,15 @@ def create_analytics_alert_rule(request: Request, body: dict, user=Depends(owner
     tenant_id, actor_id = UUID(user["tenant_id"]), UUID(user["user_id"])
     session = request.app.state.cassandra_session
     count_rows = list(session.execute(
-        "SELECT rule_id FROM analytics_alert_rules_by_tenant WHERE tenant_id=%s LIMIT %s",
+        "SELECT rule_id,alert_type FROM analytics_alert_rules_by_tenant WHERE tenant_id=%s LIMIT %s",
         (tenant_id, MAX_RULES_PER_TENANT + 1),
     ))
     if len(count_rows) >= MAX_RULES_PER_TENANT:
-        raise HTTPException(409, "A workspace can have at most 100 analytics alert rules")
+        raise HTTPException(409, "A workspace can have at most 25 analytics alert rules")
+    if values["alert_type"] == "metric_anomaly" and sum(
+        1 for row in count_rows if getattr(row, "alert_type", None) == "metric_anomaly"
+    ) >= MAX_METRIC_ANOMALY_RULES_PER_TENANT:
+        raise HTTPException(409, "A workspace can have at most 10 metric anomaly rules")
     now, rule_id = datetime.now(timezone.utc), uuid4()
     session.execute(
         "INSERT INTO analytics_alert_rules_by_tenant "
@@ -332,6 +337,8 @@ def _emit_alert(
     ).one()
     previous_at = getattr(previous, "last_triggered_at", None) if previous else None
     if previous_at is not None:
+        if fingerprint.startswith("metric:"):
+            return None
         if previous_at.tzinfo is None:
             previous_at = previous_at.replace(tzinfo=timezone.utc)
         if (now - previous_at).total_seconds() < rule["cooldown_seconds"]:
@@ -408,11 +415,22 @@ def _metric_count(session, tenant_id, metric_day, metric):
 
 
 def evaluate_metric_anomaly_rules(session, tenant_id, now=None):
-    """Compare yesterday's metric count with a rolling, completed-day baseline."""
+    """Compare yesterday's metric count with a rolling, completed-day baseline once daily."""
     now = now or datetime.now(timezone.utc)
     today = now.astimezone(timezone.utc).date()
     observed_day = today - timedelta(days=1)
-    for rule in _rule_rows(session, tenant_id, "metric_anomaly"):
+    rules = _rule_rows(session, tenant_id, "metric_anomaly")
+    if not rules:
+        return 0
+    marker = session.execute(
+        "SELECT evaluated_at FROM analytics_alert_anomaly_evaluations_by_tenant_day "
+        "WHERE tenant_id=%s AND evaluation_day=%s",
+        (tenant_id, today),
+    ).one()
+    if marker:
+        return 0
+    triggered = 0
+    for rule in rules:
         config = rule["config"]
         metric = config.get("metric")
         if metric not in METRICS:
@@ -444,13 +462,21 @@ def evaluate_metric_anomaly_rules(session, tenant_id, now=None):
             f"({delta_percent:+.1f}%). The configured threshold is {threshold:.1f}%."
         )
         try:
-            _emit_alert(
+            event_id = _emit_alert(
                 session, tenant_id, rule, f"metric:{metric}:{observed_day.isoformat()}",
                 title, body, now=now, severity="warning",
                 observed_value=observed, threshold_value=round(baseline * (1 + threshold / 100), 2),
             )
+            if event_id:
+                triggered += 1
         except Exception:
             log.exception("Could not persist metric anomaly alert for tenant %s", tenant_id)
+    session.execute(
+        "INSERT INTO analytics_alert_anomaly_evaluations_by_tenant_day "
+        "(tenant_id,evaluation_day,evaluated_at) VALUES (%s,%s,%s)",
+        (tenant_id, today, now),
+    )
+    return triggered
 
 
 def evaluate_metric_anomaly_alerts_once(session, now=None, tenant_limit=500):
