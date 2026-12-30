@@ -698,16 +698,34 @@ def complete_dispatch_retry(
     tenant_id: UUID,
     dispatch_id: UUID,
     worker_id: str,
+    now: datetime | None = None,
 ) -> bool:
-    """Remove a retry row only after successful handling by its lease owner."""
-    released = release_dispatch_retry_claim(
-        session, shard, due_at, tenant_id, dispatch_id, worker_id
-    )
-    if not released:
+    """Remove a retry row only after renewing and verifying its lease ownership."""
+    current_time = now or datetime.now(timezone.utc)
+    key = (shard, due_at, tenant_id, dispatch_id)
+    claim = session.execute(
+        "SELECT worker_id,lease_until FROM campaign_dispatch_retry_claims_by_shard "
+        "WHERE shard=%s AND due_at=%s AND tenant_id=%s AND dispatch_id=%s",
+        key,
+    ).one()
+    if not claim or claim.worker_id != worker_id or not claim.lease_until or claim.lease_until <= current_time:
+        return False
+    # Extend the lease before deleting the queue row. If this process crashes,
+    # another worker can reclaim it after this bounded extension expires.
+    extended_until = current_time + timedelta(seconds=900)
+    renewed = session.execute(
+        "UPDATE campaign_dispatch_retry_claims_by_shard SET lease_until=%s "
+        "WHERE shard=%s AND due_at=%s AND tenant_id=%s AND dispatch_id=%s "
+        "IF worker_id=%s AND lease_until=%s",
+        (extended_until, *key, worker_id, claim.lease_until),
+    ).one()
+    if not bool(getattr(renewed, "applied", False)):
         return False
     session.execute(
         "DELETE FROM campaign_dispatch_retry_by_shard "
         "WHERE shard=%s AND due_at=%s AND tenant_id=%s AND dispatch_id=%s",
-        (shard, due_at, tenant_id, dispatch_id),
+        key,
     )
-    return True
+    return release_dispatch_retry_claim(
+        session, shard, due_at, tenant_id, dispatch_id, worker_id
+    )
