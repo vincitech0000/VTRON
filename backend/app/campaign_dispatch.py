@@ -608,6 +608,10 @@ def schedule_dispatch_retry(
 RETRY_LEASE_SECONDS = 90
 
 
+def _retry_utc(value: datetime) -> datetime:
+    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
+
+
 def claim_due_dispatch_retries(
     session: Any,
     shard: int,
@@ -649,7 +653,7 @@ def claim_due_dispatch_retries(
                 "WHERE shard=%s AND due_at=%s AND tenant_id=%s AND dispatch_id=%s",
                 key,
             ).one()
-            if not existing or not existing.lease_until or existing.lease_until > current_time:
+            if not existing or not existing.lease_until or _retry_utc(existing.lease_until) > current_time:
                 continue
             takeover = session.execute(
                 "UPDATE campaign_dispatch_retry_claims_by_shard "
@@ -708,7 +712,7 @@ def complete_dispatch_retry(
         "WHERE shard=%s AND due_at=%s AND tenant_id=%s AND dispatch_id=%s",
         key,
     ).one()
-    if not claim or claim.worker_id != worker_id or not claim.lease_until or claim.lease_until <= current_time:
+    if not claim or claim.worker_id != worker_id or not claim.lease_until or _retry_utc(claim.lease_until) <= current_time:
         return False
     # Extend the lease before deleting the queue row. If this process crashes,
     # another worker can reclaim it after this bounded extension expires.
@@ -755,7 +759,7 @@ def renew_dispatch_retry_claim(
         not existing
         or existing.worker_id != worker_id
         or not existing.lease_until
-        or existing.lease_until <= current_time
+        or _retry_utc(existing.lease_until) <= current_time
     ):
         return False
     renewed_until = current_time + timedelta(seconds=lease_seconds)
