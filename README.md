@@ -17,7 +17,7 @@ Multi-tenant customer engagement platform. Cassandra is the operational source o
 - Tenant/day analytics event ledger and live analytics overview API with 7/14/30-day charts; only events recorded after instrumentation are counted.
 - Campaign Studio API/UI for tenant-scoped drafts, consent-filtered explicit-contact preview, timezone-aware scheduling, pause and resume. Launch is intentionally blocked until provider dispatch and delivery webhooks are ready.
 - Per-channel contact consent management for WhatsApp, Telegram, Email and SMS; one channel's consent is never inferred from another.
-- Existing frontend dashboard shell plus a visual workflow builder at `/app/automations` (trigger selection, action-step editing, draft save, publish/unpublish, manual run requests and run-history view). Workflow execution still requires a worker; queued runs are not completed runs.
+- Visual workflow builder at `/app/automations` backed by a Cassandra outbox, Kafka topic and separate worker container. Supported contact/inbox/deal triggers, create-task, add-tag, in-app notification, durable wait and nested condition steps, deterministic action IDs and bounded retries.
 
 ## Team Inbox UI
 - Responsive `/app/inbox` interface backed by the existing tenant-scoped Cassandra inbox API.
@@ -37,14 +37,14 @@ Bootstrap first owner with POST `/v1/auth/bootstrap`:
 ```
 Then POST `/v1/auth/login`, read the email OTP and POST `/v1/auth/verify-otp`. Use returned bearer token in `Authorization: Bearer <token>`.
 
-CRUD resources: `/v1/contacts`, `/v1/deals`, `/v1/tasks`, `/v1/campaigns`, `/v1/templates`, `/v1/tags`, `/v1/task_templates`, `/v1/canned_replies`, `/v1/custom_fields`, `/v1/pipelines`, `/v1/automations`. JSON bodies use `{"data":{...}}`. Task templates support SLA minutes, checklist, dependency, notification, recurrence, trigger and approval metadata. Automations store trigger, condition and action definitions; an execution engine is not yet connected.
+CRUD resources: `/v1/contacts`, `/v1/deals`, `/v1/tasks`, `/v1/campaigns`, `/v1/templates`, `/v1/tags`, `/v1/task_templates`, `/v1/canned_replies`, `/v1/custom_fields`, `/v1/pipelines`, `/v1/automations`. JSON bodies use `{"data":{...}}`. Task templates support SLA minutes, checklist, dependency, notification, recurrence, trigger and approval metadata. Workflow execution is handled by the separate Kafka worker; supported triggers/actions and operational limits are documented in `docs/WORKFLOW_ENGINE.md`.
 
 UPI payment API: Owner `PUT/GET/DELETE /v1/billing/upi/settings`, authenticated QR image `GET /v1/billing/upi/qr`, authenticated payment creation/list `POST/GET /v1/billing/payments`, payer UTR submission `POST /v1/billing/payments/{id}/submit-reference`, and Owner review `POST /v1/billing/payments/{id}/review`. QR images are stored in Cassandra as bounded blobs and are private to the tenant. Payment status changes to `verified` only after an Owner manually confirms receipt; no bank/UPI network verification is implemented. Frontend: `/app/billing` (requires a bearer token stored in `localStorage` as `vytron_token`; set `NEXT_PUBLIC_API_BASE_URL` to the API origin when not using localhost).
 
 Inbox API: `GET/POST /v1/inbox/conversations`, `GET/PATCH /v1/inbox/conversations/{id}`, `GET/POST /v1/inbox/conversations/{id}/messages`. Conversation list queries use a `bucket=YYYY-MM` month and optional `status` filter. Message history is partitioned by tenant and conversation. Provider delivery, inbound webhooks and attachments are not yet connected.
 
 ## Not production-certified / remaining
-Full frontend integration for inbox, contacts, deals, campaigns and settings; visual workflow UI is present but its Kafka-backed execution worker (actions, waits, branches, retries and idempotency) remains; channel provider callbacks, campaign dispatch/workers, rate limiting, refresh/revocation, invitations and full RBAC, schema migrations, Kafka, Redis, MinIO, observability, backups/restore drills, TLS and production Cassandra NetworkTopologyStrategy remain. Meta/Telegram/email provider credentials and approvals are external prerequisites. Dev Compose uses SimpleStrategy/RF=1; never expose it publicly or use it for production records.
+Remaining production work includes channel provider callbacks and outbound dispatch, dynamic campaign segments, operator-facing workflow dead-letter/retry controls, immutable workflow version snapshots, scheduled/overdue workflow triggers, notification center UI, complete deal/task frontend workflows, rate limiting, token refresh/revocation, invitations and full RBAC, Redis/MinIO integration, observability, backups/restore drills, TLS and production Cassandra NetworkTopologyStrategy. Meta/Telegram/email provider credentials and approvals are external prerequisites. Dev Compose uses SimpleStrategy/RF=1; never expose it publicly or use it for production records.
 
 ## VYTRON brand assets
 
@@ -64,3 +64,15 @@ Analytics: `GET /v1/analytics/overview?days=7` returns tenant-scoped daily event
 
 
 Consent API: `GET /v1/contacts/{contact_id}/consent` and `PUT /v1/contacts/{contact_id}/consent` with `{channel,status,source}`. Status is `granted`, `denied`, `withdrawn` or `unknown`. Existing installations must apply `database/consent.cql`. Campaign previews include only contacts with explicit `granted` consent for the selected channel.
+
+
+## Existing Cassandra migrations
+
+Apply these migrations to an existing installation, one time each, after taking a verified backup and validating on staging:
+
+- `database/customer360.cql` — Customer 360 indexes and optional task contact association.
+- `database/analytics.cql` — analytics event ledger.
+- `database/consent.cql` — per-channel contact consent.
+- `database/workflows.cql` — workflow state, delayed wait queue, notifications, trigger mapping and outbox.
+
+Fresh installations receive these tables from `database/schema.cql`. The Customer 360 backfill procedure is in `docs/CUSTOMER_360.md`; the Kafka worker setup is in `docs/WORKFLOW_ENGINE.md`.
