@@ -125,7 +125,7 @@ def process_due_report(session, due_row, now=None):
     tenant_id, report_id = due_row.tenant_id, due_row.report_id
     schedule = session.execute(
         "SELECT name,report_type,frequency,timezone,local_time,weekday,month_day,"
-        "recipients_json,enabled,next_run_at,max_attempts,retry_delay_seconds FROM analytics_report_schedules_by_tenant "
+        "recipients_json,enabled,next_run_at,max_attempts,retry_delay_seconds,report_config_json FROM analytics_report_schedules_by_tenant "
         "WHERE tenant_id=%s AND report_id=%s",
         (tenant_id, report_id),
     ).one()
@@ -150,8 +150,9 @@ def process_due_report(session, due_row, now=None):
     )
     recipient_count = 0
     try:
+        report_config = json.loads(getattr(schedule, "report_config_json", None) or "{}")
         pdf_bytes = generate_analytics_pdf(
-            session, tenant_id, schedule.report_type, start, end
+            session, tenant_id, schedule.report_type, start, end, report_config
         )
         emails = _member_emails(session, tenant_id, recipients)
         recipient_count = len(emails)
