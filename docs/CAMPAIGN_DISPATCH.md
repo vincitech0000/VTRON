@@ -327,3 +327,31 @@ reconciliation; they are never automatically resubmitted with an expired key.
 Existing installations apply `database/campaign_provider_idempotency_windows.cql`
 after `database/campaign_send_claims.cql`. Fresh installs receive the same
 table from `database/schema.cql`.
+
+
+## Resend webhook verification and intake
+
+The public endpoint is `POST /v1/webhooks/resend/{tenant_id}`. The tenant
+identifier selects an enabled Resend Email provider configuration, while the
+tenant's `webhook_secret` is resolved through the same external secret
+reference used for the API key. Configure the JSON secret with `api_key`,
+`from_email`, and the Resend webhook signing secret `webhook_secret`.
+The signing secret is a Svix `whsec_` value and is never returned to the API
+client.
+
+The route caps raw request bodies at 1 MiB, verifies the exact raw UTF-8 body
+with Svix headers (`svix-id`, `svix-timestamp`, `svix-signature`), and only
+then parses JSON. Verified supported email delivery events are deduplicated
+using the Svix event ID and written to the Cassandra webhook inbox plus shared
+outbox before returning success. Repeated event IDs return 200 as duplicates.
+Invalid signatures return 401; missing tenant configuration and Cassandra
+storage failures return 503 so Resend can retry. Valid but unsupported event
+types are acknowledged and ignored.
+
+Resend's `email.*` event name is preserved in the delivery event history,
+while the internal delivery status is normalized separately. Supported
+delivery mappings include sent, delayed, delivered, opened/clicked, bounced,
+failed, complained and suppressed events. The delivery worker remains the
+only component that applies verified webhook outbox events to dispatch
+projections. Configure the webhook URL and signing secret in Resend only
+after production infrastructure and tenant secret storage are ready.
