@@ -55,7 +55,7 @@ Remaining production work includes channel provider callbacks and outbound dispa
 The PNG assets are also served by the Next.js frontend at `/app/images/vytron-hero.png` and `/app/images/vytron-brand-lockup.png`.
 
 
-Campaign Studio: `/app/campaigns` supports draft creation, preview of up to 500 explicit contact IDs, schedule, pause and resume. It does not dispatch messages. Launch returns HTTP 503 until approved provider adapters, dispatch-time consent rechecks, idempotent queueing and delivery webhooks are implemented. Dynamic audience segments and template eligibility are pending.
+Campaign Studio: `/app/campaigns` supports draft creation, preview of up to 500 explicit contact IDs, schedule, pause and resume. It does not dispatch messages. Launch returns HTTP 503 until approved provider adapters, dispatch-time consent rechecks, idempotent queueing and delivery webhooks are implemented. Dynamic audience segments are available; approved-template eligibility and provider dispatch remain pending.
 
 Local AI: set `OLLAMA_BASE_URL=http://host.docker.internal:11434` and `OLLAMA_MODEL=qwen2.5:7b` for Docker Desktop with Ollama running on the Windows host. The endpoint only permits local Ollama hostnames, and reply suggestions are never sent automatically.
 
