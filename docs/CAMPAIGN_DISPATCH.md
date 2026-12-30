@@ -88,3 +88,27 @@ scaling this service horizontally. Provider adapters must register provider
 message IDs after acceptance; provider credentials and public webhook routes
 remain unconfigured. Cassandra LWT behavior and end-to-end Kafka/Cassandra
 recovery still require integration testing against a real cluster.
+
+
+## Retry policy and campaign delivery reports
+
+Transient provider failures can be scheduled with `schedule_dispatch_retry()`.
+The policy uses exponential backoff beginning at 30 seconds, caps each delay at
+one hour, and stops after five attempts. Only explicitly classified transient
+codes are accepted; invalid recipients, consent withdrawals, missing provider
+configuration, and other permanent failures must not be retried. The retry
+schedule is persisted in `campaign_dispatch_retry_by_shard`, included in the
+fresh schema, and added to `database/campaign_delivery_state.cql`.
+
+The tenant-scoped endpoint `GET /v1/campaigns/{campaign_id}/report` summarizes
+dispatch statuses, pending recipients, attempts, delivered rate, and completion
+rate. It reads only the campaign partition belonging to the authenticated
+tenant and currently caps reports at 5,000 dispatch records. Campaign Studio
+now exposes a Report action and displays these metrics.
+
+Retry scheduling is a durable primitive, not an active sender loop yet. No
+provider adapter is installed, tenant-specific credential resolution is not
+implemented, and campaign launch remains disabled. Therefore this increment
+does not send or retry real messages. Before enabling outbound sending, add
+tenant-scoped provider configuration/secret resolution, the provider send
+worker, lease-based retry claiming, and real Cassandra/Kafka integration tests.
