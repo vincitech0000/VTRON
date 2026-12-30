@@ -151,6 +151,7 @@ def reserve_dispatch(
     dispatch_id, event_id = uuid4(), uuid4()
     event_payload = {
         **payload,
+        "event_type": "campaign.dispatch.queued",
         "tenant_id": str(tenant_id),
         "campaign_id": str(campaign_id),
         "contact_id": str(contact_id),
