@@ -915,7 +915,7 @@ def list_analytics_report_schedules(request: Request, user=Depends(owner)):
     tenant_id = UUID(user["tenant_id"])
     rows = request.app.state.cassandra_session.execute(
         "SELECT report_id,name,report_type,frequency,timezone,local_time,weekday,month_day,"
-        "recipients_json,enabled,next_run_at,last_run_at,last_status "
+        "recipients_json,enabled,next_run_at,last_run_at,last_status,max_attempts,retry_delay_seconds "
         "FROM analytics_report_schedules_by_tenant WHERE tenant_id=%s",
         (tenant_id,),
     )
@@ -929,6 +929,8 @@ def list_analytics_report_schedules(request: Request, user=Depends(owner)):
         "next_run_at": row.next_run_at.isoformat() if row.next_run_at else None,
         "last_run_at": row.last_run_at.isoformat() if row.last_run_at else None,
         "last_status": row.last_status,
+        "max_attempts": int(getattr(row, "max_attempts", None) or 5),
+        "retry_delay_seconds": int(getattr(row, "retry_delay_seconds", None) or 30),
     } for row in rows]}
 
 
@@ -940,12 +942,18 @@ def _validated_report_schedule(session, tenant_id, body):
     local_time = str(body.get("local_time", "09:00"))
     weekday = body.get("weekday", 0)
     month_day = body.get("month_day", 1)
+    max_attempts = body.get("max_attempts", 5)
+    retry_delay_seconds = body.get("retry_delay_seconds", 30)
     recipients = body.get("recipients")
     recipient_emails = body.get("recipient_emails")
     if not name or len(name) > 100:
         raise HTTPException(422, "name must contain 1–100 characters")
     if report_type not in REPORT_TYPES or frequency not in REPORT_FREQUENCIES:
         raise HTTPException(422, "Unsupported report type or frequency")
+    if isinstance(max_attempts, bool) or not isinstance(max_attempts, int) or not 1 <= max_attempts <= 10:
+        raise HTTPException(422, "max_attempts must be between 1 and 10")
+    if isinstance(retry_delay_seconds, bool) or not isinstance(retry_delay_seconds, int) or not 30 <= retry_delay_seconds <= 3600:
+        raise HTTPException(422, "retry_delay_seconds must be between 30 and 3600")
     if recipient_emails is not None:
         if not isinstance(recipient_emails, list) or not recipient_emails or len(recipient_emails) > 10:
             raise HTTPException(422, "Choose between 1 and 10 workspace member email addresses")
@@ -993,6 +1001,8 @@ def _validated_report_schedule(session, tenant_id, body):
         "timezone": timezone_name, "local_time": local_time,
         "weekday": weekday, "month_day": month_day,
         "recipients_json": json.dumps([str(value) for value in recipient_ids]),
+        "max_attempts": max_attempts,
+        "retry_delay_seconds": retry_delay_seconds,
     }
 
 
