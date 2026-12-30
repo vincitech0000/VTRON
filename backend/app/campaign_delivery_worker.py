@@ -7,7 +7,7 @@ import time
 from cassandra.auth import PlainTextAuthProvider
 from cassandra.cluster import Cluster
 from kafka import KafkaConsumer, KafkaProducer
-from kafka.structs import TopicPartition
+from kafka.structs import OffsetAndMetadata, TopicPartition
 
 from app.campaign_dispatch import apply_verified_delivery_event
 
@@ -97,7 +97,7 @@ def main():
                         result = process_event(session, message.value)
                         if result.get("applied"):
                             log.info("Delivery state updated: %s", result)
-                        consumer.commit()
+                        consumer.commit({\n                            TopicPartition(message.topic, message.partition):\n                                OffsetAndMetadata(message.offset + 1, None)\n                        })
                     except Exception:
                         log.exception("Delivery event failed; retrying Kafka offset")
                         consumer.seek(TopicPartition(message.topic, message.partition), message.offset)
