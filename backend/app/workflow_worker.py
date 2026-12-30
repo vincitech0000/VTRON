@@ -150,6 +150,12 @@ def process_run(session, event):
     workflow_id = UUID(event["workflow_id"])
     run_id = UUID(event["run_id"])
     actor_id = UUID(event["actor_id"]) if event.get("actor_id") else None
+    run_record = session.execute(
+        "SELECT status FROM workflow_runs_by_workflow WHERE tenant_id=%s AND workflow_id=%s AND run_id=%s",
+        (tenant_id,workflow_id,run_id),
+    ).one()
+    if not run_record or run_record.status in ("paused","cancelled","completed"):
+        return
     version = int(event.get("workflow_version", 1))
     snapshot = session.execute(
         "SELECT snapshot_json FROM workflow_versions_by_tenant WHERE tenant_id=%s AND workflow_id=%s AND version=%s",
