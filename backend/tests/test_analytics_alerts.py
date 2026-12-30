@@ -126,11 +126,13 @@ def test_create_alert_rule_persists_tenant_rule_and_discovery_index():
     assert result["rule_id"]
     assert result["config"] == {"threshold_seconds": 300}
     inserts = [(query, params) for query, params in session.calls if query.startswith("INSERT INTO")]
-    assert len(inserts) == 2
+    assert len(inserts) == 4
     assert "analytics_alert_rules_by_tenant" in inserts[0][0]
     assert inserts[0][1][0] == tenant_id
     assert "analytics_alert_rule_tenants_by_shard" in inserts[1][0]
     assert inserts[1][1][1] == tenant_id
+    assert "analytics_alert_audit_by_tenant_event" in inserts[2][0]
+    assert "analytics_alert_audit_by_tenant_month" in inserts[3][0]
 
 
 def test_delivery_failure_creates_in_app_owner_notifications_and_alert_record():
