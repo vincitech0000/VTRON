@@ -94,3 +94,31 @@ def test_preflight_blocks_telegram_without_chat_binding():
     rows[4].provider = "telegram-bot"
     with pytest.raises(DispatchBlocked, match="address is unavailable"):
         prepare_campaign_dispatch_attempt(Session(rows), tenant, dispatch_id)
+
+def test_sender_refuses_adapters_without_provider_idempotency():
+    tenant, dispatch_id, rows = _prepared_rows()
+    prepared = prepare_campaign_dispatch_attempt(Session(rows), tenant, dispatch_id, Resolver())
+
+    class NonIdempotentAdapter:
+        provider_name = "smtp"
+
+        def send(self, request):
+            raise AssertionError("must not call non-idempotent adapter")
+
+    with pytest.raises(DispatchBlocked, match="does not guarantee idempotent"):
+        send_prepared_campaign_dispatch(prepared, NonIdempotentAdapter())
+
+
+def test_sender_refuses_adapter_provider_mismatch():
+    tenant, dispatch_id, rows = _prepared_rows()
+    prepared = prepare_campaign_dispatch_attempt(Session(rows), tenant, dispatch_id, Resolver())
+
+    class Adapter:
+        provider_name = "another-provider"
+        supports_idempotency = True
+
+        def send_with_idempotency(self, request, idempotency_key):
+            raise AssertionError("must not call mismatched adapter")
+
+    with pytest.raises(DispatchBlocked, match="does not match"):
+        send_prepared_campaign_dispatch(prepared, Adapter())
