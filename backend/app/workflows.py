@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 from uuid import UUID, uuid4, uuid1
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
-from .auth import current_user
+from .auth import current_user, owner
 from .workflow_events import enqueue_workflow_event
 
 router=APIRouter()
@@ -96,12 +96,15 @@ def publish_workflow(workflow_id:str,request:Request,user=Depends(current_user))
     try: wid=UUID(workflow_id)
     except ValueError: raise HTTPException(400,"Invalid workflow id")
     s=_session(request); tid=_tenant(user)
-    row=s.execute("SELECT status,steps_json FROM workflows_by_tenant WHERE tenant_id=%s AND workflow_id=%s",(tid,wid)).one()
+    row=s.execute("SELECT name,description,status,trigger_type,trigger_config_json,steps_json,version FROM workflows_by_tenant WHERE tenant_id=%s AND workflow_id=%s",(tid,wid)).one()
     if not row: raise HTTPException(404,"Workflow not found")
-    if row.status=="published": return {"workflow_id":workflow_id,"status":"published"}
+    if row.status=="published": return {"workflow_id":workflow_id,"status":"published","version":row.version}
     steps=_json(row.steps_json); _validate_steps(steps)
-    s.execute("UPDATE workflows_by_tenant SET status=%s,updated_at=%s WHERE tenant_id=%s AND workflow_id=%s",("published",datetime.now(timezone.utc),tid,wid))
-    return {"workflow_id":workflow_id,"status":"published"}
+    snapshot={"name":row.name,"description":row.description,"trigger_type":row.trigger_type,"trigger_config":_json(row.trigger_config_json),"steps":steps}
+    now=datetime.now(timezone.utc)
+    s.execute("INSERT INTO workflow_versions_by_tenant (tenant_id,workflow_id,version,snapshot_json,published_at) VALUES (%s,%s,%s,%s,%s)",(tid,wid,row.version,json.dumps(snapshot),now))
+    s.execute("UPDATE workflows_by_tenant SET status=%s,updated_at=%s WHERE tenant_id=%s AND workflow_id=%s",("published",now,tid,wid))
+    return {"workflow_id":workflow_id,"status":"published","version":row.version}
 
 @router.post("/workflows/{workflow_id}/unpublish")
 def unpublish_workflow(workflow_id:str,request:Request,user=Depends(current_user)):
@@ -133,3 +136,74 @@ def list_workflow_runs(workflow_id:str,request:Request,user=Depends(current_user
     except ValueError: raise HTTPException(400,"Invalid workflow id")
     rows=_session(request).execute("SELECT run_id,status,trigger_source,payload_json,workflow_version,started_at,finished_at,error_text FROM workflow_runs_by_workflow WHERE tenant_id=%s AND workflow_id=%s LIMIT 100",(_tenant(user),wid))
     return {"items":[{"run_id":str(r.run_id),"status":r.status,"trigger_source":r.trigger_source,"payload":_json(r.payload_json),"workflow_version":r.workflow_version,"started_at":str(r.started_at),"finished_at":str(r.finished_at) if r.finished_at else None,"error":r.error_text} for r in rows]}
+
+
+def _run_ids(workflow_id: str, run_id: str):
+    try:
+        return UUID(workflow_id), UUID(run_id)
+    except ValueError:
+        raise HTTPException(400, "Invalid workflow or run id")
+
+
+def _load_run(session, tenant_id, workflow_id, run_id):
+    row=session.execute(
+        "SELECT run_id,status,trigger_source,payload_json,workflow_version,started_at,finished_at,error_text FROM workflow_runs_by_workflow WHERE tenant_id=%s AND workflow_id=%s AND run_id=%s",
+        (tenant_id,workflow_id,run_id),
+    ).one()
+    if not row: raise HTTPException(404,"Workflow run not found")
+    return row
+
+
+@router.post("/workflows/{workflow_id}/runs/{run_id}/pause")
+def pause_workflow_run(workflow_id:str,run_id:str,request:Request,user=Depends(owner)):
+    wid,rid=_run_ids(workflow_id,run_id); s=_session(request); tid=_tenant(user)
+    row=_load_run(s,tid,wid,rid)
+    if row.status not in ("queued","running","waiting"):
+        raise HTTPException(409,"Only queued, running or waiting runs can be paused")
+    state=s.execute("SELECT status FROM workflow_run_state_by_id WHERE tenant_id=%s AND run_id=%s",(tid,rid)).one()
+    if state:
+        s.execute("UPDATE workflow_run_state_by_id SET status=%s,updated_at=%s WHERE tenant_id=%s AND run_id=%s",("paused",datetime.now(timezone.utc),tid,rid))
+    s.execute("UPDATE workflow_runs_by_workflow SET status=%s,error_text=%s WHERE tenant_id=%s AND workflow_id=%s AND run_id=%s",("paused",None,tid,wid,rid))
+    return {"run_id":run_id,"status":"paused"}
+
+
+@router.post("/workflows/{workflow_id}/runs/{run_id}/resume",status_code=202)
+def resume_workflow_run(workflow_id:str,run_id:str,request:Request,user=Depends(owner)):
+    wid,rid=_run_ids(workflow_id,run_id); s=_session(request); tid=_tenant(user)
+    row=_load_run(s,tid,wid,rid)
+    if row.status!="paused": raise HTTPException(409,"Only paused runs can be resumed")
+    state=s.execute("SELECT step_index,payload_json,actor_id FROM workflow_run_state_by_id WHERE tenant_id=%s AND run_id=%s",(tid,rid)).one()
+    if not state: raise HTTPException(409,"Run state is unavailable; resume is not safe")
+    now=datetime.now(timezone.utc)
+    s.execute("UPDATE workflow_run_state_by_id SET status=%s,updated_at=%s WHERE tenant_id=%s AND run_id=%s",("queued",now,tid,rid))
+    s.execute("UPDATE workflow_runs_by_workflow SET status=%s,finished_at=%s,error_text=%s WHERE tenant_id=%s AND workflow_id=%s AND run_id=%s",("queued",None,None,tid,wid,rid))
+    event={"kind":"manual_run","tenant_id":str(tid),"workflow_id":str(wid),"run_id":str(rid),"workflow_version":row.workflow_version,"payload":_json(state.payload_json),"actor_id":str(state.actor_id) if state.actor_id else None}
+    enqueue_workflow_event(s,tid,event,f"resume:{tid}:{rid}:{now.isoformat()}",now)
+    return {"run_id":run_id,"status":"queued"}
+
+
+@router.post("/workflows/{workflow_id}/runs/{run_id}/cancel")
+def cancel_workflow_run(workflow_id:str,run_id:str,request:Request,user=Depends(owner)):
+    wid,rid=_run_ids(workflow_id,run_id); s=_session(request); tid=_tenant(user)
+    row=_load_run(s,tid,wid,rid)
+    if row.status in ("completed","failed","cancelled"):
+        raise HTTPException(409,"Run is already terminal")
+    now=datetime.now(timezone.utc)
+    s.execute("UPDATE workflow_run_state_by_id SET status=%s,updated_at=%s,error_text=%s WHERE tenant_id=%s AND run_id=%s",("cancelled",now,"Cancelled by workspace owner",tid,rid))
+    s.execute("UPDATE workflow_runs_by_workflow SET status=%s,finished_at=%s,error_text=%s WHERE tenant_id=%s AND workflow_id=%s AND run_id=%s",("cancelled",now,"Cancelled by workspace owner",tid,wid,rid))
+    return {"run_id":run_id,"status":"cancelled"}
+
+
+@router.post("/workflows/{workflow_id}/runs/{run_id}/retry",status_code=202)
+def retry_workflow_run(workflow_id:str,run_id:str,request:Request,user=Depends(owner)):
+    wid,rid=_run_ids(workflow_id,run_id); s=_session(request); tid=_tenant(user)
+    row=_load_run(s,tid,wid,rid)
+    if row.status!="failed": raise HTTPException(409,"Only failed runs can be retried")
+    state=s.execute("SELECT step_index,payload_json,actor_id FROM workflow_run_state_by_id WHERE tenant_id=%s AND run_id=%s",(tid,rid)).one()
+    if not state: raise HTTPException(409,"Run state is unavailable; cannot safely retry")
+    now=datetime.now(timezone.utc)
+    s.execute("UPDATE workflow_run_state_by_id SET status=%s,attempts=%s,updated_at=%s,error_text=%s WHERE tenant_id=%s AND run_id=%s",("queued",0,now,None,tid,rid))
+    s.execute("UPDATE workflow_runs_by_workflow SET status=%s,finished_at=%s,error_text=%s WHERE tenant_id=%s AND workflow_id=%s AND run_id=%s",("queued",None,None,tid,wid,rid))
+    event={"kind":"manual_run","tenant_id":str(tid),"workflow_id":str(wid),"run_id":str(rid),"workflow_version":row.workflow_version,"payload":_json(state.payload_json),"actor_id":str(state.actor_id) if state.actor_id else None}
+    enqueue_workflow_event(s,tid,event,f"retry:{tid}:{rid}:{now.isoformat()}",now)
+    return {"run_id":run_id,"status":"queued","resumes_from_step":int(state.step_index or 0)}
