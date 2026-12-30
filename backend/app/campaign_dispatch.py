@@ -569,7 +569,15 @@ def prepare_delivery_event_processing_record(
         (tenant_id, provider, provider_message_id),
     ).one()
     if not mapping:
-        raise DispatchBlocked("Provider message is not correlated to a VYTRON dispatch")
+        # A tenant Resend account can also emit callbacks for messages sent
+        # outside VYTRON. They must not block this Kafka partition.
+        return {
+            "tenant_id": tenant_id,
+            "dispatch_id": None,
+            "provider_event_id": provider_event_id,
+            "processed": True,
+            "unmatched": True,
+        }
     dispatch_id = mapping.dispatch_id
     event_key = (tenant_id, dispatch_id, provider_event_id)
     existing = session.execute(
@@ -730,6 +738,18 @@ def defer_delivery_event_claim(
         DELIVERY_EVENT_RETRY_MAX_SECONDS,
     )
     retry_at = current_time + timedelta(seconds=delay)
+    result = session.execute(
+        "UPDATE campaign_delivery_event_claims_by_dispatch "
+        "SET lease_until=%s,worker_id=%s "
+        "WHERE tenant_id=%s AND dispatch_id=%s AND provider_event_id=%s "
+        "IF lease_token=%s",
+        (
+            retry_at, None, claim.tenant_id, claim.dispatch_id,
+            claim.provider_event_id, claim.lease_token,
+        ),
+    ).one()
+    if not bool(getattr(result, "applied", False)):
+        return None
     session.execute(
         "UPDATE campaign_delivery_event_processing_by_dispatch "
         "SET attempts=%s,last_error=%s "
@@ -739,17 +759,7 @@ def defer_delivery_event_claim(
             claim.dispatch_id, claim.provider_event_id,
         ),
     )
-    result = session.execute(
-        "UPDATE campaign_delivery_event_claims_by_dispatch "
-        "SET lease_until=%s "
-        "WHERE tenant_id=%s AND dispatch_id=%s AND provider_event_id=%s "
-        "IF lease_token=%s",
-        (
-            retry_at, claim.tenant_id, claim.dispatch_id,
-            claim.provider_event_id, claim.lease_token,
-        ),
-    ).one()
-    return retry_at if bool(getattr(result, "applied", False)) else None
+    return retry_at
 
 
 def apply_verified_delivery_event(
