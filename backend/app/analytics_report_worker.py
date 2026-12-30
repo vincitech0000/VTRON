@@ -17,6 +17,11 @@ from uuid import UUID, uuid4
 from cassandra.auth import PlainTextAuthProvider
 from cassandra.cluster import Cluster
 
+from app.analytics_alerts import (
+    alert_delivery_failure,
+    alert_queue_delay,
+    evaluate_metric_anomaly_alerts_once,
+)
 from app.analytics import (
     REPORT_SHARDS,
     _next_report_run,
@@ -159,6 +164,11 @@ def process_due_report(session, due_row, now=None):
             session, tenant_id, due_row, run_id, started_at, completed_at,
             "failed", attempt, recipient_count, error_code,
         )
+        alert_delivery_failure(
+            session, tenant_id, report_id, run_id,
+            getattr(schedule, "name", "Scheduled report"), error_code,
+            now=completed_at,
+        )
         raise
 
     completed_at = datetime.now(timezone.utc)
@@ -213,6 +223,12 @@ def poll_due_reports_once(session, now=None, limit=100):
             (shard, now, limit),
         ))
         for row in rows:
+            due_at = row.next_run_at
+            if due_at.tzinfo is None:
+                due_at = due_at.replace(tzinfo=timezone.utc)
+            lag_seconds = max(0, int((now - due_at).total_seconds()))
+            if lag_seconds:
+                alert_queue_delay(session, row.tenant_id, lag_seconds, now=now)
             try:
                 process_due_report(session, row, now=now)
                 processed += 1
@@ -325,6 +341,15 @@ def main():
             try:
                 count = poll_due_reports_once(session, now=now)
                 expired = purge_expired_report_files_once(session, now=now)
+                try:
+                    anomaly_result = evaluate_metric_anomaly_alerts_once(session, now=now)
+                    if anomaly_result["evaluated"]:
+                        log.info(
+                            "Evaluated analytics anomaly rules for %s tenant(s)",
+                            anomaly_result["evaluated"],
+                        )
+                except Exception:
+                    log.exception("Analytics anomaly evaluation failed")
                 session.execute(
                     "INSERT INTO analytics_report_worker_heartbeat_by_environment "
                     "(environment_id,last_seen_at,last_success_at,last_error_code,processed_count,expired_files_count) "
