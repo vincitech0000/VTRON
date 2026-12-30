@@ -264,7 +264,7 @@ CREATE TABLE IF NOT EXISTS vytron.campaign_provider_idempotency_windows_by_dispa
 
 -- Owner-managed analytics dashboard layout.
 CREATE TABLE IF NOT EXISTS vytron.analytics_dashboard_preferences_by_tenant (
-  tenant_id uuid PRIMARY KEY, widgets_json text, updated_by uuid, updated_at timestamp
+  tenant_id uuid PRIMARY KEY, widgets_json text, default_days int, updated_by uuid, updated_at timestamp
 );
 
 
@@ -286,6 +286,8 @@ CREATE TABLE IF NOT EXISTS vytron.analytics_report_schedules_by_tenant (
   updated_at timestamp,
   last_run_at timestamp,
   last_status text,
+  max_attempts int,
+  retry_delay_seconds int,
   PRIMARY KEY ((tenant_id), report_id)
 );
 CREATE TABLE IF NOT EXISTS vytron.analytics_report_schedule_due_by_shard (
@@ -295,6 +297,7 @@ CREATE TABLE IF NOT EXISTS vytron.analytics_report_schedule_due_by_shard (
   tenant_id uuid,
   scheduled_for timestamp,
   attempts int,
+  trigger_type text,
   PRIMARY KEY ((shard), next_run_at, report_id)
 ) WITH CLUSTERING ORDER BY (next_run_at ASC, report_id ASC);
 
@@ -319,6 +322,22 @@ CREATE TABLE IF NOT EXISTS vytron.analytics_report_delivery_audit_by_tenant_mont
 CREATE TABLE IF NOT EXISTS vytron.analytics_report_downloads_by_tenant_month (
   tenant_id uuid, download_month date, downloaded_at timestamp, download_id uuid,
   report_type text, period_start date, period_end date, file_name text,
-  file_size_bytes bigint, actor_id uuid,
+  file_size_bytes bigint, actor_id uuid, storage_key text, expires_at timestamp,
   PRIMARY KEY ((tenant_id, download_month), downloaded_at, download_id)
 ) WITH CLUSTERING ORDER BY (downloaded_at DESC, download_id ASC);
+
+-- Retained report artifact lookup, expiry queue and workspace retention policy.
+CREATE TABLE IF NOT EXISTS vytron.analytics_report_downloads_by_id (
+  tenant_id uuid, download_id uuid, download_month date, downloaded_at timestamp,
+  report_type text, period_start date, period_end date, file_name text,
+  file_size_bytes bigint, actor_id uuid, storage_key text, expires_at timestamp,
+  PRIMARY KEY ((tenant_id), download_id)
+);
+CREATE TABLE IF NOT EXISTS vytron.analytics_report_expired_files_by_shard (
+  shard int, expires_at timestamp, tenant_id uuid, download_id uuid,
+  download_month date, downloaded_at timestamp, storage_key text,
+  PRIMARY KEY ((shard), expires_at, download_id)
+) WITH CLUSTERING ORDER BY (expires_at ASC, download_id ASC);
+CREATE TABLE IF NOT EXISTS vytron.analytics_report_retention_by_tenant (
+  tenant_id uuid PRIMARY KEY, retention_days int, updated_by uuid, updated_at timestamp
+);
