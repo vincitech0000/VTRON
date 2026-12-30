@@ -1,0 +1,339 @@
+"""Isolated Kafka consumer for guarded campaign Email sends.
+
+This worker is dormant unless VYTRON_CAMPAIGN_SENDER_ENABLED=true. It consumes
+campaign.dispatch.queued events from the existing campaign topic under a
+separate consumer group, claims each queued dispatch, and sends only through a
+tenant-configured provider that passes the sender's idempotency gate.
+"""
+import logging
+import os
+import socket
+import time
+from datetime import datetime, timezone
+from uuid import UUID
+
+from cassandra.auth import PlainTextAuthProvider
+from cassandra.cluster import Cluster
+from kafka import KafkaConsumer
+from kafka.structs import OffsetAndMetadata, TopicPartition
+
+from app.campaign_dispatch import (
+    DispatchBlocked,
+    RETRY_MAX_ATTEMPTS,
+    claim_due_dispatch_retries,
+    complete_dispatch_retry,
+    release_dispatch_retry_claim,
+    schedule_dispatch_retry,
+)
+from app.campaign_email_resend import (
+    ResendProviderError,
+    create_tenant_resend_email_adapter,
+)
+from app.campaign_secrets import EnvironmentCampaignSecretResolver
+from app.campaign_send_claims import (
+    claim_queued_dispatch,
+    release_dispatch_send_claim,
+)
+from app.campaign_sender import (
+    DispatchReconciliationError,
+    send_claimed_campaign_dispatch,
+)
+
+log = logging.getLogger("vytron.campaign_sender_worker")
+TOPIC = "vytron.campaign.events"
+GROUP = "vytron-campaign-senders"
+SHARDS = 64
+RETRY_SCAN_SECONDS = 1.0
+
+
+def create_tenant_adapter(session, tenant_id: UUID):
+    """Resolve only an explicitly enabled tenant Resend Email provider."""
+    return create_tenant_resend_email_adapter(
+        session, tenant_id, EnvironmentCampaignSecretResolver()
+    )
+
+
+def _terminal_dispatch_status(error: DispatchBlocked) -> str:
+    message = str(error).casefold()
+    if "no longer eligible" in message or "consent" in message:
+        return "suppressed"
+    return "failed"
+
+
+def mark_dispatch_terminal(
+    session,
+    tenant_id: UUID,
+    campaign_id: UUID,
+    dispatch_id: UUID,
+    attempt_count: int,
+    status: str,
+    error_code: str,
+    now: datetime | None = None,
+) -> None:
+    """Conditionally finish a still-queued dispatch without overwriting races."""
+    if status not in {"failed", "suppressed"}:
+        raise ValueError("Terminal dispatch status must be failed or suppressed")
+    updated_at = now or datetime.now(timezone.utc)
+    failed_at = updated_at if status == "failed" else None
+    suppressed_at = updated_at if status == "suppressed" else None
+    session.execute(
+        "UPDATE campaign_dispatch_by_id SET status=%s,attempt_count=%s,last_error=%s,"
+        "updated_at=%s,failed_at=%s,suppressed_at=%s "
+        "WHERE tenant_id=%s AND dispatch_id=%s IF status=%s",
+        (
+            status, attempt_count, error_code[:1000], updated_at, failed_at,
+            suppressed_at, tenant_id, dispatch_id, "queued",
+        ),
+    )
+    session.execute(
+        "UPDATE campaign_dispatch_by_campaign SET status=%s,attempt_count=%s,last_error=%s,"
+        "updated_at=%s,failed_at=%s,suppressed_at=%s "
+        "WHERE tenant_id=%s AND campaign_id=%s AND dispatch_id=%s IF status=%s",
+        (
+            status, attempt_count, error_code[:1000], updated_at, failed_at,
+            suppressed_at, tenant_id, campaign_id, dispatch_id, "queued",
+        ),
+    )
+
+
+def _load_dispatch_for_worker(session, tenant_id: UUID, dispatch_id: UUID):
+    return session.execute(
+        "SELECT campaign_id,status,attempt_count FROM campaign_dispatch_by_id "
+        "WHERE tenant_id=%s AND dispatch_id=%s",
+        (tenant_id, dispatch_id),
+    ).one()
+
+
+def process_queued_dispatch(
+    session,
+    tenant_id: UUID,
+    dispatch_id: UUID,
+    worker_id: str,
+    adapter_factory=create_tenant_adapter,
+    now: datetime | None = None,
+) -> dict:
+    """Process one queued dispatch once; duplicate Kafka events are harmless."""
+    row = _load_dispatch_for_worker(session, tenant_id, dispatch_id)
+    if not row:
+        return {"status": "missing_dispatch"}
+    if str(row.status or "").casefold() != "queued":
+        return {"status": "already_progressed"}
+
+    claim = claim_queued_dispatch(
+        session, tenant_id, dispatch_id, worker_id, now=now
+    )
+    if claim is None:
+        return {"status": "claim_unavailable"}
+
+    attempt_count = int(row.attempt_count or 0) + 1
+    try:
+        adapter = adapter_factory(session, tenant_id)
+        result = send_claimed_campaign_dispatch(
+            session, tenant_id, dispatch_id, claim, adapter, now=now
+        )
+        return {
+            "status": "sent",
+            "dispatch_id": str(dispatch_id),
+            "provider_message_id": result.provider_message_id,
+        }
+    except ResendProviderError as exc:
+        try:
+            due_at = schedule_dispatch_retry(
+                session,
+                tenant_id,
+                row.campaign_id,
+                dispatch_id,
+                attempt_count,
+                exc.error_code,
+                now=now,
+            )
+            return {
+                "status": "retry_scheduled",
+                "dispatch_id": str(dispatch_id),
+                "attempt_count": attempt_count,
+                "due_at": due_at.isoformat(),
+                "error_code": exc.error_code,
+            }
+        except DispatchBlocked as limit_error:
+            mark_dispatch_terminal(
+                session, tenant_id, row.campaign_id, dispatch_id,
+                attempt_count, "failed", str(limit_error), now,
+            )
+            return {
+                "status": "failed",
+                "dispatch_id": str(dispatch_id),
+                "reason": str(limit_error),
+            }
+    except DispatchReconciliationError:
+        # The provider may already have accepted this idempotency key. Do not
+        # advance the Kafka offset or mark the row failed; replay/reconcile it.
+        raise
+    except DispatchBlocked as exc:
+        terminal = _terminal_dispatch_status(exc)
+        mark_dispatch_terminal(
+            session, tenant_id, row.campaign_id, dispatch_id,
+            int(row.attempt_count or 0), terminal, str(exc), now,
+        )
+        return {
+            "status": terminal,
+            "dispatch_id": str(dispatch_id),
+            "reason": str(exc),
+        }
+    finally:
+        # A failed release is safe: the unique lease expires and can be taken over.
+        release_dispatch_send_claim(session, claim)
+
+
+def process_dispatch_event(
+    session,
+    event: dict,
+    worker_id: str,
+    adapter_factory=create_tenant_adapter,
+    now: datetime | None = None,
+) -> dict:
+    """Handle only canonical queued-dispatch events from the shared topic."""
+    if not isinstance(event, dict) or event.get("event_type") != "campaign.dispatch.queued":
+        return {"ignored": True}
+    try:
+        tenant_id = UUID(str(event["tenant_id"]))
+        dispatch_id = UUID(str(event["dispatch_id"]))
+    except (KeyError, TypeError, ValueError):
+        return {"ignored": True, "reason": "invalid_dispatch_event"}
+    return process_queued_dispatch(
+        session, tenant_id, dispatch_id, worker_id, adapter_factory, now
+    )
+
+
+def process_due_retry(
+    session,
+    shard: int,
+    worker_id: str,
+    adapter_factory=create_tenant_adapter,
+    now: datetime | None = None,
+) -> dict | None:
+    """Claim and process at most one due retry from this shard."""
+    claims = claim_due_dispatch_retries(
+        session, shard, worker_id, now=now, limit=1
+    )
+    if not claims:
+        return None
+    retry = claims[0]
+    try:
+        result = process_queued_dispatch(
+            session,
+            retry["tenant_id"],
+            retry["dispatch_id"],
+            worker_id,
+            adapter_factory,
+            now,
+        )
+        if result["status"] == "claim_unavailable":
+            release_dispatch_retry_claim(
+                session, shard, retry["due_at"], retry["tenant_id"],
+                retry["dispatch_id"], worker_id,
+            )
+            return result
+        completed = complete_dispatch_retry(
+            session,
+            shard,
+            retry["due_at"],
+            retry["tenant_id"],
+            retry["dispatch_id"],
+            worker_id,
+            now=now,
+        )
+        result["retry_claim_completed"] = completed
+        return result
+    except Exception:
+        # Keep the due row and let its bounded lease expire. A replacement
+        # worker will retry it; provider idempotency handles uncertain outcomes.
+        raise
+
+
+def _connect_cassandra():
+    hosts = [
+        item.strip()
+        for item in os.getenv("CASSANDRA_HOSTS", "cassandra").split(",")
+        if item.strip()
+    ]
+    username = os.getenv("CASSANDRA_USERNAME")
+    password = os.getenv("CASSANDRA_PASSWORD")
+    auth = PlainTextAuthProvider(username=username, password=password) if username and password else None
+    cluster = Cluster(
+        hosts,
+        port=int(os.getenv("CASSANDRA_PORT", "9042")),
+        auth_provider=auth,
+    )
+    session = cluster.connect(os.getenv("CASSANDRA_KEYSPACE", "vytron"))
+    return cluster, session
+
+
+def main():
+    logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
+    enabled = os.getenv("VYTRON_CAMPAIGN_SENDER_ENABLED", "false").casefold() == "true"
+    if not enabled:
+        log.warning("Campaign sender is disabled; set VYTRON_CAMPAIGN_SENDER_ENABLED=true after operational approval")
+        return
+
+    cluster, session = _connect_cassandra()
+    brokers = [
+        item.strip()
+        for item in os.getenv("KAFKA_BOOTSTRAP_SERVERS", "kafka:9092").split(",")
+        if item.strip()
+    ]
+    consumer = KafkaConsumer(
+        TOPIC,
+        bootstrap_servers=brokers,
+        group_id=GROUP,
+        enable_auto_commit=False,
+        auto_offset_reset="earliest",
+        value_deserializer=lambda value: __import__("json").loads(value.decode("utf-8")),
+        max_poll_interval_ms=600000,
+    )
+    worker_id = os.getenv("VYTRON_CAMPAIGN_SENDER_ID") or (
+        f"{socket.gethostname()}:{os.getpid()}"
+    )
+    retry_shard = 0
+    last_retry_scan = 0.0
+    log.info("VYTRON campaign sender worker started as %s", worker_id)
+    try:
+        while True:
+            monotonic_now = time.monotonic()
+            if monotonic_now - last_retry_scan >= RETRY_SCAN_SECONDS:
+                try:
+                    result = process_due_retry(session, retry_shard, worker_id)
+                    if result:
+                        log.info("Campaign retry processed: %s", result)
+                except Exception:
+                    log.exception("Campaign retry shard %s failed; lease will expire", retry_shard)
+                retry_shard = (retry_shard + 1) % SHARDS
+                last_retry_scan = monotonic_now
+
+            records = consumer.poll(timeout_ms=500, max_records=50)
+            for partition, messages in records.items():
+                for message in messages:
+                    try:
+                        result = process_dispatch_event(
+                            session, message.value, worker_id
+                        )
+                        if result.get("status") not in (None, "already_progressed"):
+                            log.info("Campaign dispatch event processed: %s", result)
+                        consumer.commit({
+                            TopicPartition(message.topic, message.partition):
+                                OffsetAndMetadata(message.offset + 1, "")
+                        })
+                    except Exception:
+                        log.exception("Campaign dispatch event failed; Kafka offset will be replayed")
+                        consumer.seek(
+                            TopicPartition(message.topic, message.partition),
+                            message.offset,
+                        )
+                        time.sleep(2)
+                        break
+    finally:
+        consumer.close()
+        cluster.shutdown()
+
+
+if __name__ == "__main__":
+    main()
