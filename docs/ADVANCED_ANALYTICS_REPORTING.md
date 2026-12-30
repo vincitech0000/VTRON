@@ -146,6 +146,16 @@ The audit captures alert creation, acknowledgement, resolution, escalation dispa
 
 For existing installations, apply `database/analytics_alert_reporting.cql` after `database/analytics_alert_lifecycle.cql`, then update/restart the API. The analytics report worker does not need a schema-specific code change for these metrics; its existing escalation loop writes the new audit entries. Fresh installations receive the complete schema from `database/schema.cql`. This repository change does not apply migrations or deploy services.
 
+## Executive XLSX exports and live delivery monitoring
+
+Owners can download a multi-sheet executive workbook:
+
+- `GET /v1/analytics/export/alert-management.xlsx?start_date=YYYY-MM-DD&end_date=YYYY-MM-DD`
+
+The workbook contains an executive summary, acknowledgement/resolution SLA compliance and percentile metrics, event-level alert outcomes, and escalation status/dispatch timing. It uses the same inclusive UTC 90-day limit and monthly 200-row partition caps as the alert CSV exports. The executive summary marks the data as a lower-bound sample if a monthly partition reaches its cap. The XLSX artifact is recorded in the existing tenant-scoped report download history and follows workspace retention. It excludes message bodies, recipient addresses and SMTP secrets.
+
+The Analytics page refreshes the report delivery monitor and report history automatically every 60 seconds while open. The executive SLA view displays compliance progress, met/breached/pending counts, and average/P50/P90 response times. Manual refresh remains available. The report worker continues to be a single replica per environment.
+
 ## Alert exports, scheduled SLA summaries and management reports
 
 Owners can export event-level alert/SLA data and append-only alert audit activity as CSV:
