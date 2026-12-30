@@ -5,8 +5,10 @@ row and outbox event share the same shard partition, so the reservation and
 outbox append are atomic with respect to the LWT.
 """
 import hashlib
+import hmac
 import json
 import os
+import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Protocol
@@ -264,9 +266,6 @@ def evaluate_recipient(
     return check_approved_template(session, tenant_id, channel, content)
 
 
-import hmac
-import time
-
 
 def verify_hmac_sha256_webhook(
     secret: str,
@@ -360,7 +359,7 @@ def reserve_verified_webhook_event(
         "(shard, created_at, event_id, tenant_id, campaign_id, dispatch_id, payload_json) "
         "VALUES (%s,%s,%s,%s,%s,%s,%s)",
         (
-            shard, created_at, event_id, tenant_id, UUID(int=0), UUID(int=0),
+            shard, created_at, event_id, tenant_id, None, None,
             json.dumps(payload, separators=(",", ":"), sort_keys=True),
         ),
     )
