@@ -92,13 +92,13 @@ Example JSON body:
 }
 ```
 
-The response is a PDF attachment. The existing `GET /v1/analytics/export/{report_type}.pdf` endpoint remains supported and is also recorded. Both paths validate the report type, inclusive UTC date range and 366-day maximum. Successful generation creates a manual report-run record, a download ledger entry and a privacy-safe audit event. The ledger records when the server generated and began returning the PDF; it cannot prove that a browser successfully saved the file.
+The response is a PDF attachment. The existing overview CSV export is also recorded in the same history ledger. The existing `GET /v1/analytics/export/{report_type}.pdf` endpoint remains supported and is also recorded. Both paths validate the report type, inclusive UTC date range and 366-day maximum. Successful generation creates a manual report-run record, a download ledger entry and a privacy-safe audit event. The ledger records when the server generated and began returning the PDF; it cannot prove that a browser successfully saved the file.
 
-Owners can review download history:
+Owners can review CSV and PDF download history:
 
 - `GET /v1/analytics/report-downloads?months=3&limit=100`
 
-The history includes report type, date range, filename, file size, timestamp and requesting user ID. PDF files themselves are not retained in Cassandra.
+The history includes report type, file format, date range, filename, file size, timestamp and requesting user ID. CSV and PDF contents themselves are not retained in Cassandra.
 
 ## Editing and deleting schedules
 
