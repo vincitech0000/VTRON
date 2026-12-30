@@ -54,14 +54,92 @@ def test_relay_publishes_then_deletes_outbox_rows(monkeypatch):
     assert any(call[0].startswith("DELETE") for call in session.calls)
 
 
-def test_process_event_only_applies_verified_webhook_envelopes(monkeypatch):
+def test_process_event_claims_before_applying_verified_webhook(monkeypatch):
     seen = []
+    tenant, dispatch = uuid4(), uuid4()
+    claim = object()
+    monkeypatch.setattr(
+        campaign_delivery_worker,
+        "prepare_delivery_event_processing_record",
+        lambda _session, event: {
+            "tenant_id": tenant, "dispatch_id": dispatch,
+            "provider_event_id": "event-1", "processed": False,
+        },
+    )
+    monkeypatch.setattr(
+        campaign_delivery_worker,
+        "claim_delivery_event_processing",
+        lambda *args: claim,
+    )
     monkeypatch.setattr(
         campaign_delivery_worker,
         "apply_verified_delivery_event",
-        lambda _session, event: seen.append(event) or {"applied": True},
+        lambda _session, event, claim=None: seen.append((event, claim)) or {"applied": True},
     )
     webhook = {"event_type": "campaign.delivery.webhook.received"}
-    assert campaign_delivery_worker.process_event(None, webhook) == {"applied": True}
-    assert seen == [webhook]
+    assert campaign_delivery_worker.process_event(None, webhook, "worker-a") == {"applied": True}
+    assert seen == [(webhook, claim)]
     assert campaign_delivery_worker.process_event(None, {"event_type": "campaign.dispatch.queued"}) == {"ignored": True}
+
+
+def test_process_event_defers_when_another_worker_owns_callback(monkeypatch):
+    tenant, dispatch = uuid4(), uuid4()
+    monkeypatch.setattr(
+        campaign_delivery_worker,
+        "prepare_delivery_event_processing_record",
+        lambda *_: {
+            "tenant_id": tenant, "dispatch_id": dispatch,
+            "provider_event_id": "event-1", "processed": False,
+        },
+    )
+    monkeypatch.setattr(
+        campaign_delivery_worker,
+        "claim_delivery_event_processing",
+        lambda *args: None,
+    )
+    monkeypatch.setattr(
+        campaign_delivery_worker,
+        "apply_verified_delivery_event",
+        lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("must not apply")),
+    )
+    result = campaign_delivery_worker.process_event(
+        None, {"event_type": "campaign.delivery.webhook.received"}, "worker-b"
+    )
+    assert result["busy"] is True
+
+
+def test_process_event_records_failure_and_defers_callback(monkeypatch):
+    tenant, dispatch = uuid4(), uuid4()
+    claim = SimpleNamespace(
+        provider_event_id="event-1", attempts=2,
+    )
+    retry_at = datetime(2026, 12, 30, 12, 1, tzinfo=timezone.utc)
+    monkeypatch.setattr(
+        campaign_delivery_worker,
+        "prepare_delivery_event_processing_record",
+        lambda *_: {
+            "tenant_id": tenant, "dispatch_id": dispatch,
+            "provider_event_id": "event-1", "processed": False,
+        },
+    )
+    monkeypatch.setattr(
+        campaign_delivery_worker,
+        "claim_delivery_event_processing",
+        lambda *args: claim,
+    )
+    monkeypatch.setattr(
+        campaign_delivery_worker,
+        "apply_verified_delivery_event",
+        lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("projection failed")),
+    )
+    deferred = []
+    monkeypatch.setattr(
+        campaign_delivery_worker, "defer_delivery_event_claim",
+        lambda _session, actual, error: deferred.append((actual, error)) or retry_at,
+    )
+    result = campaign_delivery_worker.process_event(
+        None, {"event_type": "campaign.delivery.webhook.received"}, "worker-a"
+    )
+    assert result["busy"] is True
+    assert result["retry_at"] == retry_at.isoformat()
+    assert deferred == [(claim, "projection failed")]
