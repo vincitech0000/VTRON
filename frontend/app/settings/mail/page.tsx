@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import type { CSSProperties } from "react";
 import { CheckCircle2, CircleAlert, Copy, KeyRound, Mail, Plus, RefreshCw, ShieldCheck } from "lucide-react";
 
 const API = process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:8000";
@@ -83,18 +84,6 @@ export default function MailHostingSettingsPage() {
       setDomainName("");
       setNotice("Domain reserved. Publish the TXT record below, then verify ownership.");
       await load();
-      if (result.verification) {
-        setDomains(current => {
-          const exists = current.some(x => x.domain === result.domain);
-          const row: Domain = {
-            domain: result.domain,
-            status: result.status,
-            verification_status: "pending",
-            verification_record: result.verification,
-          };
-          return exists ? current.map(x => x.domain === row.domain ? row : x) : [...current, row];
-        });
-      }
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not register the domain.");
     } finally { setBusy(false); }
@@ -281,22 +270,22 @@ export default function MailHostingSettingsPage() {
   );
 }
 
-const cardStyle = { background: "#fff", border: "1px solid #e4e7ec", borderRadius: 14, padding: 20, boxShadow: "0 1px 2px rgba(16,24,40,.04)" };
-const sectionHeader = { display: "flex", alignItems: "center", gap: 12, marginBottom: 18, flexWrap: "wrap" as const };
-const iconStyle = { width: 40, height: 40, display: "grid", placeItems: "center", borderRadius: 10, background: "#f2f4f7", color: "#344054" };
-const headingStyle = { fontSize: 18, fontWeight: 700, margin: 0 };
-const subheadingStyle = { color: "#667085", fontSize: 13, margin: "5px 0 0", lineHeight: 1.5 };
+const cardStyle: CSSProperties = { background: "#fff", border: "1px solid #e4e7ec", borderRadius: 14, padding: 20, boxShadow: "0 1px 2px rgba(16,24,40,.04)" };
+const sectionHeader: CSSProperties = { display: "flex", alignItems: "center", gap: 12, marginBottom: 18, flexWrap: "wrap" as const };
+const iconStyle: CSSProperties = { width: 40, height: 40, display: "grid", placeItems: "center", borderRadius: 10, background: "#f2f4f7", color: "#344054" };
+const headingStyle: CSSProperties = { fontSize: 18, fontWeight: 700, margin: 0 };
+const subheadingStyle: CSSProperties = { color: "#667085", fontSize: 13, margin: "5px 0 0", lineHeight: 1.5 };
 const fieldStyle = { display: "grid", gap: 7, color: "#344054", fontSize: 13, fontWeight: 600 } as const;
-const inputStyle = { width: "100%", border: "1px solid #d0d5dd", borderRadius: 8, padding: "10px 11px", fontSize: 14, outline: "none", background: "#fff", color: "#172033" };
-const formRow = { display: "grid", gridTemplateColumns: "minmax(220px,1fr) auto", gap: 12, alignItems: "end" };
-const gridStyle = { display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(220px,1fr))", gap: 14 };
-const domainRow = { border: "1px solid #eaecf0", borderRadius: 10, padding: 14, display: "flex", alignItems: "flex-start", gap: 12, flexWrap: "wrap" as const };
-const mailboxRow = { borderBottom: "1px solid #eaecf0", padding: "12px 0", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" as const };
-const resetRow = { display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" as const };
-const dnsBox = { background: "#f8fafc", border: "1px solid #eaecf0", borderRadius: 8, padding: 11, marginTop: 10, display: "grid", gap: 7, fontSize: 12, color: "#344054" };
-const copyButton = { display: "inline-flex", alignItems: "center", gap: 5, border: 0, background: "transparent", color: "#475467", padding: "4px 0", cursor: "pointer", fontSize: 12 };
-const activePill = { color: "#067647", background: "#ecfdf3", borderRadius: 99, padding: "5px 10px", fontSize: 12, fontWeight: 650 };
-const emptyStyle = { color: "#98a2b3", fontSize: 13, margin: "10px 0" };
-const noticeStyle = { display: "flex", alignItems: "center", gap: 8, padding: "11px 13px", border: "1px solid #eaecf0", borderRadius: 9, marginBottom: 14, fontSize: 13, background: "#fff" };
-const primaryButton = { display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 7, border: 0, borderRadius: 8, background: "#155eef", color: "#fff", padding: "10px 14px", fontSize: 13, fontWeight: 650, cursor: "pointer", whiteSpace: "nowrap" as const };
-const secondaryButton = { display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 7, border: "1px solid #d0d5dd", borderRadius: 8, background: "#fff", color: "#344054", padding: "9px 12px", fontSize: 12, fontWeight: 600, cursor: "pointer", whiteSpace: "nowrap" as const };
+const inputStyle: CSSProperties = { width: "100%", border: "1px solid #d0d5dd", borderRadius: 8, padding: "10px 11px", fontSize: 14, outline: "none", background: "#fff", color: "#172033" };
+const formRow: CSSProperties = { display: "grid", gridTemplateColumns: "minmax(220px,1fr) auto", gap: 12, alignItems: "end" };
+const gridStyle: CSSProperties = { display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(220px,1fr))", gap: 14 };
+const domainRow: CSSProperties = { border: "1px solid #eaecf0", borderRadius: 10, padding: 14, display: "flex", alignItems: "flex-start", gap: 12, flexWrap: "wrap" as const };
+const mailboxRow: CSSProperties = { borderBottom: "1px solid #eaecf0", padding: "12px 0", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" as const };
+const resetRow: CSSProperties = { display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" as const };
+const dnsBox: CSSProperties = { background: "#f8fafc", border: "1px solid #eaecf0", borderRadius: 8, padding: 11, marginTop: 10, display: "grid", gap: 7, fontSize: 12, color: "#344054" };
+const copyButton: CSSProperties = { display: "inline-flex", alignItems: "center", gap: 5, border: 0, background: "transparent", color: "#475467", padding: "4px 0", cursor: "pointer", fontSize: 12 };
+const activePill: CSSProperties = { color: "#067647", background: "#ecfdf3", borderRadius: 99, padding: "5px 10px", fontSize: 12, fontWeight: 650 };
+const emptyStyle: CSSProperties = { color: "#98a2b3", fontSize: 13, margin: "10px 0" };
+const noticeStyle: CSSProperties = { display: "flex", alignItems: "center", gap: 8, padding: "11px 13px", border: "1px solid #eaecf0", borderRadius: 9, marginBottom: 14, fontSize: 13, background: "#fff" };
+const primaryButton: CSSProperties = { display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 7, border: 0, borderRadius: 8, background: "#155eef", color: "#fff", padding: "10px 14px", fontSize: 13, fontWeight: 650, cursor: "pointer", whiteSpace: "nowrap" as const };
+const secondaryButton: CSSProperties = { display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 7, border: "1px solid #d0d5dd", borderRadius: 8, background: "#fff", color: "#344054", padding: "9px 12px", fontSize: 12, fontWeight: 600, cursor: "pointer", whiteSpace: "nowrap" as const };
