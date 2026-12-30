@@ -21,6 +21,7 @@ from app.analytics_alerts import (
     alert_delivery_failure,
     alert_queue_delay,
     evaluate_metric_anomaly_alerts_once,
+    process_due_alert_escalations_once,
 )
 from app.analytics import (
     REPORT_SHARDS,
@@ -350,6 +351,9 @@ def main():
             try:
                 count = poll_due_reports_once(session, now=now)
                 expired = purge_expired_report_files_once(session, now=now)
+                escalated = process_due_alert_escalations_once(session, now=now)
+                if escalated:
+                    log.info("Escalated %s still-open analytics alert(s)", escalated)
                 if last_anomaly_evaluation_day != now.date():
                     try:
                         anomaly_result = evaluate_metric_anomaly_alerts_once(session, now=now)
