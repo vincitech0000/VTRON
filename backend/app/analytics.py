@@ -489,6 +489,8 @@ REPORT_TYPES = {"overview", "campaign_delivery", "customer_lifecycle"}
 REPORT_FREQUENCIES = {"daily", "weekly", "monthly"}
 REPORT_SHARDS = 32
 MAX_PDF_DAYS = 366
+REPORT_HISTORY_MAX_MONTHS = 12
+REPORT_HISTORY_MAX_LIMIT = 200
 
 
 def _next_report_run(now, frequency, timezone_name, local_time, weekday=0, month_day=1):
@@ -1005,8 +1007,6 @@ def set_analytics_report_schedule_enabled(
     return {"report_id": report_id, "enabled": enabled, "next_run_at": next_run.isoformat() if next_run else None}
 
 # Scheduled report execution history and privacy-safe delivery audit.
-REPORT_HISTORY_MAX_MONTHS = 12
-REPORT_HISTORY_MAX_LIMIT = 200
 
 
 def _report_month(value):
