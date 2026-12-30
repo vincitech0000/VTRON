@@ -504,6 +504,11 @@ def _load_alert_events_for_analytics(session, tenant_id, days, now, per_month_li
                 created = created.replace(tzinfo=timezone.utc)
             if created < start or created > now:
                 continue
+            def as_utc(value):
+                if value is None:
+                    return None
+                return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
+
             events.append({
                 "event_id": str(row.event_id),
                 "rule_id": str(row.rule_id),
@@ -512,10 +517,10 @@ def _load_alert_events_for_analytics(session, tenant_id, days, now, per_month_li
                 "severity": row.severity,
                 "status": getattr(row, "status", None) or "open",
                 "_occurred_at": created,
-                "acknowledged_at": getattr(row, "acknowledged_at", None),
-                "resolved_at": getattr(row, "resolved_at", None),
-                "escalation_at": getattr(row, "escalation_at", None),
-                "escalated_at": getattr(row, "escalated_at", None),
+                "acknowledged_at": as_utc(getattr(row, "acknowledged_at", None)),
+                "resolved_at": as_utc(getattr(row, "resolved_at", None)),
+                "escalation_at": as_utc(getattr(row, "escalation_at", None)),
+                "escalated_at": as_utc(getattr(row, "escalated_at", None)),
                 "ack_sla_seconds": getattr(row, "ack_sla_seconds", None),
                 "resolution_sla_seconds": getattr(row, "resolution_sla_seconds", None),
             })
@@ -1033,8 +1038,8 @@ def process_due_alert_escalations_once(session, now=None, limit=100):
                     continue
                 recipients = _json_user_ids(getattr(event, "escalation_recipients_json", None))
                 title = "Escalation: " + str(getattr(event, "title", "Analytics alert"))[:140]
-                delay = max(0, int((now - due.occurred_at).total_seconds()))
-                body = f"{getattr(event, 'body', '')} This alert is still open and has been escalated after {delay} seconds."
+                delay = max(0, int((now - due.escalation_at).total_seconds()))
+                body = f"{getattr(event, 'body', '')} This alert is still open; escalation dispatch was {delay} seconds after its scheduled deadline."
                 channels = _notify_owners(session, due.tenant_id, title, body, now, recipients or None)
                 session.execute(
                     "UPDATE analytics_alert_events_by_tenant_month SET escalated_at=%s,escalation_channels=%s "
