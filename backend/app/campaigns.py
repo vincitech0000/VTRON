@@ -250,12 +250,15 @@ def campaign_delivery_operations(
     user=Depends(owner),
     limit: int = 100,
     offset: int = 0,
+    state: str = "all",
 ):
     """Owner-only callback reconciliation diagnostics for one tenant campaign."""
     if limit < 1 or limit > 500:
         raise HTTPException(422, "limit must be between 1 and 500")
     if offset < 0 or offset > 100000:
         raise HTTPException(422, "offset must be between 0 and 100000")
+    if state not in {"all", "processed", "pending", "stale", "dead_letter"}:
+        raise HTTPException(422, "state must be all, processed, pending, stale or dead_letter")
     try:
         cid = UUID(campaign_id)
     except ValueError:
@@ -384,6 +387,8 @@ def campaign_delivery_operations(
         key=lambda item: item["occurred_at"] or "",
         reverse=True,
     )
+    if state != "all":
+        items = [item for item in items if item["state"] == state]
     return {
         "campaign_id": str(cid),
         "campaign_name": campaign.name,
@@ -400,6 +405,7 @@ def campaign_delivery_operations(
         "total_items": len(items),
         "limit": limit,
         "offset": offset,
+        "state_filter": state,
         "has_more": offset + limit < len(items),
         "items": items[offset:offset + limit],
         "generated_at": now.isoformat(),
