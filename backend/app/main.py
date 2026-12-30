@@ -11,6 +11,7 @@ from .billing import router as billing_router
 from .customer360 import router as customer360_router
 from .campaigns import router as campaigns_router
 from .ai import router as ai_router
+from .analytics import router as analytics_router
 
 cluster = None
 
@@ -41,6 +42,7 @@ app.include_router(auth_router, prefix="/v1")
 app.include_router(inbox_router, prefix="/v1")
 app.include_router(workflows_router, prefix="/v1")
 app.include_router(billing_router, prefix="/v1")
+app.include_router(analytics_router, prefix="/v1")
 app.include_router(ai_router, prefix="/v1")
 app.include_router(campaigns_router, prefix="/v1")
 app.include_router(customer360_router, prefix="/v1")
