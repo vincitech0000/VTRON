@@ -41,3 +41,11 @@ Inbox API: `GET/POST /v1/inbox/conversations`, `GET/PATCH /v1/inbox/conversation
 
 ## Not production-certified / remaining
 Full frontend integration for inbox, contacts, deals, campaigns and settings; visual workflow UI is present but its Kafka-backed execution worker (actions, waits, branches, retries and idempotency) remains; channel provider callbacks, campaign dispatch/workers, rate limiting, refresh/revocation, invitations and full RBAC, schema migrations, Kafka, Redis, MinIO, observability, backups/restore drills, TLS and production Cassandra NetworkTopologyStrategy remain. Meta/Telegram/email provider credentials and approvals are external prerequisites. Dev Compose uses SimpleStrategy/RF=1; never expose it publicly or use it for production records.
+
+## VYTRON brand assets
+
+![VYTRON product hero](frontend/public/images/vytron-hero.png)
+
+![VYTRON brand lockup](frontend/public/images/vytron-brand-lockup.png)
+
+The PNG assets are also served by the Next.js frontend at `/app/images/vytron-hero.png` and `/app/images/vytron-brand-lockup.png`.
