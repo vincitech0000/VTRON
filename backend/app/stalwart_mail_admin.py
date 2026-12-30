@@ -494,16 +494,24 @@ def list_mailboxes(request: FastAPIRequest, limit: int = 100, user=Depends(owner
         "FROM mailboxes_by_tenant WHERE tenant_id=%s LIMIT %s",
         (tenant_id, limit),
     )
-    return {"items": [{
-        "mailbox_id": str(row.mailbox_id),
-        "email": row.email,
-        "domain": row.domain_name,
-        "display_name": row.display_name,
-        "quota_bytes": row.quota_bytes,
-        "status": row.status,
-        "created_at": row.created_at.isoformat() if row.created_at else None,
-        "updated_at": row.updated_at.isoformat() if row.updated_at else None,
-    } for row in rows]}
+    items = []
+    for row in rows:
+        sync = _session(request).execute(
+            "SELECT enabled FROM mailbox_sync_credentials_by_mailbox WHERE tenant_id=%s AND mailbox_id=%s",
+            (tenant_id, row.mailbox_id),
+        ).one()
+        items.append({
+            "mailbox_id": str(row.mailbox_id),
+            "email": row.email,
+            "domain": row.domain_name,
+            "display_name": row.display_name,
+            "quota_bytes": row.quota_bytes,
+            "status": row.status,
+            "shared_inbox_sync_enabled": bool(sync and sync.enabled),
+            "created_at": row.created_at.isoformat() if row.created_at else None,
+            "updated_at": row.updated_at.isoformat() if row.updated_at else None,
+        })
+    return {"items": items}
 
 
 @router.post("/mailboxes", status_code=201)
