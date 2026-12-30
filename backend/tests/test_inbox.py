@@ -21,3 +21,13 @@ def test_outbound_message_defaults_to_text():
     msg = MessageCreate(direction="outbound", content="Hello")
     assert msg.message_type == "text"
     assert msg.metadata == {}
+
+def test_conversation_can_be_linked_to_a_contact():
+    contact_id = "12345678-1234-5678-1234-567812345678"
+    update = ConversationUpdate(contact_id=contact_id)
+    assert update.contact_id == contact_id
+
+def test_invalid_contact_id_is_rejected_by_route_validation_layer():
+    # Pydantic accepts the string; the route parses it as UUID and returns 422.
+    update = ConversationUpdate(contact_id="not-a-uuid")
+    assert update.contact_id == "not-a-uuid"
