@@ -247,6 +247,8 @@ def campaign_delivery_report(campaign_id: str, request: Request, user=Depends(cu
 def campaign_delivery_operations(
     campaign_id: str,
     request: Request,
+    limit: int = Query(100, ge=1, le=500),
+    offset: int = Query(0, ge=0, le=100000),
     user=Depends(owner),
 ):
     """Owner-only callback reconciliation diagnostics for one tenant campaign."""
@@ -391,7 +393,11 @@ def campaign_delivery_operations(
         "stale_events": stale,
         "events_with_errors": errors,
         "total_processing_attempts": attempts,
-        "items": items[:100],
+        "total_items": len(items),
+        "limit": limit,
+        "offset": offset,
+        "has_more": offset + limit < len(items),
+        "items": items[offset:offset + limit],
         "generated_at": now.isoformat(),
         "stale_after_seconds": 300,
         "notice": "Diagnostics are tenant-scoped. Pending and stale events are not proof of provider delivery; they reflect callback processing state recorded by VYTRON.",
