@@ -100,3 +100,11 @@ CREATE TABLE IF NOT EXISTS vytron.notifications_by_id (
   title text, body text, read_at timestamp,
   PRIMARY KEY ((tenant_id, user_id), notification_id)
 );
+
+
+-- Saved dynamic campaign audiences. Definitions are tenant-scoped and evaluated against contacts_by_tenant.
+CREATE TABLE IF NOT EXISTS vytron.segments_by_tenant (
+  tenant_id uuid, segment_id uuid, name text, definition_json text,
+  created_at timestamp, updated_at timestamp,
+  PRIMARY KEY ((tenant_id), segment_id)
+);
