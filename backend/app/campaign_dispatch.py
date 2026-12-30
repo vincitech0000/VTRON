@@ -442,6 +442,73 @@ def register_provider_message(
             raise DispatchBlocked("Provider message ID is already mapped to another dispatch")
 
 
+def withdraw_email_consent_for_complaint(
+    session: Any,
+    tenant_id: UUID,
+    contact_id: UUID,
+    occurred_at: datetime,
+) -> bool:
+    """Withdraw Email consent for a Resend complaint without clobbering later re-consent."""
+    complaint_at = (
+        occurred_at.replace(tzinfo=timezone.utc)
+        if occurred_at.tzinfo is None
+        else occurred_at.astimezone(timezone.utc)
+    )
+    existing = session.execute(
+        "SELECT consent_status,updated_at FROM contact_channel_consent_by_contact "
+        "WHERE tenant_id=%s AND contact_id=%s AND channel=%s",
+        (tenant_id, contact_id, "email"),
+    ).one()
+    if not existing:
+        result = session.execute(
+            "INSERT INTO contact_channel_consent_by_contact "
+            "(tenant_id,contact_id,channel,consent_status,source,captured_at,revoked_at,updated_at) "
+            "VALUES (%s,%s,%s,%s,%s,%s,%s,%s) IF NOT EXISTS",
+            (
+                tenant_id, contact_id, "email", "withdrawn",
+                "resend_webhook_complaint", None, complaint_at, complaint_at,
+            ),
+        ).one()
+        return bool(getattr(result, "applied", False))
+
+    current_status = str(existing.consent_status or "unknown").casefold()
+    if current_status != "granted":
+        return False
+    current_updated = existing.updated_at
+    if current_updated is not None:
+        current_updated = (
+            current_updated.replace(tzinfo=timezone.utc)
+            if current_updated.tzinfo is None
+            else current_updated.astimezone(timezone.utc)
+        )
+        # A later explicit manual consent action takes precedence over a
+        # delayed/replayed complaint callback from an earlier point in time.
+        if current_updated > complaint_at:
+            return False
+        result = session.execute(
+            "UPDATE contact_channel_consent_by_contact "
+            "SET consent_status=%s,source=%s,revoked_at=%s,updated_at=%s "
+            "WHERE tenant_id=%s AND contact_id=%s AND channel=%s "
+            "IF consent_status=%s AND updated_at=%s",
+            (
+                "withdrawn", "resend_webhook_complaint", complaint_at, complaint_at,
+                tenant_id, contact_id, "email", current_status, existing.updated_at,
+            ),
+        ).one()
+    else:
+        result = session.execute(
+            "UPDATE contact_channel_consent_by_contact "
+            "SET consent_status=%s,source=%s,revoked_at=%s,updated_at=%s "
+            "WHERE tenant_id=%s AND contact_id=%s AND channel=%s "
+            "IF consent_status=%s",
+            (
+                "withdrawn", "resend_webhook_complaint", complaint_at, complaint_at,
+                tenant_id, contact_id, "email", current_status,
+            ),
+        ).one()
+    return bool(getattr(result, "applied", False))
+
+
 def apply_verified_delivery_event(session: Any, payload: dict[str, Any]) -> dict[str, Any]:
     """Apply a normalized, previously signature-verified provider callback.
 
@@ -503,11 +570,18 @@ def apply_verified_delivery_event(session: Any, payload: dict[str, Any]) -> dict
             return {"applied": False, "duplicate": True, "dispatch_id": str(dispatch_id)}
 
     row = session.execute(
-        "SELECT status FROM campaign_dispatch_by_id WHERE tenant_id=%s AND dispatch_id=%s",
+        "SELECT status,contact_id FROM campaign_dispatch_by_id WHERE tenant_id=%s AND dispatch_id=%s",
         (tenant_id, dispatch_id),
     ).one()
     if not row:
         raise DispatchBlocked("Correlated dispatch record is missing")
+    if normalized == "email.complained" and provider.casefold() == "resend":
+        contact_id = getattr(row, "contact_id", None)
+        if not contact_id:
+            raise DispatchBlocked("Resend complaint cannot be applied without the dispatch contact")
+        withdraw_email_consent_for_complaint(
+            session, tenant_id, contact_id, occurred_at
+        )
     current = str(row.status or "queued")
     next_status = target_status
     if _DELIVERY_RANK.get(current, -1) > _DELIVERY_RANK[target_status]:
