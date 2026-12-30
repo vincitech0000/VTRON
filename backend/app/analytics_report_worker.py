@@ -4,13 +4,14 @@ Run one replica per VYTRON environment. Delivery is at-least-once: a process
 crash after SMTP accepts a message but before the due row is removed can cause
 a duplicate on retry. The worker never sends to addresses outside the tenant.
 """
+import json
 import logging
 import os
 import smtplib
 import time
 from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from cassandra.auth import PlainTextAuthProvider
 from cassandra.cluster import Cluster
@@ -20,6 +21,8 @@ from app.analytics import (
     _next_report_run,
     _report_period,
     generate_analytics_pdf,
+    record_report_audit_event,
+    report_delivery_error_code,
 )
 
 log = logging.getLogger("vytron.analytics_report_worker")
@@ -66,8 +69,52 @@ def _member_emails(session, tenant_id, recipient_ids):
     return list(dict.fromkeys(emails))
 
 
+def _record_run_start(session, tenant_id, schedule, due_row, run_id, started_at, start, end, attempt):
+    run_month = started_at.date().replace(day=1)
+    session.execute(
+        "INSERT INTO analytics_report_runs_by_tenant_month "
+        "(tenant_id,run_month,started_at,run_id,report_id,report_name,report_type,"
+        "trigger_type,scheduled_for,period_start,period_end,status,attempt_count,"
+        "recipient_count,error_code,completed_at,actor_id) "
+        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+        (
+            tenant_id, run_month, started_at, run_id, due_row.report_id,
+            schedule.name, schedule.report_type, "scheduled", due_row.scheduled_for,
+            start, end, "running", attempt, 0, None, None, None,
+        ),
+    )
+    record_report_audit_event(
+        session, tenant_id, started_at, "run_started", run_id,
+        due_row.report_id, "running", attempt_count=attempt,
+    )
+
+
+def _record_run_finish(
+    session, tenant_id, due_row, run_id, started_at, completed_at,
+    status, attempt, recipient_count=0, error_code=None,
+):
+    run_month = started_at.date().replace(day=1)
+    session.execute(
+        "UPDATE analytics_report_runs_by_tenant_month SET status=%s,attempt_count=%s,"
+        "recipient_count=%s,error_code=%s,completed_at=%s "
+        "WHERE tenant_id=%s AND run_month=%s AND started_at=%s AND run_id=%s",
+        (
+            status, attempt, recipient_count, error_code, completed_at,
+            tenant_id, run_month, started_at, run_id,
+        ),
+    )
+    event_type = "delivery_succeeded" if status == "sent" else "delivery_failed"
+    record_report_audit_event(
+        session, tenant_id, completed_at, event_type, run_id,
+        due_row.report_id, status, attempt_count=attempt,
+        recipient_count=recipient_count, error_code=error_code,
+    )
+
+
 def process_due_report(session, due_row, now=None):
     now = now or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
     tenant_id, report_id = due_row.tenant_id, due_row.report_id
     schedule = session.execute(
         "SELECT name,report_type,frequency,timezone,local_time,weekday,month_day,"
@@ -82,19 +129,41 @@ def process_due_report(session, due_row, now=None):
             (due_row.shard, due_row.next_run_at, report_id),
         )
         return "stale"
-    import json
+
     recipients = json.loads(schedule.recipients_json or "[]")
     start, end = _report_period(
         due_row.scheduled_for, schedule.frequency, schedule.timezone
     )
-    pdf_bytes = generate_analytics_pdf(
-        session, tenant_id, schedule.report_type, start, end
+    attempt = int(due_row.attempts or 0) + 1
+    run_id = uuid4()
+    started_at = now
+    _record_run_start(
+        session, tenant_id, schedule, due_row, run_id, started_at, start, end, attempt
     )
-    emails = _member_emails(session, tenant_id, recipients)
-    send_report_email(
-        emails, schedule.name, schedule.report_type, start, end, pdf_bytes
-    )
+    recipient_count = 0
+    try:
+        pdf_bytes = generate_analytics_pdf(
+            session, tenant_id, schedule.report_type, start, end
+        )
+        emails = _member_emails(session, tenant_id, recipients)
+        recipient_count = len(emails)
+        send_report_email(
+            emails, schedule.name, schedule.report_type, start, end, pdf_bytes
+        )
+    except Exception as exc:
+        completed_at = datetime.now(timezone.utc)
+        error_code = report_delivery_error_code(exc)
+        _record_run_finish(
+            session, tenant_id, due_row, run_id, started_at, completed_at,
+            "failed", attempt, recipient_count, error_code,
+        )
+        raise
 
+    completed_at = datetime.now(timezone.utc)
+    _record_run_finish(
+        session, tenant_id, due_row, run_id, started_at, completed_at,
+        "sent", attempt, recipient_count,
+    )
     next_run = _next_report_run(
         now, schedule.frequency, schedule.timezone, schedule.local_time,
         schedule.weekday, schedule.month_day,
@@ -102,7 +171,7 @@ def process_due_report(session, due_row, now=None):
     session.execute(
         "UPDATE analytics_report_schedules_by_tenant SET next_run_at=%s,last_run_at=%s,"
         "last_status=%s,updated_at=%s WHERE tenant_id=%s AND report_id=%s",
-        (next_run, now, "sent", now, tenant_id, report_id),
+        (next_run, completed_at, "sent", completed_at, tenant_id, report_id),
     )
     session.execute(
         "DELETE FROM analytics_report_schedule_due_by_shard "
@@ -152,7 +221,10 @@ def poll_due_reports_once(session, now=None, limit=100):
                     "WHERE tenant_id=%s AND report_id=%s",
                     ("retrying", now, row.tenant_id, row.report_id),
                 )
-                log.exception("Scheduled report %s failed; retry %s at %s", row.report_id, attempts, retry_at)
+                log.error(
+                    "Scheduled report %s failed; category=%s; retry %s at %s",
+                    row.report_id, report_delivery_error_code(exc), attempts, retry_at,
+                )
     return processed
 
 
