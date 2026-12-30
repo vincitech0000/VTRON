@@ -263,3 +263,74 @@ def test_duplicate_webhook_event_is_not_reenqueued(monkeypatch):
     )
     session = Session([SimpleNamespace(applied=False)])
     assert reserve_verified_webhook_event(session, uuid4(), "example", event) is False
+
+
+from app.campaign_dispatch import apply_verified_delivery_event
+
+
+def _delivery_payload(event_type="delivered"):
+    return {
+        "tenant_id": str(uuid4()),
+        "provider": "example",
+        "provider_event_id": "event-unique-1",
+        "provider_message_id": "message-unique-1",
+        "delivery_event_type": event_type,
+        "occurred_at": datetime.now(timezone.utc).isoformat(),
+        "raw_payload": {},
+    }
+
+
+def test_delivery_event_is_correlated_and_updates_both_dispatch_projections():
+    tenant = uuid4()
+    payload = _delivery_payload("delivered")
+    payload["tenant_id"] = str(tenant)
+    dispatch_id, campaign_id = uuid4(), uuid4()
+    session = Session([
+        SimpleNamespace(dispatch_id=dispatch_id, campaign_id=campaign_id),
+        None,
+        SimpleNamespace(applied=True),
+        SimpleNamespace(processed=False),
+        SimpleNamespace(status="sent"),
+        None, None, None,
+    ])
+    result = apply_verified_delivery_event(session, payload)
+    assert result["applied"] is True
+    assert result["status"] == "delivered"
+    updates = [query for query, _ in session.calls if isinstance(query, str) and query.startswith("UPDATE")]
+    assert len(updates) == 3
+    assert "campaign_dispatch_by_id" in updates[0]
+    assert "campaign_dispatch_by_campaign" in updates[1]
+    assert "campaign_delivery_event_processing_by_dispatch" in updates[2]
+
+
+def test_duplicate_processed_delivery_event_is_ignored():
+    dispatch_id = uuid4()
+    payload = _delivery_payload()
+    session = Session([
+        SimpleNamespace(dispatch_id=dispatch_id, campaign_id=uuid4()),
+        SimpleNamespace(processed=True),
+    ])
+    result = apply_verified_delivery_event(session, payload)
+    assert result["duplicate"] is True
+    assert len(session.calls) == 2
+
+
+def test_old_sent_callback_cannot_downgrade_delivered_dispatch():
+    dispatch_id, campaign_id = uuid4(), uuid4()
+    payload = _delivery_payload("sent")
+    session = Session([
+        SimpleNamespace(dispatch_id=dispatch_id, campaign_id=campaign_id),
+        None,
+        SimpleNamespace(applied=True),
+        SimpleNamespace(processed=False),
+        SimpleNamespace(status="delivered"),
+        None, None, None,
+    ])
+    apply_verified_delivery_event(session, payload)
+    update = next(
+        params for query, params in session.calls
+        if isinstance(query, str) and query.startswith("UPDATE campaign_dispatch_by_id")
+    )
+    assert update[0] == "delivered"
+    query = next(query for query, _ in session.calls if isinstance(query, str) and query.startswith("UPDATE campaign_dispatch_by_id"))
+    assert "delivered_at" not in query
