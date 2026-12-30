@@ -66,7 +66,6 @@ def main():
         value_serializer=lambda value: json.dumps(value).encode("utf-8"),
         acks="all",
         retries=5,
-        enable_idempotence=True,
     )
     consumer = KafkaConsumer(
         TOPIC,
