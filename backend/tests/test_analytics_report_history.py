@@ -185,9 +185,9 @@ def test_owner_can_retry_failed_report_for_original_period():
         def execute(self, query, params=None):
             self.calls.append((query, params))
             if "FROM analytics_report_runs_by_tenant_month" in query:
-                return Rows(one=SimpleNamespace(
-                    report_id=report_id, scheduled_for=scheduled_for, status="failed"
-                ))
+                return Rows([SimpleNamespace(
+                    run_id=run_id, report_id=report_id, scheduled_for=scheduled_for, status="failed"
+                )])
             if "FROM analytics_report_schedules_by_tenant" in query:
                 return Rows(one=SimpleNamespace(enabled=False))
             return Rows()
@@ -221,9 +221,9 @@ def test_retry_rejects_non_failed_report_run():
         def execute(self, query, params=None):
             self.calls.append((query, params))
             if "FROM analytics_report_runs_by_tenant_month" in query:
-                return Rows(one=SimpleNamespace(
-                    report_id=uuid4(), scheduled_for=datetime.now(timezone.utc), status="sent"
-                ))
+                return Rows([SimpleNamespace(
+                    run_id=run_id, report_id=uuid4(), scheduled_for=datetime.now(timezone.utc), status="sent"
+                )])
             return Rows()
 
     with pytest.raises(HTTPException) as caught:
