@@ -688,3 +688,39 @@ def test_prepare_delivery_event_ignores_provider_message_outside_vytron():
     assert result["unmatched"] is True
     assert result["processed"] is True
     assert len(session.calls) == 1
+
+
+def test_delivery_callback_retry_limit_marks_event_terminal():
+    from app.campaign_dispatch import (
+        DeliveryEventClaim, DELIVERY_EVENT_MAX_ATTEMPTS,
+        defer_delivery_event_claim,
+    )
+    tenant, dispatch = uuid4(), uuid4()
+    now = datetime(2026, 12, 30, 12, 0, tzinfo=timezone.utc)
+    claim = DeliveryEventClaim(
+        tenant, dispatch, "terminal-event", "worker-a", uuid4(),
+        now + timedelta(seconds=60), DELIVERY_EVENT_MAX_ATTEMPTS,
+    )
+    session = Session([
+        SimpleNamespace(lease_token=claim.lease_token, lease_until=claim.lease_until),
+        SimpleNamespace(applied=True),
+        SimpleNamespace(applied=True),
+    ])
+    result = defer_delivery_event_claim(
+        session, claim, "persistent callback storage failure", now=now
+    )
+    assert result.terminal is True
+    assert result.retry_at is None
+    assert "SET processed=%s" not in session.calls[0][0]
+    assert "SET attempts=%s,last_error=%s,terminal=%s" in session.calls[1][0]
+    assert session.calls[1][1][2] is True
+
+
+def test_delivery_event_claim_does_not_claim_terminal_rows():
+    tenant, dispatch = uuid4(), uuid4()
+    now = datetime(2026, 12, 30, 12, 0, tzinfo=timezone.utc)
+    session = Session([SimpleNamespace(processed=False, terminal=True)])
+    assert claim_delivery_event_processing(
+        session, tenant, dispatch, "terminal-event", "worker-a", now=now
+    ) is None
+    assert len(session.calls) == 1
