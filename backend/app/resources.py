@@ -1,7 +1,7 @@
 import json
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
-from uuid import UUID, uuid4
+from uuid import UUID, uuid1, uuid4
 from fastapi import APIRouter, Depends, HTTPException, Request, Query
 from pydantic import BaseModel, Field
 from .auth import current_user, owner
@@ -11,7 +11,7 @@ JSON_FIELDS={"custom_fields","audience_json","content_json","stages_json","optio
 RESOURCE={
  "contacts":("contacts_by_tenant","contact_id",{"full_name","email","phone","status","tags","custom_fields"}),
  "deals":("deals_by_tenant","deal_id",{"title","contact_id","pipeline","stage","value","currency","status"}),
- "tasks":("tasks_by_tenant","task_id",{"title","description","assignee_id","due_at","priority","status"}),
+ "tasks":("tasks_by_tenant","task_id",{"title","description","contact_id","assignee_id","due_at","priority","status"}),
  "campaigns":("campaigns_by_tenant","campaign_id",{"name","channel","status","audience_json","content_json","scheduled_at"}),
  "templates":("templates_by_tenant","template_id",{"name","channel","category","body","status"}),
  "tags":("tags_by_tenant","tag_id",{"name","color"}),
@@ -57,6 +57,37 @@ def _serialize(row):
             try: result[k]=json.loads(result[k])
             except Exception: pass
     return result
+
+def _customer_event(s, tid, cid, event_type, title, description, resource_type, rid, actor):
+    s.execute(
+        "INSERT INTO customer_activity_by_contact (tenant_id,contact_id,event_id,occurred_at,event_type,title,description,resource_type,resource_id,actor_id) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+        (tid, cid, uuid1(), datetime.now(timezone.utc), event_type, title, description, resource_type, rid, actor),
+    )
+
+def _validate_contact(s, tid, cid):
+    if cid is None:
+        return
+    found = s.execute("SELECT contact_id FROM contacts_by_tenant WHERE tenant_id=%s AND contact_id=%s", (tid, cid)).one()
+    if not found:
+        raise HTTPException(404, "Contact not found in this workspace")
+
+def _maintain_customer_index(s, resource, tid, rid, data, now, actor, event_type):
+    cid = data.get("contact_id")
+    if cid is None or resource not in ("deals", "tasks"):
+        return
+    _validate_contact(s, tid, cid)
+    if resource == "deals":
+        s.execute(
+            "INSERT INTO deals_by_contact (tenant_id,contact_id,updated_at,deal_id,title,pipeline,stage,value,currency,status) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+            (tid, cid, now, rid, data.get("title"), data.get("pipeline"), data.get("stage"), data.get("value"), data.get("currency"), data.get("status")),
+        )
+    else:
+        s.execute(
+            "INSERT INTO tasks_by_contact (tenant_id,contact_id,updated_at,task_id,title,assignee_id,due_at,priority,status) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+            (tid, cid, now, rid, data.get("title"), data.get("assignee_id"), data.get("due_at"), data.get("priority"), data.get("status")),
+        )
+    _customer_event(s, tid, cid, event_type, data.get("title") or resource.title(), event_type + " " + resource[:-1], resource, rid, actor)
+
 def _audit(s,tid,uid,action,kind,rid):
     now=datetime.now(timezone.utc)
     s.execute("INSERT INTO audit_by_tenant (tenant_id,event_day,occurred_at,actor_id,action,resource_type,resource_id,details) VALUES (%s,%s,%s,%s,%s,%s,%s,%s)",(UUID(tid),now.date(),now,UUID(uid),action,kind,UUID(rid),"{}"))
@@ -78,15 +109,21 @@ def create_resource(resource:str,body:ResourceInput,request:Request,user=Depends
     table,idcol,allowed=RESOURCE[resource]; data=body.data
     if set(data)-allowed: raise HTTPException(422,{"unknown_fields":sorted(set(data)-allowed)})
     rid,tid,uid=uuid4(),UUID(user["tenant_id"]),UUID(user["user_id"]); now=datetime.now(timezone.utc)
+    prepared={key:_coerce(key,value) for key,value in data.items()}
+    if resource in ("deals","tasks"):
+        _validate_contact(request.app.state.cassandra_session, tid, prepared.get("contact_id"))
     columns=["tenant_id",idcol]; values=[tid,rid]
-    for key,value in data.items():
-        value=_coerce(key,value)
+    for key,value in prepared.items():
         columns.append(key); values.append(value)
     columns.append("created_at"); values.append(now)
     if resource!="tags": columns.append("updated_at"); values.append(now)
     placeholders=",".join(["%s"]*len(values))
     request.app.state.cassandra_session.execute(f"INSERT INTO {table} ({','.join(columns)}) VALUES ({placeholders})",tuple(values))
-    _audit(request.app.state.cassandra_session,str(tid),str(uid),"create",resource,str(rid))
+    session=request.app.state.cassandra_session
+    if resource=="contacts":
+        _customer_event(session,tid,rid,"created",data.get("full_name") or "Contact created","Contact created","contact",rid,uid)
+    _maintain_customer_index(session,resource,tid,rid,prepared,now,uid,"created")
+    _audit(session,str(tid),str(uid),"create",resource,str(rid))
     return {"id":str(rid),"resource":resource,"data":data}
 @router.get("/{resource}/{resource_id}")
 def get_resource(resource:str,resource_id:str,request:Request,user=Depends(current_user)):
