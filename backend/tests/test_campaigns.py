@@ -20,7 +20,7 @@ def test_schedule_requires_future_timezone_aware_time():
     tid,cid=uuid4(),uuid4()
     session=Session([SimpleNamespace(status="draft")])
     request=SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(cassandra_session=session)))
-    result=schedule_campaign(str(cid),SimpleNamespace(scheduled_at=datetime.now(timezone.utc)+timedelta(hours=1)),request,{"tenant_id":str(tid)})
+    result=schedule_campaign(str(cid),SimpleNamespace(scheduled_at=datetime.now(timezone.utc)+timedelta(hours=1)),request,{"tenant_id":str(tid),"user_id":str(uuid4())})
     assert result["status"]=="scheduled"
     assert session.calls[-1][1][0]=="scheduled"
 
