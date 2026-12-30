@@ -35,6 +35,8 @@ class Session:
             return Result(self.row)
         if "FROM analytics_report_downloads_by_id" in query and query.startswith("SELECT"):
             return Result(self.row)
+        if query.startswith("SELECT next_run_at FROM analytics_report_schedules"):
+            return Result(self.row)
         if "FROM analytics_report_expired_files_by_shard" in query and query.startswith("SELECT"):
             return Result(rows=self.rows)
         return Result()
@@ -139,7 +141,7 @@ def test_retained_report_download_is_tenant_scoped_and_returns_file(monkeypatch,
         str(download_id), request(session), {"tenant_id": str(tenant_id)}
     )
     assert isinstance(response, FileResponse)
-    assert response.path == str(target)
+    assert Path(response.path) == target
     assert session.calls[0][1] == (tenant_id, download_id)
 
 
