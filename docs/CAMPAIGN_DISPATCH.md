@@ -460,3 +460,35 @@ and it never sends or replays a message. The diagnostics and export scan at most
 processing rows and 10,000 replay-history rows per request. Requests that
 exceed one of these scan budgets fail with HTTP 413 rather than attempting an
 unbounded in-memory report.
+
+
+
+## Campaign delivery analytics
+
+Fresh installs include
+`campaign_delivery_analytics_by_tenant_day` in `database/schema.cql`.
+Existing installations must apply
+`database/campaign_delivery_analytics.cql` after
+`database/campaign_dispatch.cql` before using the delivery analytics report.
+
+The sender records an idempotent `queued` transition when the durable queue
+event is materialized, and a `sent` transition after provider acceptance is
+correlated to the dispatch. Verified provider callbacks add `delivered`,
+`failed` or `suppressed` transitions only when the dispatch state changes.
+Preflight terminal failures also record their terminal outcome. The analytics
+writer is best-effort: a missing analytics migration or a telemetry write
+failure is logged but does not block provider delivery or callback processing.
+
+The report endpoint is
+`GET /v1/analytics/campaign-delivery?days=7` (1–30 days). It is tenant-scoped
+and reads daily Cassandra partitions by tenant, UTC day and channel. It returns
+daily outcome trends, channel performance, normalized failure categories and
+the top ten campaigns by completed outcomes. Provider error text and message
+payloads are not included. Each request is capped at 10,000 scanned analytics
+events and returns HTTP 413 when the selected date range exceeds that budget.
+
+These are dispatch-state transitions, not a live reconstruction of every
+recipient's current state. Events begin accumulating after this migration
+and instrumentation are deployed; historical dispatch rows are not backfilled.
+The dashboard therefore shows a coverage note and should not be treated as a
+historical report for periods before instrumentation.
