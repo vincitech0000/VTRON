@@ -24,8 +24,9 @@ Acceptance: a repeatable backfill produces the same profile cards after multiple
 - [x] Explicitly block launch until dispatch is safe.
 - [x] Add explicit consent records independently for WhatsApp, Telegram, Email and SMS.
 - [x] Exclude non-consented contacts from campaign audience previews.
-- [x] Add dynamic audience segments with tenant-scoped create/list/preview and campaign preview integration.\n- [ ] Add approved template eligibility validation.
-- [ ] Add approved template validation and provider adapters.
+- [x] Add dynamic audience segments with tenant-scoped create/list/preview and campaign preview integration.
+- [ ] Add approved template eligibility validation.
+- [ ] Add approved template eligibility validation and provider adapters.
 - [ ] Add Kafka dispatch queue, rate limits, retries, idempotency, delivery webhooks and unsubscribe handling.
 - [ ] Add resume, approval workflow, send windows and campaign analytics.
 
@@ -37,7 +38,8 @@ Acceptance: preview counts only eligible, consented recipients; a duplicate queu
 - [x] Implement create_task, add_tag, send_notification, wait and nested conditions.
 - [x] Add bounded retries, idempotent task/notification actions and execution history.
 - [x] Add user notification center for workflow-generated in-app notifications.
-- [x] Add owner-only workflow run pause/resume/cancel/retry controls.\n- [ ] Add operator-facing dead-letter queue dashboard and worker leases/heartbeat.
+- [x] Add owner-only workflow run pause/resume/cancel/retry controls.
+- [ ] Add operator-facing dead-letter queue dashboard and worker leases/heartbeat.
 - [x] Emit supported domain events from contacts, inbox conversations and deal stage changes.
 - [x] Add user notification center for workflow-generated in-app notifications.
 - [x] Add pause/resume/cancel controls and immutable published workflow version snapshots.
