@@ -24,7 +24,8 @@ from .stalwart_mail_admin import _tenant_id
 
 router = APIRouter()
 CORE, MAIL, SUBMISSION = "urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail", "urn:ietf:params:jmap:submission"
-COOKIE = "vytron_mail_session"
+MAIL_COOKIE = "vytron_mail_session"
+COOKIE = MAIL_COOKIE
 SESSION_TTL = 1800
 MAX_FILE = 10 * 1024 * 1024
 MAX_FILES_TOTAL = 20 * 1024 * 1024
