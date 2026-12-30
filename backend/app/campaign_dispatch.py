@@ -10,7 +10,7 @@ import json
 import os
 import time
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Protocol
 from uuid import UUID, uuid1, uuid4
 
@@ -580,7 +580,7 @@ def schedule_dispatch_retry(
     if error_code not in {"rate_limited", "timeout", "provider_unavailable", "temporary_network_error"}:
         raise DispatchBlocked("This provider error is not retryable")
     delay = min(RETRY_BASE_SECONDS * (2 ** (attempt_count - 1)), RETRY_MAX_SECONDS)
-    scheduled_at = (now or datetime.now(timezone.utc)) + __import__("datetime").timedelta(seconds=delay)
+    scheduled_at = (now or datetime.now(timezone.utc)) + timedelta(seconds=delay)
     shard = dispatch_retry_shard(tenant_id, dispatch_id)
     session.execute(
         "INSERT INTO campaign_dispatch_retry_by_shard "
