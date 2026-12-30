@@ -367,8 +367,10 @@ The delivery worker now claims each pending callback in Cassandra before
 changing a campaign dispatch. A separate tenant/dispatch/event lease row
 prevents two worker replicas from applying the same provider event at once.
 Claims expire automatically and can be taken over after a worker crash.
-Processing rows retain attempt counts and the latest error for operations
-visibility. Failed attempts are deferred using bounded exponential backoff
+Processing rows retain the provider event time, VYTRON's received time,
+attempt counts and the latest error for operations visibility. Staleness is
+measured from receipt by VYTRON, not the provider's original event time, so
+old-but-newly-received provider events are not incorrectly flagged. Failed attempts are deferred using bounded exponential backoff
 from 5 seconds up to 5 minutes; the Kafka offset is not committed while the
 event is pending or its lease/backoff is active. Successful processing marks
 the callback complete and deletes only the matching claim token.
