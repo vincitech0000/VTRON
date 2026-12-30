@@ -75,3 +75,41 @@ Both endpoints are owner-only and tenant-scoped. `months` is limited to 1–12 a
 The worker writes a run row when an attempt starts, then updates it on success or failure. The audit trail records `run_started`, `delivery_succeeded`, and `delivery_failed` events. Error values are safe categories such as `smtp_configuration`, `recipient_resolution`, `report_generation`, `smtp_delivery`, and `smtp_connection`; raw SMTP/provider responses and recipient email addresses are not stored. Recipient count is metadata only.
 
 For existing installations, apply `database/analytics_report_history.cql` after `database/scheduled_analytics_reports.cql`. Fresh installations receive both tables in `database/schema.cql`. Existing history is not backfilled: records begin when the new worker version and migration are deployed. The audit tables do not store PDF attachments; a failed or completed run records metadata only.
+
+## On-demand PDF generation and download history
+
+Authenticated workspace members can generate an aggregate PDF immediately:
+
+`POST /v1/analytics/reports/generate`
+
+Example JSON body:
+
+```json
+{
+  "report_type": "campaign_delivery",
+  "start_date": "2026-12-01",
+  "end_date": "2026-12-30"
+}
+```
+
+The response is a PDF attachment. The existing `GET /v1/analytics/export/{report_type}.pdf` endpoint remains supported and is also recorded. Both paths validate the report type, inclusive UTC date range and 366-day maximum. Successful generation creates a manual report-run record, a download ledger entry and a privacy-safe audit event. The ledger records when the server generated and began returning the PDF; it cannot prove that a browser successfully saved the file.
+
+Owners can review download history:
+
+- `GET /v1/analytics/report-downloads?months=3&limit=100`
+
+The history includes report type, date range, filename, file size, timestamp and requesting user ID. PDF files themselves are not retained in Cassandra.
+
+## Editing and deleting schedules
+
+Owners can update a schedule using:
+
+`PUT /v1/analytics/report-schedules/{report_id}`
+
+The request body uses the same fields as schedule creation. Supply either `recipient_emails` (verified workspace members) or `recipients` (tenant user IDs). An enabled schedule is recalculated and reinserted in the due index; a paused schedule stays paused. Owners can delete a schedule using:
+
+`DELETE /v1/analytics/report-schedules/{report_id}`
+
+Deleting a schedule does not remove historical run, audit or download records. A due retry row for a deleted schedule is treated as stale and discarded when the worker next encounters it.
+
+For existing installations, apply `database/analytics_report_history.cql` after `database/scheduled_analytics_reports.cql`; the history migration includes the PDF download ledger. Fresh installations receive the table from `database/schema.cql`. No migration or deployment is performed automatically.
