@@ -1798,12 +1798,16 @@ def list_analytics_report_runs(
     request: Request,
     months: int = Query(3, ge=1, le=REPORT_HISTORY_MAX_MONTHS),
     limit: int = Query(50, ge=1, le=REPORT_HISTORY_MAX_LIMIT),
-    status: str | None = Query(None, pattern="^(running|sent|failed|retrying)$"),
-    trigger_type: str | None = Query(None, pattern="^(scheduled|manual|retry)$"),
+    status: str | None = None,
+    trigger_type: str | None = None,
     report_id: str | None = None,
     user=Depends(owner),
 ):
     """Return bounded, tenant-scoped report attempts with optional exact filters."""
+    if status is not None and status not in {"running", "sent", "failed", "retrying"}:
+        raise HTTPException(422, "status must be running, sent, failed or retrying")
+    if trigger_type is not None and trigger_type not in {"scheduled", "manual", "retry"}:
+        raise HTTPException(422, "trigger_type must be scheduled, manual or retry")
     tenant_id = UUID(user["tenant_id"])
     try:
         report_filter = UUID(report_id) if report_id else None
