@@ -642,14 +642,7 @@ def generate_analytics_pdf(session, tenant_id, report_type, start, end):
     return buffer.getvalue()
 
 
-@router.get("/analytics/export/{report_type}.pdf")
-def export_analytics_pdf(
-    report_type: str,
-    request: Request,
-    start_date: str,
-    end_date: str,
-    user=Depends(current_user),
-):
+def _validate_pdf_report_request(report_type, start_date, end_date):
     if report_type not in REPORT_TYPES:
         raise HTTPException(404, "Unsupported analytics report type")
     start = _parse_report_date(start_date, "start_date")
@@ -658,18 +651,117 @@ def export_analytics_pdf(
         raise HTTPException(422, "end_date must be on or after start_date")
     if (end - start).days + 1 > MAX_PDF_DAYS:
         raise HTTPException(422, "PDF reports are limited to 366 days")
+    return start, end
+
+
+def _generate_report_download(request, user, report_type, start_date, end_date):
+    start, end = _validate_pdf_report_request(report_type, start_date, end_date)
+    session = request.app.state.cassandra_session
+    tenant_id, actor_id = UUID(user["tenant_id"]), UUID(user["user_id"])
     try:
-        content = generate_analytics_pdf(
-            request.app.state.cassandra_session, UUID(user["tenant_id"]),
-            report_type, start, end,
-        )
+        content = generate_analytics_pdf(session, tenant_id, report_type, start, end)
     except ValueError as exc:
         raise HTTPException(413, str(exc))
+    generated_at = datetime.now(timezone.utc)
+    download_id = uuid4()
     filename = f"vytron-{report_type}-{start.isoformat()}-to-{end.isoformat()}.pdf"
+    session.execute(
+        "INSERT INTO analytics_report_downloads_by_tenant_month "
+        "(tenant_id,download_month,downloaded_at,download_id,report_type,period_start,"
+        "period_end,file_name,file_size_bytes,actor_id) "
+        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+        (
+            tenant_id, _report_month(generated_at), generated_at, download_id,
+            report_type, start, end, filename, len(content), actor_id,
+        ),
+    )
+    session.execute(
+        "INSERT INTO analytics_report_runs_by_tenant_month "
+        "(tenant_id,run_month,started_at,run_id,report_id,report_name,report_type,"
+        "trigger_type,scheduled_for,period_start,period_end,status,attempt_count,"
+        "recipient_count,error_code,completed_at,actor_id) "
+        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+        (
+            tenant_id, _report_month(generated_at), generated_at, download_id,
+            download_id, filename, report_type, "manual", generated_at,
+            start, end, "generated", 1, 0, None, generated_at, actor_id,
+        ),
+    )
+    record_report_audit_event(
+        session, tenant_id, generated_at, "manual_download_generated",
+        download_id, download_id, "generated", attempt_count=1,
+    )
+    return content, filename, generated_at
+
+
+@router.get("/analytics/export/{report_type}.pdf")
+def export_analytics_pdf(
+    report_type: str,
+    request: Request,
+    start_date: str,
+    end_date: str,
+    user=Depends(current_user),
+):
+    content, filename, _ = _generate_report_download(
+        request, user, report_type, start_date, end_date
+    )
     return StreamingResponse(
         iter([content]), media_type="application/pdf",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
+
+
+@router.post("/analytics/reports/generate")
+def generate_analytics_report_on_demand(
+    request: Request,
+    body: dict,
+    user=Depends(current_user),
+):
+    """Generate and download a bounded PDF immediately, recording its download request."""
+    report_type = body.get("report_type")
+    content, filename, _ = _generate_report_download(
+        request, user, report_type, body.get("start_date"), body.get("end_date")
+    )
+    return StreamingResponse(
+        iter([content]), media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@router.get("/analytics/report-downloads")
+def list_analytics_report_downloads(
+    request: Request,
+    months: int = Query(3, ge=1, le=REPORT_HISTORY_MAX_MONTHS),
+    limit: int = Query(100, ge=1, le=REPORT_HISTORY_MAX_LIMIT),
+    user=Depends(owner),
+):
+    """Owner-only download history for aggregate PDF reports."""
+    tenant_id = UUID(user["tenant_id"])
+    session = request.app.state.cassandra_session
+    current_month = _report_month(datetime.now(timezone.utc))
+    items = []
+    for offset in range(months):
+        month = _month_offset(current_month, -offset)
+        rows = session.execute(
+            "SELECT download_id,report_type,period_start,period_end,file_name,"
+            "file_size_bytes,actor_id,downloaded_at "
+            "FROM analytics_report_downloads_by_tenant_month "
+            "WHERE tenant_id=%s AND download_month=%s LIMIT %s",
+            (tenant_id, month, limit),
+        )
+        for row in rows:
+            items.append({
+                "download_id": str(row.download_id),
+                "report_type": row.report_type,
+                "period_start": row.period_start.isoformat() if row.period_start else None,
+                "period_end": row.period_end.isoformat() if row.period_end else None,
+                "file_name": row.file_name,
+                "file_size_bytes": int(row.file_size_bytes or 0),
+                "actor_id": str(row.actor_id) if row.actor_id else None,
+                "downloaded_at": row.downloaded_at.isoformat() if row.downloaded_at else None,
+            })
+    items.sort(key=lambda item: item["downloaded_at"] or "", reverse=True)
+    return {"items": items[:limit], "months": months, "limit": limit}
 
 
 @router.get("/analytics/report-schedules")
@@ -694,8 +786,7 @@ def list_analytics_report_schedules(request: Request, user=Depends(owner)):
     } for row in rows]}
 
 
-@router.post("/analytics/report-schedules", status_code=201)
-def create_analytics_report_schedule(request: Request, body: dict, user=Depends(owner)):
+def _validated_report_schedule(session, tenant_id, body):
     name = str(body.get("name", "")).strip()
     report_type = body.get("report_type")
     frequency = body.get("frequency")
@@ -718,15 +809,13 @@ def create_analytics_report_schedule(request: Request, body: dict, user=Depends(
         hour, minute = (int(part) for part in local_time.split(":"))
         if len(local_time) != 5 or not (0 <= hour <= 23 and 0 <= minute <= 59):
             raise ValueError()
-        zone = ZoneInfo(timezone_name)
+        ZoneInfo(timezone_name)
     except (ValueError, TypeError, ZoneInfoNotFoundError):
         raise HTTPException(422, "timezone or local_time is invalid")
     if not isinstance(weekday, int) or isinstance(weekday, bool) or not 0 <= weekday <= 6:
         raise HTTPException(422, "weekday must be between 0 (Monday) and 6 (Sunday)")
     if not isinstance(month_day, int) or isinstance(month_day, bool) or not 1 <= month_day <= 28:
         raise HTTPException(422, "month_day must be between 1 and 28")
-    session = request.app.state.cassandra_session
-    tenant_id, user_id = UUID(user["tenant_id"]), UUID(user["user_id"])
     if recipient_emails is not None:
         normalized_emails = list(dict.fromkeys(str(value).strip().lower() for value in recipient_emails))
         if len(normalized_emails) != len(recipient_emails) or any("@" not in value or len(value) > 254 for value in normalized_emails):
@@ -753,25 +842,125 @@ def create_analytics_report_schedule(request: Request, body: dict, user=Depends(
                 (tenant_id, recipient_id),
             ).one():
                 raise HTTPException(422, "Every recipient must be a member of this workspace")
+    return {
+        "name": name, "report_type": report_type, "frequency": frequency,
+        "timezone": timezone_name, "local_time": local_time,
+        "weekday": weekday, "month_day": month_day,
+        "recipients_json": json.dumps([str(value) for value in recipient_ids]),
+    }
+
+
+def _insert_report_due_index(session, tenant_id, report_id, next_run):
+    session.execute(
+        "INSERT INTO analytics_report_schedule_due_by_shard "
+        "(shard,next_run_at,report_id,tenant_id) VALUES (%s,%s,%s,%s)",
+        (tenant_id.int % REPORT_SHARDS, next_run, report_id, tenant_id),
+    )
+
+
+def _delete_report_due_index(session, tenant_id, report_id, next_run):
+    if next_run is None:
+        return
+    if next_run.tzinfo is None:
+        next_run = next_run.replace(tzinfo=timezone.utc)
+    session.execute(
+        "DELETE FROM analytics_report_schedule_due_by_shard "
+        "WHERE shard=%s AND next_run_at=%s AND report_id=%s",
+        (tenant_id.int % REPORT_SHARDS, next_run, report_id),
+    )
+
+
+@router.post("/analytics/report-schedules", status_code=201)
+def create_analytics_report_schedule(request: Request, body: dict, user=Depends(owner)):
+    session = request.app.state.cassandra_session
+    tenant_id, user_id = UUID(user["tenant_id"]), UUID(user["user_id"])
+    values = _validated_report_schedule(session, tenant_id, body)
     now = datetime.now(timezone.utc)
-    next_run = _next_report_run(now, frequency, timezone_name, local_time, weekday, month_day)
+    next_run = _next_report_run(
+        now, values["frequency"], values["timezone"], values["local_time"],
+        values["weekday"], values["month_day"],
+    )
     report_id = uuid4()
-    shard = tenant_id.int % REPORT_SHARDS
-    recipients_json = json.dumps([str(value) for value in recipient_ids])
     session.execute(
         "INSERT INTO analytics_report_schedules_by_tenant "
         "(tenant_id,report_id,name,report_type,frequency,timezone,local_time,weekday,month_day,"
         "recipients_json,enabled,next_run_at,created_by,updated_at,last_run_at,last_status) "
         "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
-        (tenant_id,report_id,name,report_type,frequency,timezone_name,local_time,weekday,month_day,
-         recipients_json,True,next_run,user_id,now,None,"scheduled"),
+        (tenant_id,report_id,values["name"],values["report_type"],values["frequency"],
+         values["timezone"],values["local_time"],values["weekday"],values["month_day"],
+         values["recipients_json"],True,next_run,user_id,now,None,"scheduled"),
     )
-    session.execute(
-        "INSERT INTO analytics_report_schedule_due_by_shard "
-        "(shard,next_run_at,report_id,tenant_id) VALUES (%s,%s,%s,%s)",
-        (shard,next_run,report_id,tenant_id),
-    )
+    _insert_report_due_index(session, tenant_id, report_id, next_run)
     return {"report_id": str(report_id), "next_run_at": next_run.isoformat(), "enabled": True}
+
+
+@router.put("/analytics/report-schedules/{report_id}")
+def update_analytics_report_schedule(report_id: str, request: Request, body: dict, user=Depends(owner)):
+    try:
+        rid = UUID(report_id)
+    except ValueError:
+        raise HTTPException(400, "Invalid report schedule ID")
+    session = request.app.state.cassandra_session
+    tenant_id = UUID(user["tenant_id"])
+    current = session.execute(
+        "SELECT next_run_at,enabled FROM analytics_report_schedules_by_tenant "
+        "WHERE tenant_id=%s AND report_id=%s",
+        (tenant_id, rid),
+    ).one()
+    if not current:
+        raise HTTPException(404, "Report schedule not found")
+    values = _validated_report_schedule(session, tenant_id, body)
+    now = datetime.now(timezone.utc)
+    enabled = bool(current.enabled)
+    next_run = (
+        _next_report_run(
+            now, values["frequency"], values["timezone"], values["local_time"],
+            values["weekday"], values["month_day"],
+        ) if enabled else None
+    )
+    _delete_report_due_index(session, tenant_id, rid, current.next_run_at)
+    session.execute(
+        "UPDATE analytics_report_schedules_by_tenant SET name=%s,report_type=%s,"
+        "frequency=%s,timezone=%s,local_time=%s,weekday=%s,month_day=%s,"
+        "recipients_json=%s,next_run_at=%s,updated_at=%s,last_status=%s "
+        "WHERE tenant_id=%s AND report_id=%s",
+        (
+            values["name"], values["report_type"], values["frequency"],
+            values["timezone"], values["local_time"], values["weekday"],
+            values["month_day"], values["recipients_json"], next_run, now,
+            "scheduled" if enabled else "paused", tenant_id, rid,
+        ),
+    )
+    if enabled:
+        _insert_report_due_index(session, tenant_id, rid, next_run)
+    return {
+        "report_id": report_id, "enabled": enabled,
+        "next_run_at": next_run.isoformat() if next_run else None,
+    }
+
+
+@router.delete("/analytics/report-schedules/{report_id}")
+def delete_analytics_report_schedule(report_id: str, request: Request, user=Depends(owner)):
+    try:
+        rid = UUID(report_id)
+    except ValueError:
+        raise HTTPException(400, "Invalid report schedule ID")
+    session = request.app.state.cassandra_session
+    tenant_id = UUID(user["tenant_id"])
+    current = session.execute(
+        "SELECT next_run_at FROM analytics_report_schedules_by_tenant "
+        "WHERE tenant_id=%s AND report_id=%s",
+        (tenant_id, rid),
+    ).one()
+    if not current:
+        raise HTTPException(404, "Report schedule not found")
+    _delete_report_due_index(session, tenant_id, rid, current.next_run_at)
+    session.execute(
+        "DELETE FROM analytics_report_schedules_by_tenant "
+        "WHERE tenant_id=%s AND report_id=%s",
+        (tenant_id, rid),
+    )
+    return {"report_id": report_id, "deleted": True}
 
 
 @router.post("/analytics/report-schedules/{report_id}/enabled")
