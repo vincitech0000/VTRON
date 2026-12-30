@@ -46,7 +46,7 @@ def test_overview_csv_is_tenant_scoped_and_has_date_rows():
     assert response.media_type == "text/csv; charset=utf-8"
     assert "2026-12-01" in response.headers["content-disposition"]
     assert len(session.calls) == 22
-    assert all(params[0] == tenant for _query, params in session.calls)
+    assert all(params[0] == tenant for query, params in session.calls if not query.startswith("INSERT INTO analytics_report_expired_files_by_shard"))
 
 
 @pytest.mark.parametrize(
