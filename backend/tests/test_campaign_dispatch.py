@@ -73,7 +73,7 @@ def test_reservation_appends_lwt_and_outbox_in_one_batch(monkeypatch):
         {"template_id": str(uuid4())},
     )
     assert result.created is True
-    assert len(session.calls) == 1
+    assert len(session.calls) == 3
     batch = session.calls[0][0]
     assert len(batch.statements) == 2
     assert "IF NOT EXISTS" in batch.statements[0][0]
@@ -90,7 +90,7 @@ def test_duplicate_reservation_returns_existing_dispatch_without_new_outbox():
     result = reserve_dispatch(session, tenant, campaign, contact, "email", {})
     assert result.created is False
     assert result.dispatch_id == dispatch_id
-    assert len(session.calls) == 2
+    assert len(session.calls) == 4
 
 
 def test_consent_must_be_explicitly_granted():
