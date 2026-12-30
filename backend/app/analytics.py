@@ -1,10 +1,12 @@
 import csv
 import io
 import json
+import os
+from pathlib import Path
 from datetime import date, datetime, timedelta, timezone
 from uuid import UUID, uuid4
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from fastapi.responses import StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from .auth import current_user, owner
 
 router = APIRouter()
@@ -443,17 +445,24 @@ def get_dashboard_preferences(request: Request, user=Depends(current_user)):
     session = request.app.state.cassandra_session
     tenant_id = UUID(user["tenant_id"])
     row = session.execute(
-        "SELECT widgets_json,updated_at FROM analytics_dashboard_preferences_by_tenant "
+        "SELECT widgets_json,default_days,updated_at FROM analytics_dashboard_preferences_by_tenant "
         "WHERE tenant_id=%s",
         (tenant_id,),
     ).one()
+    defaults = ["workspace_activity", "campaign_delivery", "customer_lifecycle"]
     if not row:
-        return {"widgets": ["workspace_activity", "campaign_delivery", "customer_lifecycle"]}
+        return {"widgets": defaults, "default_days": 7}
     try:
         widgets = json.loads(row.widgets_json or "[]")
     except (TypeError, ValueError):
-        widgets = ["workspace_activity", "campaign_delivery", "customer_lifecycle"]
-    return {"widgets": [item for item in widgets if item in DASHBOARD_WIDGETS]}
+        widgets = defaults
+    widgets = [item for item in widgets if item in DASHBOARD_WIDGETS]
+    if not widgets:
+        widgets = defaults
+    default_days = getattr(row, "default_days", None) or 7
+    if default_days not in {7, 14, 30}:
+        default_days = 7
+    return {"widgets": widgets, "default_days": default_days}
 
 
 @router.put("/analytics/dashboard-preferences")
@@ -463,19 +472,26 @@ def update_dashboard_preferences(
     user=Depends(owner),
 ):
     widgets = body.get("widgets")
+    default_days = body.get("default_days", 7)
     if not isinstance(widgets, list) or not widgets or len(widgets) > len(DASHBOARD_WIDGETS):
         raise HTTPException(422, "widgets must be a non-empty list of supported dashboard widgets")
     if any(not isinstance(item, str) or item not in DASHBOARD_WIDGETS for item in widgets):
         raise HTTPException(422, "widgets contains an unsupported dashboard widget")
     if len(set(widgets)) != len(widgets):
         raise HTTPException(422, "widgets must not contain duplicates")
+    if isinstance(default_days, bool) or default_days not in {7, 14, 30}:
+        raise HTTPException(422, "default_days must be 7, 14 or 30")
     tenant_id = UUID(user["tenant_id"])
     request.app.state.cassandra_session.execute(
         "INSERT INTO analytics_dashboard_preferences_by_tenant "
-        "(tenant_id,widgets_json,updated_by,updated_at) VALUES (%s,%s,%s,%s)",
-        (tenant_id, json.dumps(widgets), UUID(user["user_id"]), datetime.now(timezone.utc)),
+        "(tenant_id,widgets_json,default_days,updated_by,updated_at) "
+        "VALUES (%s,%s,%s,%s,%s)",
+        (
+            tenant_id, json.dumps(widgets), default_days, UUID(user["user_id"]),
+            datetime.now(timezone.utc),
+        ),
     )
-    return {"widgets": widgets, "saved": True}
+    return {"widgets": widgets, "default_days": default_days, "saved": True}
 
 
 from calendar import monthrange
