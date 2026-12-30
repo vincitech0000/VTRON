@@ -103,6 +103,7 @@ services:
       STALWART_API_TIMEOUT: ${STALWART_API_TIMEOUT:-12}
       VYTRON_MAIL_SESSION_KEY: ${VYTRON_MAIL_SESSION_KEY:-}
       VYTRON_MAIL_COOKIE_SECURE: ${VYTRON_MAIL_COOKIE_SECURE:-true}
+      VYTRON_MAIL_SYNC_KEY: ${VYTRON_MAIL_SYNC_KEY:-}
     volumes:
       - report_data:/data/reports
     ports:
@@ -130,6 +131,26 @@ services:
         condition: service_completed_successfully
       kafka:
         condition: service_healthy
+
+  email-inbox-sync-worker:
+    build:
+      context: ./backend
+    container_name: vytron-email-inbox-sync-worker
+    restart: unless-stopped
+    command: ["python", "-m", "app.email_inbox_sync_worker"]
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      CASSANDRA_HOSTS: cassandra
+      CASSANDRA_PORT: 9042
+      CASSANDRA_KEYSPACE: vytron
+      STALWART_API_URL: ${STALWART_API_URL:-}
+      VYTRON_MAIL_SYNC_KEY: ${VYTRON_MAIL_SYNC_KEY:-}
+      VYTRON_MAIL_SYNC_POLL_SECONDS: ${VYTRON_MAIL_SYNC_POLL_SECONDS:-30}
+    depends_on:
+      schema-init:
+        condition: service_completed_successfully
 
   campaign-delivery-worker:
     build:
