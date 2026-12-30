@@ -14,6 +14,7 @@ from .campaign_dispatch import (
     DispatchBlocked,
     ProviderSendRequest,
     ProviderSendResult,
+    recipient_idempotency_key,
     register_provider_message,
     check_recipient_consent,
     check_approved_template,
