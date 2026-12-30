@@ -181,7 +181,7 @@ def process_due_report(session, due_row, now=None):
         session, tenant_id, due_row, run_id, started_at, completed_at,
         "sent", attempt, recipient_count,
     )
-    if trigger_type == "manual":
+    if trigger_type in {"manual", "retry"}:
         session.execute(
             "UPDATE analytics_report_schedules_by_tenant SET last_run_at=%s,"
             "last_status=%s,updated_at=%s WHERE tenant_id=%s AND report_id=%s",
