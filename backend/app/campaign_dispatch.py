@@ -1141,6 +1141,16 @@ def defer_delivery_replay_claim(
     if not bool(getattr(result, "applied", False)):
         return False
     session.execute(
+        "INSERT INTO campaign_delivery_replay_history_by_dispatch "
+        "(tenant_id,dispatch_id,replay_id,provider_event_id,requested_by,reason,requested_at,status,last_error) "
+        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s) IF NOT EXISTS",
+        (
+            claim.tenant_id, claim.dispatch_id, claim.replay_id,
+            claim.provider_event_id, claim.requested_by, claim.reason,
+            current_time, "retrying", message,
+        ),
+    )
+    session.execute(
         "UPDATE campaign_delivery_replay_history_by_dispatch "
         "SET status=%s,last_error=%s "
         "WHERE tenant_id=%s AND dispatch_id=%s AND replay_id=%s",
@@ -1162,6 +1172,16 @@ def complete_delivery_replay_claim(
     """Persist replay outcome before removing its durable queue command."""
     completed_at = _delivery_utc(now or datetime.now(timezone.utc))
     status = "dead_letter" if outcome == "dead_letter" else "completed"
+    session.execute(
+        "INSERT INTO campaign_delivery_replay_history_by_dispatch "
+        "(tenant_id,dispatch_id,replay_id,provider_event_id,requested_by,reason,requested_at,status) "
+        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s) IF NOT EXISTS",
+        (
+            claim.tenant_id, claim.dispatch_id, claim.replay_id,
+            claim.provider_event_id, claim.requested_by, claim.reason,
+            completed_at, status,
+        ),
+    )
     session.execute(
         "UPDATE campaign_delivery_replay_history_by_dispatch "
         "SET status=%s,completed_at=%s,outcome=%s,last_error=%s "
