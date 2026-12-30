@@ -489,3 +489,111 @@ def test_resend_complaint_event_withdraws_consent_and_keeps_event_name(monkeypat
     batch = session.calls[2][0]
     assert batch.statements[0][1][4] == "email.complained"
     assert batch.statements[1][1][3] == "email.complained"
+
+
+from app.campaign_dispatch import (
+    claim_delivery_event_processing,
+    verify_delivery_event_claim,
+    defer_delivery_event_claim,
+    DeliveryEventClaim,
+)
+
+
+def test_delivery_event_claim_first_claim_uses_lwt():
+    tenant, dispatch = uuid4(), uuid4()
+    now = datetime(2026, 12, 30, 12, 0, tzinfo=timezone.utc)
+    session = Session([
+        SimpleNamespace(processed=False),
+        None,
+        SimpleNamespace(applied=True),
+    ])
+    claim = claim_delivery_event_processing(
+        session, tenant, dispatch, "event-1", "worker-a", now=now
+    )
+    assert claim is not None
+    assert claim.attempts == 1
+    assert claim.lease_until == now + timedelta(seconds=60)
+    assert "IF NOT EXISTS" in session.calls[2][0]
+    assert session.calls[2][1][3] == "worker-a"
+
+
+def test_delivery_event_claim_blocks_a_second_worker_until_expiry():
+    tenant, dispatch = uuid4(), uuid4()
+    now = datetime(2026, 12, 30, 12, 0, tzinfo=timezone.utc)
+    session = Session([
+        SimpleNamespace(processed=False),
+        SimpleNamespace(
+            lease_token=uuid4(),
+            lease_until=now + timedelta(seconds=20),
+            attempts=1,
+        ),
+    ])
+    claim = claim_delivery_event_processing(
+        session, tenant, dispatch, "event-1", "worker-b", now=now
+    )
+    assert claim is None
+    assert len(session.calls) == 2
+
+
+def test_expired_delivery_event_claim_can_be_taken_over_with_cas():
+    tenant, dispatch = uuid4(), uuid4()
+    now = datetime(2026, 12, 30, 12, 0, tzinfo=timezone.utc)
+    old_token = uuid4()
+    old_until = now - timedelta(seconds=1)
+    session = Session([
+        SimpleNamespace(processed=False),
+        SimpleNamespace(lease_token=old_token, lease_until=old_until, attempts=2),
+        SimpleNamespace(applied=True),
+    ])
+    claim = claim_delivery_event_processing(
+        session, tenant, dispatch, "event-1", "worker-b", now=now
+    )
+    assert claim is not None
+    assert claim.attempts == 3
+    assert "IF lease_token=%s AND lease_until=%s" in session.calls[2][0]
+    assert session.calls[2][1][-2:] == (old_token, old_until)
+
+
+def test_delivery_event_claim_refuses_completed_processing_rows():
+    tenant, dispatch = uuid4(), uuid4()
+    session = Session([SimpleNamespace(processed=True)])
+    assert claim_delivery_event_processing(
+        session, tenant, dispatch, "event-1", "worker-a"
+    ) is None
+    assert len(session.calls) == 1
+
+
+def test_delivery_event_claim_verification_checks_token_and_deadline():
+    tenant, dispatch = uuid4(), uuid4()
+    now = datetime(2026, 12, 30, 12, 0, tzinfo=timezone.utc)
+    claim = DeliveryEventClaim(
+        tenant, dispatch, "event-1", "worker-a", uuid4(),
+        now + timedelta(seconds=30), 1,
+    )
+    session = Session([
+        SimpleNamespace(lease_token=claim.lease_token, lease_until=claim.lease_until),
+    ])
+    assert verify_delivery_event_claim(session, claim, now=now)
+    expired_session = Session([
+        SimpleNamespace(lease_token=claim.lease_token, lease_until=claim.lease_until),
+    ])
+    assert not verify_delivery_event_claim(
+        expired_session, claim, now=now + timedelta(seconds=31)
+    )
+
+
+def test_delivery_event_failure_persists_error_and_bounded_retry_delay():
+    tenant, dispatch = uuid4(), uuid4()
+    now = datetime(2026, 12, 30, 12, 0, tzinfo=timezone.utc)
+    claim = DeliveryEventClaim(
+        tenant, dispatch, "event-1", "worker-a", uuid4(),
+        now + timedelta(seconds=60), 3,
+    )
+    session = Session([SimpleNamespace(applied=True)])
+    retry_at = defer_delivery_event_claim(
+        session, claim, "temporary projection error", now=now
+    )
+    assert retry_at == now + timedelta(seconds=20)
+    assert "SET attempts=%s,last_error=%s" in session.calls[0][0]
+    assert "IF lease_token=%s" in session.calls[1][0]
+    assert session.calls[1][1][0] == retry_at
