@@ -68,7 +68,7 @@ Outgoing attachments are limited to 10 MiB each and 20 MiB in total. Message bod
 The four domain/mailbox ownership tables are in `database/schema.cql` and `database/stalwart_mail_admin.cql`. After pulling the current repo and taking a backup, run:
 
 ```powershell
-docker compose run --rm schema-init
+docker compose up --force-recreate --no-deps schema-init
 ```
 
 No further Cassandra tables are required for this mailbox client. The command must run on the machine hosting Docker Desktop/Cassandra; pushing GitHub commits does not change a running database by itself.
