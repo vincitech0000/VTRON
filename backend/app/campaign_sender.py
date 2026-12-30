@@ -26,6 +26,10 @@ from .campaign_send_claims import (
 )
 
 
+class DispatchReconciliationError(DispatchBlocked):
+    """Provider may have accepted a send; replay with the same idempotency key."""
+
+
 @dataclass(frozen=True)
 class PreparedCampaignDispatch:
     request: ProviderSendRequest
@@ -155,9 +159,9 @@ def _mark_dispatch_provider_accepted(
     """Persist provider correlation before exposing the accepted state."""
     message_id = str(result.provider_message_id or "").strip()
     if not message_id:
-        raise DispatchBlocked("Provider accepted no trackable message identifier")
+        raise DispatchReconciliationError("Provider accepted no trackable message identifier")
     if not isinstance(result.accepted_at, datetime):
-        raise DispatchBlocked("Provider acceptance timestamp is invalid")
+        raise DispatchReconciliationError("Provider acceptance timestamp is invalid")
     accepted_at = (
         result.accepted_at.replace(tzinfo=timezone.utc)
         if result.accepted_at.tzinfo is None
@@ -168,14 +172,19 @@ def _mark_dispatch_provider_accepted(
     # Persist correlation first. If the process crashes after provider
     # acceptance, a retry with the same provider idempotency key can recover
     # this same message ID and finish the projection updates.
-    register_provider_message(
-        session,
-        request.tenant_id,
-        prepared.provider,
-        message_id,
-        request.dispatch_id,
-        accepted_at,
-    )
+    try:
+        register_provider_message(
+            session,
+            request.tenant_id,
+            prepared.provider,
+            message_id,
+            request.dispatch_id,
+            accepted_at,
+        )
+    except DispatchBlocked as exc:
+        raise DispatchReconciliationError(
+            "Provider acceptance could not be correlated; replay for reconciliation"
+        ) from exc
 
     update_by_id = session.execute(
         "UPDATE campaign_dispatch_by_id SET status=%s,attempt_count=%s,provider=%s,"
@@ -205,7 +214,7 @@ def _mark_dispatch_provider_accepted(
                 or existing.provider_message_id == message_id
             )
         ):
-            raise DispatchBlocked("Dispatch state changed before provider acceptance was recorded")
+            raise DispatchReconciliationError("Dispatch state changed before provider acceptance was recorded")
 
     update_by_campaign = session.execute(
         "UPDATE campaign_dispatch_by_campaign SET status=%s,attempt_count=%s,provider=%s,"
@@ -235,7 +244,7 @@ def _mark_dispatch_provider_accepted(
                 or existing.provider_message_id == message_id
             )
         ):
-            raise DispatchBlocked("Campaign dispatch projection could not be reconciled")
+            raise DispatchReconciliationError("Campaign dispatch projection could not be reconciled")
 
 
 def send_claimed_campaign_dispatch(
@@ -278,6 +287,6 @@ def send_claimed_campaign_dispatch(
 
     result = send_prepared_campaign_dispatch(prepared, adapter)
     if not isinstance(result, ProviderSendResult):
-        raise DispatchBlocked("Provider adapter returned an invalid send result")
+        raise DispatchReconciliationError("Provider adapter returned an invalid send result")
     _mark_dispatch_provider_accepted(session, prepared, result)
     return result
