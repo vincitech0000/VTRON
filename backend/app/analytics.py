@@ -1009,8 +1009,9 @@ def _validated_report_schedule(session, tenant_id, body):
 def _insert_report_due_index(session, tenant_id, report_id, next_run):
     session.execute(
         "INSERT INTO analytics_report_schedule_due_by_shard "
-        "(shard,next_run_at,report_id,tenant_id) VALUES (%s,%s,%s,%s)",
-        (tenant_id.int % REPORT_SHARDS, next_run, report_id, tenant_id),
+        "(shard,next_run_at,report_id,tenant_id,scheduled_for,attempts,trigger_type) "
+        "VALUES (%s,%s,%s,%s,%s,%s,%s)",
+        (tenant_id.int % REPORT_SHARDS, next_run, report_id, tenant_id, next_run, 0, "scheduled"),
     )
 
 
@@ -1040,11 +1041,13 @@ def create_analytics_report_schedule(request: Request, body: dict, user=Depends(
     session.execute(
         "INSERT INTO analytics_report_schedules_by_tenant "
         "(tenant_id,report_id,name,report_type,frequency,timezone,local_time,weekday,month_day,"
-        "recipients_json,enabled,next_run_at,created_by,updated_at,last_run_at,last_status) "
-        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+        "recipients_json,enabled,next_run_at,created_by,updated_at,last_run_at,last_status,"
+        "max_attempts,retry_delay_seconds) "
+        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
         (tenant_id,report_id,values["name"],values["report_type"],values["frequency"],
          values["timezone"],values["local_time"],values["weekday"],values["month_day"],
-         values["recipients_json"],True,next_run,user_id,now,None,"scheduled"),
+         values["recipients_json"],True,next_run,user_id,now,None,"scheduled",
+         values["max_attempts"],values["retry_delay_seconds"]),
     )
     _insert_report_due_index(session, tenant_id, report_id, next_run)
     return {"report_id": str(report_id), "next_run_at": next_run.isoformat(), "enabled": True}
@@ -1078,12 +1081,14 @@ def update_analytics_report_schedule(report_id: str, request: Request, body: dic
     session.execute(
         "UPDATE analytics_report_schedules_by_tenant SET name=%s,report_type=%s,"
         "frequency=%s,timezone=%s,local_time=%s,weekday=%s,month_day=%s,"
-        "recipients_json=%s,next_run_at=%s,updated_at=%s,last_status=%s "
+        "recipients_json=%s,max_attempts=%s,retry_delay_seconds=%s,"
+        "next_run_at=%s,updated_at=%s,last_status=%s "
         "WHERE tenant_id=%s AND report_id=%s",
         (
             values["name"], values["report_type"], values["frequency"],
             values["timezone"], values["local_time"], values["weekday"],
-            values["month_day"], values["recipients_json"], next_run, now,
+            values["month_day"], values["recipients_json"], values["max_attempts"],
+            values["retry_delay_seconds"], next_run, now,
             "scheduled" if enabled else "paused", tenant_id, rid,
         ),
     )
@@ -1093,6 +1098,40 @@ def update_analytics_report_schedule(report_id: str, request: Request, body: dic
         "report_id": report_id, "enabled": enabled,
         "next_run_at": next_run.isoformat() if next_run else None,
     }
+
+
+@router.post("/analytics/report-schedules/{report_id}/run-now", status_code=202)
+def run_analytics_report_schedule_now(report_id: str, request: Request, user=Depends(owner)):
+    try:
+        rid = UUID(report_id)
+    except ValueError:
+        raise HTTPException(400, "Invalid report schedule ID")
+    tenant_id = UUID(user["tenant_id"])
+    session = request.app.state.cassandra_session
+    row = session.execute(
+        "SELECT next_run_at FROM analytics_report_schedules_by_tenant "
+        "WHERE tenant_id=%s AND report_id=%s",
+        (tenant_id, rid),
+    ).one()
+    if not row:
+        raise HTTPException(404, "Report schedule not found")
+    now = datetime.now(timezone.utc)
+    due_at = now
+    scheduled = row.next_run_at
+    if scheduled is not None and scheduled.tzinfo is None:
+        scheduled = scheduled.replace(tzinfo=timezone.utc)
+    if scheduled == due_at:
+        due_at = due_at + timedelta(seconds=1)
+    session.execute(
+        "INSERT INTO analytics_report_schedule_due_by_shard "
+        "(shard,next_run_at,report_id,tenant_id,scheduled_for,attempts,trigger_type) "
+        "VALUES (%s,%s,%s,%s,%s,%s,%s)",
+        (
+            tenant_id.int % REPORT_SHARDS, due_at, rid, tenant_id,
+            now, 0, "manual",
+        ),
+    )
+    return {"report_id": report_id, "queued": True, "trigger_type": "manual"}
 
 
 @router.delete("/analytics/report-schedules/{report_id}")
@@ -1153,11 +1192,7 @@ def set_analytics_report_schedule_enabled(
         (enabled,next_run,now,tenant_id,rid),
     )
     if enabled:
-        session.execute(
-            "INSERT INTO analytics_report_schedule_due_by_shard "
-            "(shard,next_run_at,report_id,tenant_id) VALUES (%s,%s,%s,%s)",
-            (tenant_id.int % REPORT_SHARDS,next_run,rid,tenant_id),
-        )
+        _insert_report_due_index(session, tenant_id, rid, next_run)
     return {"report_id": report_id, "enabled": enabled, "next_run_at": next_run.isoformat() if next_run else None}
 
 # Scheduled report execution history and privacy-safe delivery audit.
