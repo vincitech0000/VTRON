@@ -70,6 +70,7 @@ def test_claim_delivery_replay_request_uses_expired_lease_compare_and_set():
         payload_json='{"event_type":"campaign.delivery.webhook.received"}',
         requested_by=actor,
         reason="operator retry",
+        requested_at=now - timedelta(minutes=1),
         worker_id=None,
         lease_token=old_token,
         lease_until=now - timedelta(seconds=1),
@@ -104,7 +105,7 @@ def test_reopen_terminal_event_is_compare_and_set_and_increments_replay_count():
     query, params = session.calls[1]
     assert "IF processed=%s AND terminal=%s" in query
     assert params[2] == 4
-    assert params[6:] == (tenant, dispatch, "event-1", False, True)
+    assert params[4:] == (tenant, dispatch, "event-1", False, True)
 
 
 def test_replay_completion_records_outcome_before_conditional_queue_delete():
