@@ -201,3 +201,14 @@ Supported sections are `summary`, `acknowledgement_sla`, `resolution_sla`, `esca
 Scheduled report definitions now persist `report_config_json`. For an `alert_sla` schedule, `report_config: {"sections":[...]}` saves the selected sections. The existing daily, weekly and monthly scheduler, retry policy, tenant-validated recipients, archive and delivery history are reused. The single report worker reads the stored configuration at execution time so edits apply to the next scheduled run.
 
 For existing installations, apply `database/analytics_alert_management_reports.cql` after `database/analytics_alert_reporting.cql`, then update/restart the API and report worker. Fresh installs receive the schedule configuration column through `database/schema.cql`. Existing schedules default to the complete alert SLA report when their configuration column is null. Historical alerts and audit entries are not backfilled or rewritten.
+
+
+## Report execution history filters and export
+
+Workspace owners can narrow execution history using exact filters:
+
+- `GET /v1/analytics/report-runs?months=3&limit=50&status=failed`
+- Optional `trigger_type=scheduled|manual|retry` and `report_id=<UUID>` filters can be combined.
+- `GET /v1/analytics/export/report-runs.csv?months=3&status=failed&trigger_type=retry`
+
+The history endpoint and CSV export use the same tenant-scoped Cassandra month partitions and bounded row limit. Filters are applied to the bounded result set; they do not cause unbounded scans or arbitrary Cassandra queries. CSV contains execution metadata and normalized error categories only, never recipient email addresses or raw SMTP/provider responses. The export is an owner-only stream and does not create a separate archive artifact.
