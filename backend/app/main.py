@@ -8,6 +8,7 @@ from .resources import router as resources_router
 from .inbox import router as inbox_router
 from .workflows import router as workflows_router
 from .billing import router as billing_router
+from .customer360 import router as customer360_router
 
 cluster = None
 
@@ -38,6 +39,7 @@ app.include_router(auth_router, prefix="/v1")
 app.include_router(inbox_router, prefix="/v1")
 app.include_router(workflows_router, prefix="/v1")
 app.include_router(billing_router, prefix="/v1")
+app.include_router(customer360_router, prefix="/v1")
 app.include_router(resources_router, prefix="/v1")
 
 @app.get("/")
