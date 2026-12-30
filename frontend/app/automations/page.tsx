@@ -37,7 +37,8 @@ export default function AutomationsPage() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState("");
-  const [runs, setRuns] = useState<any[]>([]);\n  const [isOwner, setIsOwner] = useState(false);
+  const [runs, setRuns] = useState<any[]>([]);
+  const [isOwner, setIsOwner] = useState(false);
 
   const headers = useCallback(() => {
     const token = typeof window !== "undefined" ? localStorage.getItem("vytron_token") : null;
