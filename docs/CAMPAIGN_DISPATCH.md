@@ -31,3 +31,24 @@ The next increment will add authenticated webhook verification, provider-event
 deduplication, and a delivery-state transition service. Campaign launch remains
 HTTP 503 until the full worker, provider approval, credential isolation,
 dispatch-time checks and webhook path are implemented.
+
+## Webhook verification and intake primitives
+
+The queue migration also creates campaign_webhook_events_by_shard. Provider
+adapters can use verify_hmac_sha256_webhook() for providers whose documented
+signature scheme is HMAC-SHA256 over timestamp + dot + raw request body. This
+helper enforces a bounded timestamp window and constant-time signature
+comparison. It is not a universal signature format: each provider adapter must
+map the provider's official headers and exact signing algorithm. Unsupported
+signature schemes must fail closed.
+
+After successful provider-specific verification, the adapter may construct a
+VerifiedDeliveryEvent and call reserve_verified_webhook_event(). The verified
+event row and a generic outbox event are appended in one Cassandra conditional
+batch. Repeated provider event IDs do not create another outbox event.
+
+No public webhook route is enabled yet. Tenant/provider secret resolution,
+provider-message-to-dispatch correlation, state transition processing, and
+provider-specific signature adapters are still required before callbacks can
+change delivery status. Never accept a callback based only on its JSON body or
+provider message ID.
