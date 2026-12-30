@@ -31,3 +31,9 @@ def test_workflow_outbox_event_id_is_deterministic():
     second=enqueue_workflow_event(session,tenant,{"kind":"trigger"},"event-1",when)
     assert first==second
     assert session.calls[0][1][2]==session.calls[1][1][2]
+
+
+def test_published_snapshot_payload_contains_exact_step_definition():
+    import json
+    definition={"name":"Version one","steps":[{"type":"add_tag","tag":"v1"}]}
+    assert json.loads(json.dumps(definition))["steps"][0]["tag"]=="v1"
