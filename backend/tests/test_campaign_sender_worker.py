@@ -285,3 +285,42 @@ def test_queue_event_materializes_before_processing(monkeypatch):
     result = worker.process_dispatch_event(Session([]), event, "worker-1")
     assert result == {"status": "sent"}
     assert calls == ["materialize", "process"]
+
+
+def test_mark_dispatch_terminal_records_failed_outcome_analytics(monkeypatch):
+    tenant, campaign_id, dispatch_id = uuid4(), uuid4(), uuid4()
+    session = Session([SimpleNamespace(applied=True), SimpleNamespace(applied=True)])
+    recorded = []
+    monkeypatch.setattr(
+        worker, "record_campaign_delivery_event",
+        lambda *args: recorded.append(args),
+    )
+
+    applied = worker.mark_dispatch_terminal(
+        session, tenant, campaign_id, dispatch_id, 3, "failed",
+        "provider rate limit", datetime(2026, 12, 30, 12, 0, tzinfo=timezone.utc),
+        "email",
+    )
+
+    assert applied is True
+    assert len(recorded) == 1
+    assert recorded[0][0:6] == (
+        session, tenant, campaign_id, dispatch_id, "email", "failed",
+    )
+    assert recorded[0][-1] == "provider rate limit"
+
+
+def test_mark_dispatch_terminal_does_not_record_when_authoritative_lwt_loses(monkeypatch):
+    tenant, campaign_id, dispatch_id = uuid4(), uuid4(), uuid4()
+    session = Session([SimpleNamespace(applied=False), SimpleNamespace(applied=True)])
+    monkeypatch.setattr(
+        worker, "record_campaign_delivery_event",
+        lambda *args: pytest.fail("must not record a transition that did not apply"),
+    )
+
+    applied = worker.mark_dispatch_terminal(
+        session, tenant, campaign_id, dispatch_id, 1, "suppressed",
+        "consent withdrawn", channel="whatsapp",
+    )
+
+    assert applied is False
