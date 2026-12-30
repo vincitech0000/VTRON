@@ -6,6 +6,7 @@ from app.campaign_dispatch import (
     claim_due_dispatch_retries,
     complete_dispatch_retry,
     release_dispatch_retry_claim,
+    renew_dispatch_retry_claim,
 )
 
 
@@ -107,4 +108,28 @@ def test_complete_retry_rejects_an_expired_or_foreign_lease():
         SimpleNamespace(worker_id="other-worker", lease_until=now + timedelta(seconds=30)),
     )
     assert complete_dispatch_retry(session, 4, now, uuid4(), uuid4(), "worker-a", now) is False
+    assert len(session.calls) == 1
+
+
+def test_renew_retry_claim_requires_live_lease_owner():
+    now = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    session = LeaseSession(
+        [], [True],
+        SimpleNamespace(worker_id="worker-a", lease_until=now + timedelta(seconds=10)),
+    )
+    assert renew_dispatch_retry_claim(
+        session, 4, now, uuid4(), uuid4(), "worker-a", now, lease_seconds=120
+    ) is True
+    assert "IF worker_id=%s AND lease_until=%s" in session.calls[1][0]
+
+
+def test_renew_retry_claim_rejects_foreign_worker():
+    now = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    session = LeaseSession(
+        [], [],
+        SimpleNamespace(worker_id="worker-b", lease_until=now + timedelta(seconds=10)),
+    )
+    assert renew_dispatch_retry_claim(
+        session, 4, now, uuid4(), uuid4(), "worker-a", now
+    ) is False
     assert len(session.calls) == 1
