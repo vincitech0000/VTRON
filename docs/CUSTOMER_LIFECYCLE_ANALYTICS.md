@@ -44,7 +44,9 @@ Segment membership is evaluated against the saved tenant segment definitions
 at the time each lifecycle event is recorded. The event stores only matching
 segment IDs. This is an event-time snapshot: later edits to a segment do not
 rewrite older attribution. The API reports up to 50 segments with recorded
-lifecycle events.
+lifecycle events. Segment contact counts represent unique contacts observed
+in at least one recorded funnel stage during the selected range; they are not
+a live count of every contact that currently matches the segment definition.
 
 ## Interpretation and limits
 
