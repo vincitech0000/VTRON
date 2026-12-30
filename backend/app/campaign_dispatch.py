@@ -365,3 +365,144 @@ def reserve_verified_webhook_event(
     )
     result = session.execute(batch).one()
     return bool(getattr(result, "applied", None))
+
+
+# Provider message correlation and retryable delivery-state application.
+DELIVERY_EVENT_STATUS = {
+    "accepted": "sent",
+    "sent": "sent",
+    "delivered": "delivered",
+    "read": "delivered",
+    "failed": "failed",
+    "undelivered": "failed",
+}
+_DELIVERY_RANK = {"queued": 0, "sending": 1, "sent": 2, "failed": 3, "suppressed": 3, "delivered": 4}
+
+
+def register_provider_message(
+    session: Any, tenant_id: UUID, provider: str,
+    provider_message_id: str, dispatch_id: UUID, now: datetime | None = None,
+) -> None:
+    """Persist the provider message correlation after an adapter accepts a send."""
+    if not provider.strip() or not provider_message_id.strip():
+        raise DispatchBlocked("Provider and provider message ID are required")
+    dispatch = session.execute(
+        "SELECT campaign_id FROM campaign_dispatch_by_id WHERE tenant_id=%s AND dispatch_id=%s",
+        (tenant_id, dispatch_id),
+    ).one()
+    if not dispatch:
+        raise DispatchBlocked("Dispatch does not exist in this tenant")
+    session.execute(
+        "INSERT INTO provider_message_dispatch_by_provider "
+        "(tenant_id,provider,provider_message_id,dispatch_id,campaign_id,created_at) "
+        "VALUES (%s,%s,%s,%s,%s,%s)",
+        (tenant_id, provider, provider_message_id, dispatch_id, dispatch.campaign_id,
+         now or datetime.now(timezone.utc)),
+    )
+
+
+def apply_verified_delivery_event(session: Any, payload: dict[str, Any]) -> dict[str, Any]:
+    """Apply a normalized, previously signature-verified provider callback.
+
+    The processing row remains pending until both dispatch projections are
+    updated. A worker crash can therefore replay the same event safely.
+    """
+    try:
+        tenant_id = UUID(str(payload["tenant_id"]))
+        provider = str(payload["provider"])
+        provider_event_id = str(payload["provider_event_id"])
+        provider_message_id = str(payload["provider_message_id"])
+        occurred_at = datetime.fromisoformat(str(payload["occurred_at"]).replace("Z", "+00:00"))
+    except (KeyError, ValueError, TypeError) as exc:
+        raise DispatchBlocked("Malformed verified delivery event") from exc
+    normalized = str(payload.get("delivery_event_type", "")).casefold()
+    target_status = DELIVERY_EVENT_STATUS.get(normalized)
+    if not target_status:
+        raise DispatchBlocked("Unsupported provider delivery event type")
+
+    mapping = session.execute(
+        "SELECT dispatch_id,campaign_id FROM provider_message_dispatch_by_provider "
+        "WHERE tenant_id=%s AND provider=%s AND provider_message_id=%s",
+        (tenant_id, provider, provider_message_id),
+    ).one()
+    if not mapping:
+        raise DispatchBlocked("Provider message is not correlated to a VYTRON dispatch")
+    dispatch_id, campaign_id = mapping.dispatch_id, mapping.campaign_id
+    event_key = (tenant_id, dispatch_id, provider_event_id)
+    existing = session.execute(
+        "SELECT processed FROM campaign_delivery_event_processing_by_dispatch "
+        "WHERE tenant_id=%s AND dispatch_id=%s AND provider_event_id=%s",
+        event_key,
+    ).one()
+    if existing and existing.processed:
+        return {"applied": False, "duplicate": True, "dispatch_id": str(dispatch_id)}
+
+    if not existing:
+        from cassandra import ConsistencyLevel
+        from cassandra.query import BatchStatement, BatchType
+        event_batch = BatchStatement(batch_type=BatchType.LOGGED)
+        event_batch.add(
+            "INSERT INTO campaign_delivery_event_processing_by_dispatch "
+            "(tenant_id,dispatch_id,provider_event_id,provider,event_type,occurred_at,processed) "
+            "VALUES (%s,%s,%s,%s,%s,%s,%s) IF NOT EXISTS",
+            (tenant_id, dispatch_id, provider_event_id, provider, target_status, occurred_at, False),
+        )
+        session.execute(event_batch).one()
+        existing = session.execute(
+            "SELECT processed FROM campaign_delivery_event_processing_by_dispatch "
+            "WHERE tenant_id=%s AND dispatch_id=%s AND provider_event_id=%s",
+            event_key,
+        ).one()
+        if existing and existing.processed:
+            return {"applied": False, "duplicate": True, "dispatch_id": str(dispatch_id)}
+
+    row = session.execute(
+        "SELECT status FROM campaign_dispatch_by_id WHERE tenant_id=%s AND dispatch_id=%s",
+        (tenant_id, dispatch_id),
+    ).one()
+    if not row:
+        raise DispatchBlocked("Correlated dispatch record is missing")
+    current = str(row.status or "queued")
+    next_status = target_status
+    if _DELIVERY_RANK.get(current, -1) > _DELIVERY_RANK[target_status]:
+        next_status = current
+    elif current == "delivered":
+        next_status = "delivered"
+
+    updated_at = datetime.now(timezone.utc)
+    timestamp_column = {
+        "sent": "sent_at",
+        "delivered": "delivered_at",
+        "failed": "failed_at",
+    }.get(next_status)
+    assignments = ["status=%s", "updated_at=%s"]
+    values: list[Any] = [next_status, updated_at]
+    if timestamp_column:
+        assignments.append(f"{timestamp_column}=%s")
+        values.append(occurred_at)
+    if next_status == "failed":
+        assignments.append("last_error=%s")
+        values.append(str(payload.get("raw_payload", {}).get("reason", "Provider reported delivery failure"))[:1000])
+    values.extend([tenant_id, dispatch_id])
+    session.execute(
+        "UPDATE campaign_dispatch_by_id SET " + ",".join(assignments)
+        + " WHERE tenant_id=%s AND dispatch_id=%s",
+        tuple(values),
+    )
+    campaign_values = list(values[:-2]) + [tenant_id, campaign_id, dispatch_id]
+    session.execute(
+        "UPDATE campaign_dispatch_by_campaign SET " + ",".join(assignments)
+        + " WHERE tenant_id=%s AND campaign_id=%s AND dispatch_id=%s",
+        tuple(campaign_values),
+    )
+    session.execute(
+        "UPDATE campaign_delivery_event_processing_by_dispatch SET processed=%s "
+        "WHERE tenant_id=%s AND dispatch_id=%s AND provider_event_id=%s",
+        (True, tenant_id, dispatch_id, provider_event_id),
+    )
+    return {
+        "applied": True,
+        "duplicate": False,
+        "dispatch_id": str(dispatch_id),
+        "status": next_status,
+    }
