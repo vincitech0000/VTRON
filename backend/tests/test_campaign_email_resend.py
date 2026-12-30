@@ -181,3 +181,103 @@ def test_tenant_resend_adapter_rejects_disabled_or_mismatched_provider():
     )
     with pytest.raises(DispatchBlocked, match="not Resend"):
         create_tenant_resend_email_adapter(ConfigSession(wrong), tenant, Resolver("{}"))
+
+
+import base64
+import hashlib
+import hmac
+import time
+
+
+def _svix_headers(secret, body, event_id="evt_test_123", timestamp=None):
+    timestamp = int(time.time()) if timestamp is None else int(timestamp)
+    secret_bytes = base64.b64decode(secret[len("whsec_"):])
+    signed = f"{event_id}.{timestamp}.".encode("utf-8") + body
+    signature = base64.b64encode(
+        hmac.new(secret_bytes, signed, hashlib.sha256).digest()
+    ).decode("ascii")
+    return {
+        "Svix-Id": event_id,
+        "Svix-Timestamp": str(timestamp),
+        "Svix-Signature": f"v1,{signature}",
+    }
+
+
+def test_resend_webhook_verifies_raw_body_and_normalizes_delivery_event():
+    secret = "whsec_" + base64.b64encode(b"tenant signing secret").decode("ascii")
+    body = json.dumps({
+        "type": "email.delivered",
+        "created_at": "2026-12-30T04:00:00.000Z",
+        "data": {"email_id": "re_message_123", "to": ["customer@example.com"]},
+    }, separators=(",", ":")).encode("utf-8")
+    adapter = ResendEmailAdapter({
+        "api_key": "re_test_key",
+        "from_email": "hello@example.test",
+        "webhook_secret": secret,
+    })
+    event = adapter.verify_webhook(_svix_headers(secret, body), body)
+    assert event.provider_event_id == "evt_test_123"
+    assert event.provider_message_id == "re_message_123"
+    assert event.event_type == "email.delivered"
+    assert event.occurred_at == datetime(2026, 12, 30, 4, 0, tzinfo=timezone.utc)
+    assert event.raw_payload["type"] == "email.delivered"
+
+
+def test_resend_webhook_rejects_tampered_raw_body():
+    secret = "whsec_" + base64.b64encode(b"tenant signing secret").decode("ascii")
+    body = b'{"type":"email.delivered","data":{"email_id":"re_123"}}'
+    headers = _svix_headers(secret, body)
+    adapter = ResendEmailAdapter({
+        "api_key": "re_test_key", "from_email": "hello@example.test",
+        "webhook_secret": secret,
+    })
+    with pytest.raises(DispatchBlocked, match="signature verification failed"):
+        adapter.verify_webhook(headers, body + b" ")
+
+
+def test_resend_webhook_rejects_stale_svix_timestamp():
+    secret = "whsec_" + base64.b64encode(b"tenant signing secret").decode("ascii")
+    body = b'{"type":"email.delivered","created_at":"2026-12-30T04:00:00Z","data":{"email_id":"re_123"}}'
+    headers = _svix_headers(secret, body, timestamp=int(time.time()) - 3600)
+    adapter = ResendEmailAdapter({
+        "api_key": "re_test_key", "from_email": "hello@example.test",
+        "webhook_secret": secret,
+    })
+    with pytest.raises(DispatchBlocked, match="signature verification failed"):
+        adapter.verify_webhook(headers, body)
+
+
+def test_resend_webhook_ignores_valid_unsupported_event():
+    secret = "whsec_" + base64.b64encode(b"tenant signing secret").decode("ascii")
+    body = json.dumps({
+        "type": "domain.created", "created_at": "2026-12-30T04:00:00Z", "data": {},
+    }).encode()
+    adapter = ResendEmailAdapter({
+        "api_key": "re_test_key", "from_email": "hello@example.test",
+        "webhook_secret": secret,
+    })
+    assert adapter.verify_webhook(_svix_headers(secret, body), body) is None
+
+
+def test_resend_webhook_requires_tenant_signing_secret():
+    adapter = ResendEmailAdapter({
+        "api_key": "re_test_key", "from_email": "hello@example.test",
+    })
+    with pytest.raises(DispatchBlocked, match="signing secret"):
+        adapter.verify_webhook({}, b'{"type":"email.delivered"}')
+
+
+def test_tenant_resend_builder_preserves_webhook_secret():
+    tenant = uuid4()
+    secret = "whsec_" + base64.b64encode(b"tenant signing secret").decode("ascii")
+    row = SimpleNamespace(
+        provider="resend", credential_ref=f"env://{tenant}/RESEND_CONFIG",
+        enabled=True, updated_at=datetime.now(timezone.utc),
+    )
+    resolver = Resolver(json.dumps({
+        "api_key": "re_tenant_key",
+        "from_email": "hello@example.test",
+        "webhook_secret": secret,
+    }))
+    adapter = create_tenant_resend_email_adapter(ConfigSession(row), tenant, resolver)
+    assert adapter.webhook_secret == secret
