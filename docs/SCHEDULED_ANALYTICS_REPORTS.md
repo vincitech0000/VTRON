@@ -62,3 +62,16 @@ Run one worker replica per environment. Delivery retries use exponential backoff
 For existing installations, apply `database/scheduled_analytics_reports.cql`. Fresh installations receive the same tables through `database/schema.cql`.
 
 No migration or deployment is run by this repository change. Configure SMTP and apply the migration before enabling schedules.
+
+## Run history and delivery audit
+
+Owners can inspect durable execution attempts and the append-only delivery event trail:
+
+- `GET /v1/analytics/report-runs?months=3&limit=50`
+- `GET /v1/analytics/report-delivery-audit?months=3&limit=100`
+
+Both endpoints are owner-only and tenant-scoped. `months` is limited to 1–12 and `limit` to 1–200. Cassandra partitions are keyed by tenant and UTC month, so reads remain bounded. The UI displays report period, start/completion status, attempt number, recipient count and a normalized error category.
+
+The worker writes a run row when an attempt starts, then updates it on success or failure. The audit trail records `run_started`, `delivery_succeeded`, and `delivery_failed` events. Error values are safe categories such as `smtp_configuration`, `recipient_resolution`, `report_generation`, `smtp_delivery`, and `smtp_connection`; raw SMTP/provider responses and recipient email addresses are not stored. Recipient count is metadata only.
+
+For existing installations, apply `database/analytics_report_history.cql` after `database/scheduled_analytics_reports.cql`. Fresh installations receive both tables in `database/schema.cql`. Existing history is not backfilled: records begin when the new worker version and migration are deployed. The audit tables do not store PDF attachments; a failed or completed run records metadata only.
