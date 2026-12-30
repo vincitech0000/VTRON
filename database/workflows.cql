@@ -25,3 +25,10 @@ CREATE TABLE IF NOT EXISTS vytron.workflow_trigger_runs_by_event (
   status text, created_at timestamp,
   PRIMARY KEY ((tenant_id, event_id), workflow_id)
 );
+
+
+-- Cassandra outbox is the durable bridge between domain writes and Kafka.
+CREATE TABLE IF NOT EXISTS vytron.workflow_outbox_by_shard (
+  shard int, created_at timestamp, event_id uuid, payload_json text,
+  PRIMARY KEY ((shard), created_at, event_id)
+) WITH CLUSTERING ORDER BY (created_at ASC);
