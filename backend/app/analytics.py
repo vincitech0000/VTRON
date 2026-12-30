@@ -1340,7 +1340,7 @@ def _validated_custom_chart(body):
         raise HTTPException(422, "name must contain 1–60 characters")
     if not isinstance(metric, str) or metric not in METRICS:
         raise HTTPException(422, "metric must be one of the supported workspace analytics metrics")
-    if chart_type not in CUSTOM_CHART_TYPES:
+    if not isinstance(chart_type, str) or chart_type not in CUSTOM_CHART_TYPES:
         raise HTTPException(422, "chart_type must be bar, line or pie")
     if isinstance(days, bool) or not isinstance(days, int) or days not in CUSTOM_CHART_RANGES:
         raise HTTPException(422, "days must be 7, 14, 30 or 90")
@@ -1560,7 +1560,10 @@ def list_shared_analytics_reports(
         "expires_at": row.expires_at.isoformat() if row.expires_at else None,
         "revoked": bool(row.revoked),
         "created_by": str(row.created_by) if row.created_by else None,
-        "expired": bool(row.expires_at and row.expires_at <= datetime.now(timezone.utc)),
+        "expired": bool(row.expires_at and (
+            row.expires_at.replace(tzinfo=timezone.utc) if row.expires_at.tzinfo is None
+            else row.expires_at
+        ) <= datetime.now(timezone.utc)),
     } for row in rows]}
 
 
