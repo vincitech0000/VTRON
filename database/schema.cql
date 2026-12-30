@@ -260,3 +260,9 @@ CREATE TABLE IF NOT EXISTS vytron.campaign_provider_idempotency_windows_by_dispa
   first_attempt_at timestamp, window_seconds int,
   PRIMARY KEY ((tenant_id, dispatch_id))
 );
+
+
+-- Owner-managed analytics dashboard layout.
+CREATE TABLE IF NOT EXISTS vytron.analytics_dashboard_preferences_by_tenant (
+  tenant_id uuid PRIMARY KEY, widgets_json text, updated_by uuid, updated_at timestamp
+);
