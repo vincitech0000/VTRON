@@ -325,6 +325,11 @@ def campaign_delivery_operations(
                 "last_error": last_error,
                 "lease_owner": getattr(claim, "worker_id", None) if active_until else None,
                 "lease_until": active_until.isoformat() if active_until else None,
+                "retry_after": (
+                    active_until.isoformat()
+                    if active_until and claim and not getattr(claim, "worker_id", None)
+                    else None
+                ),
             })
     items.sort(
         key=lambda item: item["occurred_at"] or "",
