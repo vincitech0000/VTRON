@@ -118,10 +118,17 @@ def _execute_action(session, tenant_id, run_id, step_key, step, payload, actor_i
         if not member:
             raise ValueError("Notification recipient is not in this tenant")
         notification_id = stable_id(run_id, step_key)
+        title=str(step.get("title") or "Workflow notification")[:160]
+        body=str(step.get("message") or "A workflow step completed")[:2000]
         session.execute(
             "INSERT INTO notifications_by_tenant (tenant_id,user_id,created_at,notification_id,title,body,read_at) "
             "VALUES (%s,%s,%s,%s,%s,%s,%s)",
-            (tenant_id,user_id,stable_time,notification_id,str(step.get("title") or "Workflow notification")[:160],str(step.get("message") or "A workflow step completed")[:2000],None),
+            (tenant_id,user_id,stable_time,notification_id,title,body,None),
+        )
+        session.execute(
+            "INSERT INTO notifications_by_id (tenant_id,user_id,notification_id,created_at,title,body,read_at) "
+            "VALUES (%s,%s,%s,%s,%s,%s,%s)",
+            (tenant_id,user_id,notification_id,stable_time,title,body,None),
         )
         return
     raise ValueError(f"Unsupported workflow action: {kind}")
