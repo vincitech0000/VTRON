@@ -146,3 +146,14 @@ Do not switch production OTP traffic until DNS, static IP, PTR, port 25, TLS, SP
 The owner-only provisioning API and tenant mapping implementation are documented in [STALWART_MAIL_ADMIN.md](STALWART_MAIL_ADMIN.md). The backend now uses current JMAP management objects, not the removed legacy REST configuration API. Existing installations must apply `database/stalwart_mail_admin.cql`; fresh installs receive the tables from `database/schema.cql`.
 
 Configure `STALWART_API_URL` and `STALWART_API_TOKEN` on the API container. The API URL must be HTTPS with a trusted certificate. The token must belong to a dedicated service account. Domain/account creation requires the matching `sysDomain*` and `sysAccount*` privileges, and Stalwart requires the caller to hold all permissions of accounts it creates or modifies. A limited key containing only `sysAccountCreate` may therefore fail for ordinary User accounts; use a dedicated provisioning principal with appropriate User permissions and a permission-scoped/inherited key, then verify the exact operation set against a staging server. Never use a frontend-visible tenant token as the management credential.
+
+
+## Applying the VYTRON schema on an existing Docker install
+
+After pulling the latest repository, run the schema-init job against your running Cassandra service:
+
+```powershell
+docker compose run --rm schema-init
+```
+
+The Stalwart domain and mailbox mapping definitions are included in `database/schema.cql`; the separate `database/stalwart_mail_admin.cql` file is provided for operators who prefer to apply that migration independently. Take a verified backup before changes. See [STALWART_MAIL_ADMIN.md](STALWART_MAIL_ADMIN.md) for mailbox management and [VYTRON_MAIL_CLIENT.md](VYTRON_MAIL_CLIENT.md) for the webmail client.
