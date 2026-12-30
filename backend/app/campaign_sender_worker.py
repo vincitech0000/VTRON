@@ -20,6 +20,8 @@ from kafka.structs import OffsetAndMetadata, TopicPartition
 
 from app.campaign_dispatch import (
     DispatchBlocked,
+    SUPPORTED_CHANNELS,
+    recipient_idempotency_key,
     claim_due_dispatch_retries,
     complete_dispatch_retry,
     release_dispatch_retry_claim,
@@ -184,6 +186,72 @@ def process_queued_dispatch(
         release_dispatch_send_claim(session, claim)
 
 
+def materialize_dispatch_projections(session, event: dict) -> bool:
+    """Repair ledger projections from the durable reservation event.
+
+    reserve_dispatch() appends the idempotency/outbox LWT before writing the
+    tenant query projections. If the process exits between those operations,
+    this consumer can safely recreate the projections with IF NOT EXISTS.
+    """
+    if not isinstance(event, dict) or event.get("event_type") != "campaign.dispatch.queued":
+        return False
+    try:
+        tenant_id = UUID(str(event["tenant_id"]))
+        campaign_id = UUID(str(event["campaign_id"]))
+        dispatch_id = UUID(str(event["dispatch_id"]))
+        contact_id = UUID(str(event["contact_id"]))
+        channel = str(event["channel"]).casefold()
+        created_at_raw = str(event["created_at"])
+        created_at = datetime.fromisoformat(created_at_raw.replace("Z", "+00:00"))
+        idempotency_key = str(event["idempotency_key"])
+    except (KeyError, TypeError, ValueError):
+        return False
+    if channel not in SUPPORTED_CHANNELS:
+        return False
+    expected_key = recipient_idempotency_key(
+        tenant_id, campaign_id, contact_id, channel
+    )
+    if idempotency_key != expected_key:
+        return False
+    if created_at.tzinfo is None:
+        created_at = created_at.replace(tzinfo=timezone.utc)
+    else:
+        created_at = created_at.astimezone(timezone.utc)
+
+    campaign = session.execute(
+        "SELECT channel FROM campaigns_by_tenant "
+        "WHERE tenant_id=%s AND campaign_id=%s",
+        (tenant_id, campaign_id),
+    ).one()
+    if not campaign or str(campaign.channel).casefold() != channel:
+        return False
+
+    values = (
+        tenant_id, campaign_id, dispatch_id, contact_id, channel, idempotency_key,
+        "queued", 0, None, None, None, created_at, created_at,
+        None, None, None, None,
+    )
+    session.execute(
+        "INSERT INTO campaign_dispatch_by_campaign "
+        "(tenant_id,campaign_id,dispatch_id,contact_id,channel,idempotency_key,status,attempt_count,"
+        "provider,provider_message_id,last_error,queued_at,updated_at,sent_at,delivered_at,failed_at,suppressed_at) "
+        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) IF NOT EXISTS",
+        values,
+    )
+    session.execute(
+        "INSERT INTO campaign_dispatch_by_id "
+        "(tenant_id,dispatch_id,campaign_id,contact_id,channel,idempotency_key,status,attempt_count,"
+        "provider,provider_message_id,last_error,queued_at,updated_at,sent_at,delivered_at,failed_at,suppressed_at) "
+        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) IF NOT EXISTS",
+        (
+            tenant_id, dispatch_id, campaign_id, contact_id, channel, idempotency_key,
+            "queued", 0, None, None, None, created_at, created_at,
+            None, None, None, None,
+        ),
+    )
+    return True
+
+
 def process_dispatch_event(
     session,
     event: dict,
@@ -191,7 +259,7 @@ def process_dispatch_event(
     adapter_factory=create_tenant_adapter,
     now: datetime | None = None,
 ) -> dict:
-    """Handle only canonical queued-dispatch events from the shared topic."""
+    """Handle canonical queued-dispatch events from the shared topic."""
     if not isinstance(event, dict) or event.get("event_type") != "campaign.dispatch.queued":
         return {"ignored": True}
     try:
@@ -199,6 +267,8 @@ def process_dispatch_event(
         dispatch_id = UUID(str(event["dispatch_id"]))
     except (KeyError, TypeError, ValueError):
         return {"ignored": True, "reason": "invalid_dispatch_event"}
+    if not materialize_dispatch_projections(session, event):
+        return {"ignored": True, "reason": "invalid_or_unmaterializable_dispatch"}
     return process_queued_dispatch(
         session, tenant_id, dispatch_id, worker_id, adapter_factory, now
     )
