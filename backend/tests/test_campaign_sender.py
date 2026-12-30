@@ -122,3 +122,115 @@ def test_sender_refuses_adapter_provider_mismatch():
 
     with pytest.raises(DispatchBlocked, match="does not match"):
         send_prepared_campaign_dispatch(prepared, Adapter())
+
+
+from datetime import datetime, timezone
+from app.campaign_dispatch import ProviderSendResult
+from app.campaign_send_claims import DispatchSendClaim
+from app import campaign_sender
+
+
+def _send_claim(tenant, dispatch):
+    return DispatchSendClaim(
+        shard=campaign_sender.dispatch_send_shard(tenant, dispatch),
+        tenant_id=tenant,
+        dispatch_id=dispatch,
+        worker_id="sender-worker",
+        lease_token=uuid4(),
+        lease_until=datetime(2026, 12, 30, 12, 2, tzinfo=timezone.utc),
+        claimed_at=datetime(2026, 12, 30, 12, 0, tzinfo=timezone.utc),
+    )
+
+
+def test_claimed_sender_rechecks_lease_preflight_and_records_provider_acceptance(monkeypatch):
+    tenant, campaign_id, dispatch_id, contact_id = (uuid4() for _ in range(4))
+    request = campaign_sender.ProviderSendRequest(
+        tenant_id=tenant, campaign_id=campaign_id, dispatch_id=dispatch_id,
+        contact_id=contact_id, channel="email", template_id=uuid4(),
+        recipient="customer@example.com", variables={"subject": "Hello", "body": "Welcome"},
+    )
+    prepared = campaign_sender.PreparedCampaignDispatch(request, "resend", 1)
+    claim = _send_claim(tenant, dispatch_id)
+    verifies = []
+    registered = []
+    sent = ProviderSendResult("re-message-1", datetime(2026, 12, 30, 12, 1, tzinfo=timezone.utc))
+
+    monkeypatch.setattr(campaign_sender, "verify_dispatch_send_claim",
+                        lambda *args, **kwargs: verifies.append(True) or True)
+    monkeypatch.setattr(campaign_sender, "prepare_campaign_dispatch_attempt",
+                        lambda *args, **kwargs: prepared)
+    monkeypatch.setattr(campaign_sender, "send_prepared_campaign_dispatch",
+                        lambda actual, adapter: sent)
+    monkeypatch.setattr(campaign_sender, "register_provider_message",
+                        lambda *args: registered.append(args))
+
+    class Session:
+        def __init__(self):
+            self.calls = []
+            self.rows = iter([SimpleNamespace(applied=True), SimpleNamespace(applied=True)])
+
+        def execute(self, query, params=None):
+            self.calls.append((query, params))
+            return SimpleNamespace(one=lambda: next(self.rows, None))
+
+    session = Session()
+    result = campaign_sender.send_claimed_campaign_dispatch(
+        session, tenant, dispatch_id, claim, object(),
+        now=datetime(2026, 12, 30, 12, 0, tzinfo=timezone.utc),
+    )
+    assert result == sent
+    assert len(verifies) == 2
+    assert len(registered) == 1
+    assert "campaign_dispatch_by_id" in session.calls[0][0]
+    assert "campaign_dispatch_by_campaign" in session.calls[1][0]
+    assert session.calls[0][1][0] == "sent"
+
+
+def test_claimed_sender_rejects_a_claim_for_another_tenant_or_dispatch():
+    tenant, dispatch_id = uuid4(), uuid4()
+    wrong_claim = _send_claim(uuid4(), dispatch_id)
+    session = Session([])
+    with pytest.raises(DispatchBlocked, match="does not match"):
+        campaign_sender.send_claimed_campaign_dispatch(
+            session, tenant, dispatch_id, wrong_claim, object()
+        )
+    assert session.calls == []
+
+
+def test_claimed_sender_stops_when_lease_is_not_live(monkeypatch):
+    tenant, dispatch_id = uuid4(), uuid4()
+    claim = _send_claim(tenant, dispatch_id)
+    monkeypatch.setattr(campaign_sender, "verify_dispatch_send_claim", lambda *a, **k: False)
+    monkeypatch.setattr(campaign_sender, "prepare_campaign_dispatch_attempt",
+                        lambda *a, **k: pytest.fail("preflight must not run"))
+    session = Session([])
+    with pytest.raises(DispatchBlocked, match="expired"):
+        campaign_sender.send_claimed_campaign_dispatch(
+            session, tenant, dispatch_id, claim, object()
+        )
+    assert session.calls == []
+
+
+def test_claimed_sender_rejects_provider_result_without_contract_type(monkeypatch):
+    tenant, dispatch_id = uuid4(), uuid4()
+    claim = _send_claim(tenant, dispatch_id)
+    prepared = campaign_sender.PreparedCampaignDispatch(
+        campaign_sender.ProviderSendRequest(
+            tenant_id=tenant, campaign_id=uuid4(), dispatch_id=dispatch_id,
+            contact_id=uuid4(), channel="email", template_id=uuid4(),
+            recipient="customer@example.com", variables={"subject": "Hello", "body": "Welcome"},
+        ),
+        "resend", 1,
+    )
+    monkeypatch.setattr(campaign_sender, "verify_dispatch_send_claim", lambda *a, **k: True)
+    monkeypatch.setattr(campaign_sender, "prepare_campaign_dispatch_attempt",
+                        lambda *a, **k: prepared)
+    monkeypatch.setattr(campaign_sender, "send_prepared_campaign_dispatch",
+                        lambda *a, **k: {"provider_message_id": "not-a-contract-result"})
+    monkeypatch.setattr(campaign_sender, "register_provider_message",
+                        lambda *a: pytest.fail("invalid result must not be persisted"))
+    session = Session([])
+    with pytest.raises(DispatchBlocked, match="invalid send result"):
+        campaign_sender.send_claimed_campaign_dispatch(
+            session, tenant, dispatch_id, claim, object()
+        )
