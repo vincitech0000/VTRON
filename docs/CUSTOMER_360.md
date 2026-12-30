@@ -40,10 +40,31 @@ If Cassandra authentication is not enabled, omit `-u` and `-p`. Run this from a 
 - Creating a contact writes its first timeline event.
 - Creating/updating/deleting a deal or linked task maintains its contact index. Tasks accept an optional `contact_id`.
 - Creating a linked conversation, changing its status/priority/assignee, and adding messages/notes updates the conversation index and activity timeline.
-- Existing contacts and related records are not automatically backfilled. Existing deals are visible after they are updated or re-saved with their contact link; existing tasks need an explicit `contact_id` and an update/re-save. Existing conversations need to be linked to the contact and re-saved or re-created through the inbox API.
+- Existing data can be indexed with the tenant-scoped backfill script. It is idempotent for the three materialized card tables and does not fabricate historical activity events. Existing tasks without `contact_id` remain unlinked until an operator associates them.
 
-Cassandra does not provide a multi-table transaction for these writes. The API currently writes the canonical row and its materialized index sequentially; production hardening should move index maintenance to an idempotent outbox/Kafka consumer with reconciliation before high-volume use.
+Cassandra does not provide a multi-table transaction for these writes. The API currently writes the canonical row and its materialized index sequentially. Use the backfill script for initial/repeated reconciliation; an idempotent outbox/Kafka consumer remains required before high-volume production use.
 
 ## Current scope
 
 This release provides a read-oriented profile view and a contacts directory/profile UI at `/app/contacts` and `/app/contacts/{contact_id}`. It does not dispatch WhatsApp/Telegram messages, merge duplicate contacts, or create deals/tasks from this screen. Provider delivery remains governed by the existing inbox adapter status.
+
+## Existing-data backfill
+
+Run from a host with network access to Cassandra after applying the migration. The script requires an explicit tenant UUID to prevent accidental cluster-wide scans.
+
+First preview the number of eligible records:
+
+```bash
+export CASSANDRA_HOSTS=127.0.0.1
+export CASSANDRA_PORT=9042
+export CASSANDRA_KEYSPACE=vytron
+python backend/scripts/backfill_customer360.py --tenant-id <TENANT_UUID> --dry-run
+```
+
+Then apply the idempotent upserts:
+
+```bash
+python backend/scripts/backfill_customer360.py --tenant-id <TENANT_UUID>
+```
+
+For authenticated Cassandra, also set `CASSANDRA_USERNAME` and `CASSANDRA_PASSWORD`. Repeat once per tenant. The script indexes linked deals, linked tasks and linked conversations; it skips records without a contact association. It does not delete canonical data or invent historical activity.
