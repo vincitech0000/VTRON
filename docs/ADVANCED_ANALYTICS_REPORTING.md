@@ -73,6 +73,7 @@ For existing installations, apply these migrations in order:
 4. `database/advanced_analytics_dashboards.cql`
 5. `database/analytics_alerts.cql`
 6. `database/analytics_alert_lifecycle.cql`
+7. `database/analytics_alert_reporting.cql`
 
 Fresh installations receive the complete table definitions through `database/schema.cql`. This repository change does not run production migrations or deploy services. The worker must be updated and restarted before its heartbeat will appear; existing saved reports and downloads are not backfilled into shared links.
 
@@ -124,3 +125,22 @@ Acknowledgement and resolution cancel a pending escalation. Resolution can be pe
 The report worker drains the durable, sharded escalation due index on each poll. One worker replica per environment remains required, consistent with the existing report queue and alert cooldown design. A queued escalation is removed after successful notification or when the event is no longer open; transient persistence/notification failures leave it for a later poll. This is a single escalation stage, not a multi-level on-call rotation.
 
 For existing installations, apply `database/analytics_alert_lifecycle.cql` after `database/analytics_alerts.cql`, then update/restart the API and the single analytics report worker. Fresh installs receive these columns and tables through `database/schema.cql`. No production migration or deployment is performed by this repository change.
+
+## Alert analytics, SLA performance and audit reporting
+
+Alert rules now set acknowledgement and resolution SLA targets in seconds (`ack_sla_seconds` and `resolution_sla_seconds`); both accept 60 seconds through 7 days. Defaults are 900 seconds to acknowledge and 3,600 seconds to resolve. Each new alert stores a snapshot of its rule's targets, so later rule edits do not rewrite historical SLA commitments.
+
+Owner-only analytics endpoint:
+
+- `GET /v1/analytics/alert-analytics?days=30` (7–90 days)
+
+The response includes alert totals and status/type breakdowns, daily activity, acknowledgement and resolution SLA compliance, breached and still-pending targets, average/p50/p90 completion times, and escalation volume. Escalation metrics include scheduled, sent, cancelled, still pending, overdue and dispatch delay percentiles. The monthly read is bounded to 200 events per month partition (at most four partitions for a 90-day window); `scan_truncated` is true when a monthly sample reaches its cap. Compliance percentages exclude alerts that remain inside their SLA window; open alerts beyond their target count as breaches. Historical events created before this migration have no SLA snapshots and are reported as not configured.
+
+Append-only audit endpoints:
+
+- `GET /v1/analytics/alert-audit?months=1&limit=100` for workspace alert/rule activity.
+- `GET /v1/analytics/alerts/{event_id}/audit` for an event timeline.
+
+The audit captures alert creation, acknowledgement, resolution, escalation dispatch and rule creation/update/deletion. Each entry records action, actor when known, timestamp, resulting status and minimal structured details. It deliberately excludes recipient email addresses, SMTP configuration and provider error text. Event-level audit history is partitioned by tenant and event; workspace reporting is partitioned by tenant and month. Only events created after this migration receive a creation entry; prior audit history is not backfilled.
+
+For existing installations, apply `database/analytics_alert_reporting.cql` after `database/analytics_alert_lifecycle.cql`, then update/restart the API. The analytics report worker does not need a schema-specific code change for these metrics; its existing escalation loop writes the new audit entries. Fresh installations receive the complete schema from `database/schema.cql`. This repository change does not apply migrations or deploy services.
