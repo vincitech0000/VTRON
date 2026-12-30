@@ -194,6 +194,9 @@ def seal(value):
     return cipher().encrypt(json.dumps(value,separators=(",",":")).encode()).decode()
 
 
+_seal = seal
+
+
 def open_cookie(value):
     try: return json.loads(cipher().decrypt(value.encode(), ttl=SESSION_TTL).decode())
     except InvalidToken as exc: raise HTTPException(401,"Mailbox session expired; sign in again") from exc
