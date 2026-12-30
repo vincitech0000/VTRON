@@ -13,7 +13,7 @@ Multi-tenant customer engagement platform. Cassandra is the operational source o
 - Outbound message records are explicitly marked `not_dispatched` until an authorized channel provider adapter is configured; no fake delivery success.
 - Owner-only audit feed and role checks on privileged operations.
 - Owner-managed UPI QR payments: upload/replace a PNG, JPEG or WebP QR (2 MB max), configure UPI ID/payee/instructions, collect payment references, and manually verify or reject submissions.
-- Existing frontend remains an initial dashboard shell and is not yet fully connected to these APIs.
+- Existing frontend dashboard shell plus a visual workflow builder at `/app/automations` (trigger selection, action-step editing, draft save, publish/unpublish, manual run requests and run-history view). Workflow execution still requires a worker; queued runs are not completed runs.
 
 ## Local development
 1. Copy `.env.example` to `.env`; generate two independent random secrets (at least 32 characters each).
@@ -35,4 +35,4 @@ UPI payment API: Owner `PUT/GET/DELETE /v1/billing/upi/settings`, authenticated 
 Inbox API: `GET/POST /v1/inbox/conversations`, `GET/PATCH /v1/inbox/conversations/{id}`, `GET/POST /v1/inbox/conversations/{id}/messages`. Conversation list queries use a `bucket=YYYY-MM` month and optional `status` filter. Message history is partitioned by tenant and conversation. Provider delivery, inbound webhooks and attachments are not yet connected.
 
 ## Not production-certified / remaining
-Frontend integration, inbox and message persistence, channel provider callbacks, campaign dispatch/workers, rate limiting, refresh/revocation, invitations and full RBAC, schema migrations, Kafka, Redis, MinIO, observability, backups/restore drills, TLS and production Cassandra NetworkTopologyStrategy remain. Meta/Telegram/email provider credentials and approvals are external prerequisites. Dev Compose uses SimpleStrategy/RF=1; never expose it publicly or use it for production records.
+Full frontend integration for inbox, contacts, deals, campaigns and settings; visual workflow UI is present but its Kafka-backed execution worker (actions, waits, branches, retries and idempotency) remains; channel provider callbacks, campaign dispatch/workers, rate limiting, refresh/revocation, invitations and full RBAC, schema migrations, Kafka, Redis, MinIO, observability, backups/restore drills, TLS and production Cassandra NetworkTopologyStrategy remain. Meta/Telegram/email provider credentials and approvals are external prerequisites. Dev Compose uses SimpleStrategy/RF=1; never expose it publicly or use it for production records.
