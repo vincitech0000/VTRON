@@ -35,14 +35,14 @@ Default host mappings are SMTP 25, authenticated SMTP submission 465, IMAPS 993,
 6. Create a dedicated low-privilege SMTP service account (for example `otp@your-domain`) and set its credential in the VYTRON environment. Do not use the Stalwart administrator account for application SMTP.
 7. Restart Stalwart after completing bootstrap. Confirm SMTP submission and mailbox access before enabling production OTP delivery.
 
-The Stalwart service is optional in Compose; the API does not wait for it at startup. Configure `SMTP_HOST=stalwart` only when the API shares the Compose network with the running Stalwart service. For an external Stalwart host, use its private DNS name or private IP and enforce TLS.
+The Stalwart service is optional in Compose; the API does not wait for it at startup. Configure `SMTP_HOST=mail.your-domain.example` only when the API shares the Compose network with the running Stalwart service. For an external Stalwart host, use its private DNS name or private IP and enforce TLS.
 
 ## VYTRON SMTP environment
 
 For the bundled Stalwart service, the example configuration uses implicit TLS on port 465:
 
 ```dotenv
-SMTP_HOST=stalwart
+SMTP_HOST=mail.your-domain.example
 SMTP_PORT=465
 SMTP_USERNAME=otp@your-domain.example
 SMTP_PASSWORD=<secret-from-your-secret-manager>
