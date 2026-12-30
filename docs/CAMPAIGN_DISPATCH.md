@@ -1,48 +1,33 @@
-# Campaign dispatch foundation
+# Campaign dispatch queue and provider contract
 
-The provider-neutral dispatch foundation adds a durable Cassandra data model and
-safety primitives. It does **not** send messages and does not enable the campaign
-launch endpoint.
+This increment adds the first durable queue reservation primitive. It does not
+activate sending.
 
-## Cassandra migration
+## Existing installations
 
-For an existing installation, apply:
+Apply the expanded migration after the original campaign dispatch migration:
 
 ```sh
-cqlsh <cassandra-host> 9042 -f database/campaign_dispatch.cql
+cqlsh <cassandra-host> 9042 -f database/campaign_dispatch_queue.cql
 ```
 
-Fresh installs receive the same tables from `database/schema.cql`.
+The idempotency reservation and outbox append use one Cassandra conditional
+batch. Both tables share the same deterministic shard partition. The LWT
+ensures only the first request for a tenant/campaign/contact/channel key
+appends an outbox event; duplicate requests receive the original dispatch ID.
 
-## Safety contract
+The outbox is a durable handoff, not proof of delivery. A consumer and
+reconciliation process must materialize dispatch ledger rows and publish
+Kafka events. No worker is enabled by this change.
 
-- Every recipient is checked against the current consent row for the selected
-  channel immediately before dispatch preparation. Missing, denied, withdrawn,
-  and unknown consent are ineligible.
-- Consent is channel-specific; consent for email never authorizes WhatsApp,
-  Telegram, or SMS.
-- Campaign content must reference a tenant-owned template whose channel matches
-  the campaign and whose status is exactly `approved`.
-- The idempotency key is deterministic for tenant + campaign + contact + channel.
-- Provider configuration is disabled by default. Enabling it requires an
-  explicit channel enable flag, provider name, and secret reference. Secret
-  values must be supplied by the deployment secret manager and never committed.
-- No provider adapter, signed webhook receiver, or delivery worker is enabled
-  by this foundation. The campaign launch endpoint remains fail-closed (HTTP
-  503) until those pieces and operational controls are implemented.
+## Provider contract
 
-## Planned dispatch state machine
+CampaignProviderAdapter defines send() and verify_webhook(). Adapters must be
+registered explicitly at application startup. Configuration alone cannot
+activate a provider: the matching adapter must also be installed. There are
+no production adapters registered in this increment.
 
-`queued -> sending -> sent -> delivered`
-
-Terminal/alternate outcomes: `failed`, `suppressed`. Provider callbacks must
-be authenticated and deduplicated before they can update delivery state.
-A webhook must not be trusted merely because it contains a provider message ID.
-
-## Next implementation steps
-
-1. Add atomic/LWT idempotency reservation and a Cassandra outbox writer.
-2. Add provider adapters with separate credential scopes per tenant/provider.
-3. Add signed webhook verification and provider-event deduplication.
-4. Add a worker with bounded retries, leases, pause/cancel checks, and DLQ.
-5. Only then enable launch behind explicit tenant and provider approval checks.
+The next increment will add authenticated webhook verification, provider-event
+deduplication, and a delivery-state transition service. Campaign launch remains
+HTTP 503 until the full worker, provider approval, credential isolation,
+dispatch-time checks and webhook path are implemented.
