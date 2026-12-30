@@ -103,6 +103,7 @@ def test_report_download_history_is_tenant_scoped_and_bounded():
     )
     assert result["items"][0]["file_size_bytes"] == 1234
     assert result["items"][0]["report_type"] == "overview"
+    assert result["items"][0]["file_format"] == "pdf"
     query, params = session.calls[0]
     assert "analytics_report_downloads_by_tenant_month" in query
     assert params[0] == tenant_id and params[2] == 10
