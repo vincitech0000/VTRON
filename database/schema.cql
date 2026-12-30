@@ -341,3 +341,24 @@ CREATE TABLE IF NOT EXISTS vytron.analytics_report_expired_files_by_shard (
 CREATE TABLE IF NOT EXISTS vytron.analytics_report_retention_by_tenant (
   tenant_id uuid PRIMARY KEY, retention_days int, updated_by uuid, updated_at timestamp
 );
+
+-- Advanced analytics: custom chart definitions and expiring share links.
+CREATE TABLE IF NOT EXISTS vytron.analytics_custom_charts_by_tenant (
+  tenant_id uuid, chart_id uuid, name text, metric text, chart_type text,
+  days int, created_by uuid, created_at timestamp, updated_at timestamp,
+  PRIMARY KEY ((tenant_id), chart_id)
+);
+CREATE TABLE IF NOT EXISTS vytron.analytics_shared_reports_by_token (
+  token_hash text PRIMARY KEY, tenant_id uuid, share_id uuid, download_id uuid,
+  storage_key text, file_name text, created_at timestamp, expires_at timestamp,
+  revoked boolean
+);
+CREATE TABLE IF NOT EXISTS vytron.analytics_shared_reports_by_tenant (
+  tenant_id uuid, share_id uuid, download_id uuid, file_name text,
+  created_at timestamp, expires_at timestamp, revoked boolean, created_by uuid,
+  token_hash text, PRIMARY KEY ((tenant_id), share_id)
+);
+CREATE TABLE IF NOT EXISTS vytron.analytics_report_worker_heartbeat_by_environment (
+  environment_id text PRIMARY KEY, last_seen_at timestamp, last_success_at timestamp,
+  last_error_code text, processed_count int, expired_files_count int
+);
