@@ -9,7 +9,7 @@ const API = process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:8000";
 const triggers = [
   ["manual", "Run manually"], ["contact.created", "Contact created"], ["contact.updated", "Contact updated"],
   ["conversation.created", "New conversation"], ["conversation.resolved", "Conversation resolved"],
-  ["deal.stage_changed", "Deal stage changed"], ["task.overdue", "Task overdue"], ["campaign.completed", "Campaign completed"], ["schedule", "Scheduled"],
+  ["deal.stage_changed", "Deal stage changed"],
 ] as const;
 const stepTypes = [
   { type: "create_task", label: "Create task", icon: UserPlus, description: "Create a follow-up task" },
