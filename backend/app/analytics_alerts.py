@@ -25,7 +25,10 @@ MAX_RULES_PER_TENANT = 25
 MAX_METRIC_ANOMALY_RULES_PER_TENANT = 10
 MAX_ALERT_HISTORY_MONTHS = 3
 MAX_ALERT_HISTORY_LIMIT = 200
+MAX_ALERT_ANALYTICS_DAYS = 90
 DEFAULT_COOLDOWN_SECONDS = 900
+DEFAULT_ACK_SLA_SECONDS = 900
+DEFAULT_RESOLUTION_SLA_SECONDS = 3600
 MAX_ALERT_RECIPIENTS = 50
 MAX_ESCALATION_DELAY_SECONDS = 604800
 
@@ -36,6 +39,8 @@ def _validate_alert_rule(body):
     config = body.get("config", {})
     enabled = body.get("enabled", True)
     cooldown_seconds = body.get("cooldown_seconds", DEFAULT_COOLDOWN_SECONDS)
+    ack_sla_seconds = body.get("ack_sla_seconds", DEFAULT_ACK_SLA_SECONDS)
+    resolution_sla_seconds = body.get("resolution_sla_seconds", DEFAULT_RESOLUTION_SLA_SECONDS)
 
     if not isinstance(name, str) or not name.strip() or len(name.strip()) > 80:
         raise HTTPException(422, "name must contain 1–80 characters")
@@ -91,6 +96,10 @@ def _validate_alert_rule(body):
             "direction": direction,
             "minimum_baseline": minimum_baseline,
         }
+    for field, value in (("ack_sla_seconds", ack_sla_seconds), ("resolution_sla_seconds", resolution_sla_seconds)):
+        if isinstance(value, bool) or not isinstance(value, int) or not 60 <= value <= MAX_ESCALATION_DELAY_SECONDS:
+            raise HTTPException(422, f"{field} must be between 60 and 604800")
+
     notification_user_ids = body.get("notification_user_ids", [])
     escalation_user_ids = body.get("escalation_user_ids", [])
     for field, value in (("notification_user_ids", notification_user_ids), ("escalation_user_ids", escalation_user_ids)):
@@ -123,6 +132,8 @@ def _validate_alert_rule(body):
         "notification_user_ids": notification_user_ids,
         "escalation_after_seconds": escalation_after_seconds,
         "escalation_user_ids": escalation_user_ids,
+        "ack_sla_seconds": ack_sla_seconds,
+        "resolution_sla_seconds": resolution_sla_seconds,
     }
 
 
@@ -173,6 +184,8 @@ def _rule_dict(row):
         "notification_user_ids": _json_user_ids(getattr(row, "notification_user_ids_json", None)),
         "escalation_after_seconds": getattr(row, "escalation_after_seconds", None),
         "escalation_user_ids": _json_user_ids(getattr(row, "escalation_user_ids_json", None)),
+        "ack_sla_seconds": int(getattr(row, "ack_sla_seconds", None) or DEFAULT_ACK_SLA_SECONDS),
+        "resolution_sla_seconds": int(getattr(row, "resolution_sla_seconds", None) or DEFAULT_RESOLUTION_SLA_SECONDS),
         "created_at": row.created_at.isoformat() if getattr(row, "created_at", None) else None,
         "updated_at": row.updated_at.isoformat() if getattr(row, "updated_at", None) else None,
     }
@@ -183,7 +196,7 @@ def list_analytics_alert_rules(request: Request, user=Depends(owner)):
     tenant_id = UUID(user["tenant_id"])
     rows = request.app.state.cassandra_session.execute(
         "SELECT rule_id,name,alert_type,config_json,enabled,cooldown_seconds,created_at,updated_at,"
-        "notification_user_ids_json,escalation_after_seconds,escalation_user_ids_json "
+        "notification_user_ids_json,escalation_after_seconds,escalation_user_ids_json,ack_sla_seconds,resolution_sla_seconds "
         "FROM analytics_alert_rules_by_tenant WHERE tenant_id=%s LIMIT %s",
         (tenant_id, MAX_RULES_PER_TENANT),
     )
@@ -231,13 +244,13 @@ def create_analytics_alert_rule(request: Request, body: dict, user=Depends(owner
     session.execute(
         "INSERT INTO analytics_alert_rules_by_tenant "
         "(tenant_id,rule_id,name,alert_type,config_json,enabled,cooldown_seconds,created_by,created_at,updated_at,"
-        "notification_user_ids_json,escalation_after_seconds,escalation_user_ids_json) "
-        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+        "notification_user_ids_json,escalation_after_seconds,escalation_user_ids_json,ack_sla_seconds,resolution_sla_seconds) "
+        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
         (tenant_id, rule_id, values["name"], values["alert_type"],
          json.dumps(values["config"], separators=(",", ":")), values["enabled"],
          values["cooldown_seconds"], actor_id, now, now,
          json.dumps(values["notification_user_ids"]), values["escalation_after_seconds"],
-         json.dumps(values["escalation_user_ids"])),
+         json.dumps(values["escalation_user_ids"]), values["ack_sla_seconds"], values["resolution_sla_seconds"]),
     )
     session.execute(
         "INSERT INTO analytics_alert_rule_tenants_by_shard "
@@ -278,10 +291,11 @@ def update_analytics_alert_rule(rule_id: str, request: Request, body: dict, user
     session.execute(
         "UPDATE analytics_alert_rules_by_tenant SET name=%s,alert_type=%s,config_json=%s,"
         "enabled=%s,cooldown_seconds=%s,notification_user_ids_json=%s,escalation_after_seconds=%s,"
-        "escalation_user_ids_json=%s,updated_at=%s WHERE tenant_id=%s AND rule_id=%s",
+        "escalation_user_ids_json=%s,ack_sla_seconds=%s,resolution_sla_seconds=%s,updated_at=%s WHERE tenant_id=%s AND rule_id=%s",
         (values["name"], values["alert_type"], json.dumps(values["config"], separators=(",", ":")),
          values["enabled"], values["cooldown_seconds"], json.dumps(values["notification_user_ids"]),
-         values["escalation_after_seconds"], json.dumps(values["escalation_user_ids"]), now, tenant_id, rid),
+         values["escalation_after_seconds"], json.dumps(values["escalation_user_ids"]),
+         values["ack_sla_seconds"], values["resolution_sla_seconds"], now, tenant_id, rid),
     )
     session.execute(
         "INSERT INTO analytics_alert_rule_tenants_by_shard "
@@ -331,6 +345,7 @@ def list_analytics_alert_events(
         rows = session.execute(
             "SELECT event_id,rule_id,rule_name,alert_type,severity,title,body,occurred_at,"
             "observed_value,threshold_value,delivery_channels,status,acknowledged_by,acknowledged_at,"
+            "ack_sla_seconds,resolution_sla_seconds,"
             "resolved_by,resolved_at,escalation_at,escalation_recipients_json,escalated_at,escalation_channels "
             "FROM analytics_alert_events_by_tenant_month "
             "WHERE tenant_id=%s AND event_month=%s LIMIT %s",
@@ -350,6 +365,8 @@ def list_analytics_alert_events(
                 "threshold_value": getattr(row, "threshold_value", None),
                 "delivery_channels": getattr(row, "delivery_channels", "in_app"),
                 "status": getattr(row, "status", None) or "open",
+                "ack_sla_seconds": getattr(row, "ack_sla_seconds", None),
+                "resolution_sla_seconds": getattr(row, "resolution_sla_seconds", None),
                 "acknowledged_by": str(row.acknowledged_by) if getattr(row, "acknowledged_by", None) else None,
                 "acknowledged_at": row.acknowledged_at.isoformat() if getattr(row, "acknowledged_at", None) else None,
                 "resolved_by": str(row.resolved_by) if getattr(row, "resolved_by", None) else None,
@@ -370,7 +387,8 @@ def _find_alert_event(session, tenant_id, event_id):
         return None, None
     event = session.execute(
         "SELECT event_id,rule_id,rule_name,alert_type,severity,title,body,occurred_at,status,"
-        "acknowledged_by,acknowledged_at,resolved_by,resolved_at,escalation_at "
+        "acknowledged_by,acknowledged_at,resolved_by,resolved_at,escalation_at,"
+        "ack_sla_seconds,resolution_sla_seconds "
         "FROM analytics_alert_events_by_tenant_month "
         "WHERE tenant_id=%s AND event_month=%s AND occurred_at=%s AND event_id=%s",
         (tenant_id, lookup.event_month, lookup.occurred_at, event_id),
@@ -401,16 +419,16 @@ def _change_alert_status(event_id, request, user, new_status):
     if new_status == "acknowledged":
         session.execute(
             "UPDATE analytics_alert_events_by_tenant_month SET status=%s,acknowledged_by=%s,"
-            "acknowledged_at=%s,escalation_at=%s WHERE tenant_id=%s AND event_month=%s "
+            "acknowledged_at=%s WHERE tenant_id=%s AND event_month=%s "
             "AND occurred_at=%s AND event_id=%s",
-            (new_status, actor_id, now, None, tenant_id, lookup.event_month, lookup.occurred_at, event_uuid),
+            (new_status, actor_id, now, tenant_id, lookup.event_month, lookup.occurred_at, event_uuid),
         )
     else:
         session.execute(
             "UPDATE analytics_alert_events_by_tenant_month SET status=%s,resolved_by=%s,"
-            "resolved_at=%s,escalation_at=%s WHERE tenant_id=%s AND event_month=%s "
+            "resolved_at=%s WHERE tenant_id=%s AND event_month=%s "
             "AND occurred_at=%s AND event_id=%s",
-            (new_status, actor_id, now, None, tenant_id, lookup.event_month, lookup.occurred_at, event_uuid),
+            (new_status, actor_id, now, tenant_id, lookup.event_month, lookup.occurred_at, event_uuid),
         )
     escalation_at = getattr(event, "escalation_at", None)
     if escalation_at is not None:
@@ -435,7 +453,7 @@ def resolve_analytics_alert(event_id: str, request: Request, user=Depends(owner)
 def _rule_rows(session, tenant_id, alert_type=None):
     rows = session.execute(
         "SELECT rule_id,name,alert_type,config_json,enabled,cooldown_seconds,"
-        "notification_user_ids_json,escalation_after_seconds,escalation_user_ids_json "
+        "notification_user_ids_json,escalation_after_seconds,escalation_user_ids_json,ack_sla_seconds,resolution_sla_seconds "
         "FROM analytics_alert_rules_by_tenant WHERE tenant_id=%s LIMIT %s",
         (tenant_id, MAX_RULES_PER_TENANT),
     )
@@ -458,6 +476,8 @@ def _rule_rows(session, tenant_id, alert_type=None):
             "notification_user_ids": _json_user_ids(getattr(row, "notification_user_ids_json", None)),
             "escalation_after_seconds": getattr(row, "escalation_after_seconds", None),
             "escalation_user_ids": _json_user_ids(getattr(row, "escalation_user_ids_json", None)),
+        "ack_sla_seconds": int(getattr(row, "ack_sla_seconds", None) or DEFAULT_ACK_SLA_SECONDS),
+        "resolution_sla_seconds": int(getattr(row, "resolution_sla_seconds", None) or DEFAULT_RESOLUTION_SLA_SECONDS),
         })
     return result
 
@@ -717,7 +737,7 @@ def process_due_alert_escalations_once(session, now=None, limit=100):
         for due in rows:
             try:
                 event = session.execute(
-                    "SELECT status,title,body,rule_name,escalation_recipients_json,escalated_at "
+                    "SELECT status,title,body,rule_name,escalation_recipients_json,escalated_at,escalation_at "
                     "FROM analytics_alert_events_by_tenant_month "
                     "WHERE tenant_id=%s AND event_month=%s AND occurred_at=%s AND event_id=%s",
                     (due.tenant_id, due.event_month, due.occurred_at, due.event_id),
