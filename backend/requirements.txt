@@ -4,3 +4,4 @@ cassandra-driver>=3.29,<4.0
 pydantic[email]>=2.8,<3.0
 python-multipart>=0.0.9,<1.0
 kafka-python>=2.0.2,<3.0
+svix>=1.20,<2.0
