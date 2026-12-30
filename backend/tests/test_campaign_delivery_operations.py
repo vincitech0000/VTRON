@@ -1,11 +1,16 @@
+import csv
 from datetime import datetime, timedelta, timezone
+from io import StringIO
 from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
 from fastapi import HTTPException
 
-from app.campaigns import campaign_delivery_operations
+from app.campaigns import (
+    campaign_delivery_operations,
+    export_campaign_delivery_operations_csv,
+)
 
 
 class Rows:
@@ -231,3 +236,98 @@ def test_campaign_delivery_operations_rejects_unknown_state_filter():
         )
     assert caught.value.status_code == 422
     assert session.calls == []
+
+
+
+def test_campaign_delivery_operations_csv_exports_filtered_tenant_page_and_neutralizes_formulas():
+    tenant, campaign_id, dispatch_id = uuid4(), uuid4(), uuid4()
+    campaign = SimpleNamespace(
+        campaign_id=campaign_id, name="CSV launch", channel="email", status="scheduled"
+    )
+    dispatch = SimpleNamespace(dispatch_id=dispatch_id, status="sent")
+    event = SimpleNamespace(
+        provider_event_id="svix-export-1",
+        event_type="email.delivered",
+        occurred_at=datetime.now(timezone.utc),
+        received_at=datetime.now(timezone.utc),
+        processed=False,
+        terminal=False,
+        attempts=2,
+        last_error="=HYPERLINK(\"https://bad.example\",\"open\")",
+    )
+    session = Session(campaign, [dispatch], {dispatch_id: [event]}, [None])
+
+    response = export_campaign_delivery_operations_csv(
+        str(campaign_id),
+        _request(session),
+        user={"tenant_id": str(tenant), "role": "owner"},
+        state="pending",
+    )
+
+    assert response.status_code == 200
+    assert response.media_type == "text/csv; charset=utf-8"
+    assert response.headers["X-Exported-Rows"] == "1"
+    assert response.headers["X-Total-Matching-Rows"] == "1"
+    rows = list(csv.DictReader(StringIO(response.body.decode("utf-8"))))
+    assert len(rows) == 1
+    assert rows[0]["campaign_id"] == str(campaign_id)
+    assert rows[0]["provider_event_id"] == "svix-export-1"
+    assert rows[0]["state"] == "pending"
+    assert rows[0]["last_error"].startswith("'=")
+    assert all(params[0] == tenant for _query, params in session.calls)
+
+
+def test_campaign_delivery_operations_csv_preserves_offset_and_state_validation():
+    tenant, campaign_id, dispatch_id = uuid4(), uuid4(), uuid4()
+    campaign = SimpleNamespace(
+        campaign_id=campaign_id, name="CSV pages", channel="email", status="scheduled"
+    )
+    dispatch = SimpleNamespace(dispatch_id=dispatch_id, status="sent")
+    now = datetime.now(timezone.utc)
+    events = [
+        SimpleNamespace(
+            provider_event_id=f"csv-{index}",
+            event_type="email.delivered",
+            occurred_at=now - timedelta(minutes=index),
+            received_at=now - timedelta(minutes=index),
+            processed=True,
+            terminal=False,
+            attempts=1,
+            last_error=None,
+        )
+        for index in range(2)
+    ]
+    session = Session(campaign, [dispatch], {dispatch_id: events}, [None, None])
+
+    response = export_campaign_delivery_operations_csv(
+        str(campaign_id),
+        _request(session),
+        user={"tenant_id": str(tenant), "role": "owner"},
+        offset=1,
+        state="processed",
+    )
+    rows = list(csv.DictReader(StringIO(response.body.decode("utf-8"))))
+    assert len(rows) == 1
+    assert rows[0]["provider_event_id"] == "csv-1"
+
+    with pytest.raises(HTTPException) as caught:
+        export_campaign_delivery_operations_csv(
+            str(campaign_id),
+            _request(session),
+            user={"tenant_id": str(tenant), "role": "owner"},
+            state="invalid",
+        )
+    assert caught.value.status_code == 422
+
+
+def test_campaign_delivery_operations_csv_does_not_disclose_other_tenants_campaign():
+    tenant = uuid4()
+    session = Session(None, [], {}, [])
+    with pytest.raises(HTTPException) as caught:
+        export_campaign_delivery_operations_csv(
+            str(uuid4()),
+            _request(session),
+            user={"tenant_id": str(tenant), "role": "owner"},
+        )
+    assert caught.value.status_code == 404
+    assert len(session.calls) == 1
