@@ -92,7 +92,7 @@ def test_complete_retry_renews_owned_claim_before_deleting_retry_row():
     now = datetime(2026, 1, 1, tzinfo=timezone.utc)
     tenant, dispatch = uuid4(), uuid4()
     session = LeaseSession(
-        [], [True, True],
+        [], [True, True, True],
         SimpleNamespace(worker_id="worker-a", lease_until=now + timedelta(seconds=30)),
     )
     assert complete_dispatch_retry(session, 4, now, tenant, dispatch, "worker-a", now) is True
