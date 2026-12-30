@@ -56,7 +56,7 @@ class FakeSession:
         if query.startswith("INSERT INTO mail_domains_by_tenant"):
             tenant, domain, verification, status, token, sid, created, updated = params
             self.domain_rows[(tenant, domain)] = SimpleNamespace(domain_name=domain,
-                verification_status=verification, status=status, stalwart_domain_id=sid,
+                verification_status=verification, status=status, verification_token=token, stalwart_domain_id=sid,
                 created_at=created, updated_at=updated)
             return Result()
         if query.startswith("SELECT domain_name,verification_status"):
@@ -230,7 +230,7 @@ def seed_active_domain(session, tenant, name="example.com"):
         status="active", stalwart_domain_id="domain-stalwart-id", created_at=now, updated_at=now,
     )
     session.domain_rows[(tenant, name)] = SimpleNamespace(
-        domain_name=name, verification_status="verified", status="active",
+        domain_name=name, verification_status="verified", status="active", verification_token="unused",
         stalwart_domain_id="domain-stalwart-id", created_at=now, updated_at=now,
     )
 
