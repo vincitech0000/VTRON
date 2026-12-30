@@ -38,6 +38,7 @@ class ConversationUpdate(BaseModel):
     priority: str | None = Field(default=None, pattern="^(low|normal|high|urgent)$")
     assignee_id: str | None = None
     subject: str | None = Field(default=None, max_length=300)
+    contact_id: str | None = None
 
 class MessageCreate(BaseModel):
     direction: str = Field(pattern="^(inbound|outbound|internal)$")
@@ -160,6 +161,20 @@ def update_conversation(conversation_id: str, body: ConversationUpdate, request:
     data = body.model_dump(exclude_unset=True)
     if not data:
         raise HTTPException(422, "No update fields supplied")
+    if "contact_id" in data:
+        if data["contact_id"]:
+            try:
+                data["contact_id"] = UUID(data["contact_id"])
+            except ValueError:
+                raise HTTPException(422, "Invalid contact id")
+            contact = s.execute(
+                "SELECT contact_id FROM contacts_by_tenant WHERE tenant_id=%s AND contact_id=%s",
+                (tid, data["contact_id"]),
+            ).one()
+            if not contact:
+                raise HTTPException(404, "Contact not found in this workspace")
+        else:
+            data["contact_id"] = None
     if "assignee_id" in data and data["assignee_id"]:
         try:
             aid = UUID(data["assignee_id"])
@@ -178,9 +193,10 @@ def update_conversation(conversation_id: str, body: ConversationUpdate, request:
     new_priority = data.get("priority", current.priority)
     new_subject = data.get("subject", current.subject)
     assignee = data.get("assignee_id", current.assignee_id)
+    new_contact = data.get("contact_id", current.contact_id)
     s.execute(
-        "UPDATE conversations_by_id SET status=%s,priority=%s,subject=%s,assignee_id=%s,updated_at=%s WHERE tenant_id=%s AND conversation_id=%s",
-        (new_status, new_priority, new_subject, assignee, now, tid, cid),
+        "UPDATE conversations_by_id SET status=%s,priority=%s,subject=%s,assignee_id=%s,contact_id=%s,updated_at=%s WHERE tenant_id=%s AND conversation_id=%s",
+        (new_status, new_priority, new_subject, assignee, new_contact, now, tid, cid),
     )
     # The status-index row is a materialized query table; delete the old key and insert the new one.
     s.execute(
@@ -193,16 +209,19 @@ def update_conversation(conversation_id: str, body: ConversationUpdate, request:
     )
     s.execute(
         "INSERT INTO conversations_by_tenant (tenant_id,inbox_bucket,updated_at,conversation_id,channel,status,priority,contact_id,external_contact_id,subject,last_message_preview,created_at) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
-        (tid, bucket, now, cid, current.channel, new_status, new_priority, current.contact_id, current.external_contact_id, new_subject, current.last_message_preview, current.created_at),
+        (tid, bucket, now, cid, current.channel, new_status, new_priority, new_contact, current.external_contact_id, new_subject, current.last_message_preview, current.created_at),
     )
     s.execute(
         "INSERT INTO conversations_by_status (tenant_id,status,inbox_bucket,updated_at,conversation_id,channel,priority,contact_id,external_contact_id,subject,last_message_preview,created_at) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
-        (tid, new_status, bucket, now, cid, current.channel, new_priority, current.contact_id, current.external_contact_id, new_subject, current.last_message_preview, current.created_at),
+        (tid, new_status, bucket, now, cid, current.channel, new_priority, new_contact, current.external_contact_id, new_subject, current.last_message_preview, current.created_at),
     )
     if current.contact_id:
         s.execute("DELETE FROM conversations_by_contact WHERE tenant_id=%s AND contact_id=%s AND updated_at=%s AND conversation_id=%s", (tid, current.contact_id, current.updated_at, cid))
-        s.execute("INSERT INTO conversations_by_contact (tenant_id,contact_id,updated_at,conversation_id,channel,status,priority,subject,last_message_preview) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)", (tid, current.contact_id, now, cid, current.channel, new_status, new_priority, new_subject, current.last_message_preview))
-        s.execute("INSERT INTO customer_activity_by_contact (tenant_id,contact_id,event_id,occurred_at,event_type,title,description,resource_type,resource_id,actor_id) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)", (tid, current.contact_id, uuid1(), now, "conversation_updated", "Conversation updated", "Conversation status, priority, or assignment changed", "conversation", cid, UUID(user["user_id"])))
+    if new_contact:
+        s.execute("INSERT INTO conversations_by_contact (tenant_id,contact_id,updated_at,conversation_id,channel,status,priority,subject,last_message_preview) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)", (tid, new_contact, now, cid, current.channel, new_status, new_priority, new_subject, current.last_message_preview))
+        event_type = "conversation_linked" if new_contact != current.contact_id else "conversation_updated"
+        description = "Conversation linked to this contact" if new_contact != current.contact_id else "Conversation status, priority, or assignment changed"
+        s.execute("INSERT INTO customer_activity_by_contact (tenant_id,contact_id,event_id,occurred_at,event_type,title,description,resource_type,resource_id,actor_id) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)", (tid, new_contact, uuid1(), now, event_type, "Conversation updated", description, "conversation", cid, UUID(user["user_id"])))
     return {"conversation_id": conversation_id, "status": "updated"}
 
 @router.get("/inbox/conversations/{conversation_id}/messages")
