@@ -79,3 +79,11 @@ CREATE TABLE IF NOT EXISTS vytron.notifications_by_tenant (
   title text, body text, read_at timestamp,
   PRIMARY KEY ((tenant_id, user_id), created_at, notification_id)
 ) WITH CLUSTERING ORDER BY (created_at DESC);
+
+
+-- Stable mapping from one domain event to each matching workflow run.
+CREATE TABLE IF NOT EXISTS vytron.workflow_trigger_runs_by_event (
+  tenant_id uuid, event_id uuid, workflow_id uuid, run_id timeuuid,
+  status text, created_at timestamp,
+  PRIMARY KEY ((tenant_id, event_id), workflow_id)
+);
