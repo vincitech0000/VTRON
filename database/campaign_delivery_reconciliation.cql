@@ -8,3 +8,4 @@ CREATE TABLE IF NOT EXISTS vytron.campaign_delivery_event_claims_by_dispatch (
 -- Add retry/diagnostic fields to existing event-processing rows.
 ALTER TABLE vytron.campaign_delivery_event_processing_by_dispatch ADD IF NOT EXISTS attempts int;
 ALTER TABLE vytron.campaign_delivery_event_processing_by_dispatch ADD IF NOT EXISTS last_error text;
+ALTER TABLE vytron.campaign_delivery_event_processing_by_dispatch ADD IF NOT EXISTS received_at timestamp;
