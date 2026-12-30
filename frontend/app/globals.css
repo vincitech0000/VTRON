@@ -30,3 +30,27 @@
 
 
 .analytics-export-panel{margin-top:18px}.analytics-export-panel .analytics-controls{display:flex;flex-wrap:wrap;align-items:end;gap:12px;margin-top:14px}.analytics-export-panel .analytics-controls label{display:grid;gap:6px;font-size:11px;color:#68758a}.analytics-export-panel input,.analytics-export-panel select{min-height:36px;max-width:100%;padding:8px 10px;border:1px solid #dce2eb;border-radius:8px;background:#fff;color:#29364d;font:inherit}.analytics-export-panel button{min-height:36px;padding:8px 12px;border:1px solid #dce2eb;border-radius:8px;background:#263b62;color:#fff;font-size:11px;font-weight:700;cursor:pointer}.analytics-export-panel button:disabled{opacity:.45;cursor:not-allowed}.analytics-recipient-field{flex:1;min-width:240px}.analytics-export-panel .analytics-table-wrap{margin-top:16px}.analytics-export-panel .analytics-empty{padding:12px 0}@media(max-width:760px){.analytics-export-panel .analytics-controls label{flex:1;min-width:130px}.analytics-recipient-field{min-width:100%}.analytics-export-panel .analytics-controls button{flex:1}}
+
+/* Analytics layout customization and report delivery controls. */
+.analytics-widget-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.analytics-widget-order {
+  min-width: 0;
+}
+.analytics-widget-choice {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.analytics-widget-choice label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.analytics-widget-choice button {
+  min-width: 30px;
+  padding: 5px 8px;
+}
