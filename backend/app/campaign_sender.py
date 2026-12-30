@@ -1,8 +1,8 @@
 """Fail-closed preflight and guarded execution for campaign dispatches.
 
-External sends require an active lease, fresh tenant-scoped eligibility checks,
-and an adapter that provides provider-side idempotency. No API route or worker
-invokes the guarded sender until campaign launch is explicitly enabled.
+External sends require a live claim, fresh tenant-scoped eligibility checks,
+and an adapter that provides provider-side idempotency. The isolated sender
+worker is disabled by default and campaign launch remains HTTP 503.
 """
 import json
 from dataclasses import dataclass
