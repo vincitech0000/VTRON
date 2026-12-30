@@ -235,7 +235,7 @@ def test_executive_alert_xlsx_has_summary_sla_events_and_escalations(monkeypatch
     assert workbook.sheetnames == [
         "Executive summary", "SLA performance", "Alert events", "Escalations"
     ]
-    assert workbook["Executive summary"]["A7"].value == "Metric"
+    assert workbook["Executive summary"]["A6"].value == "Metric"
     assert workbook["SLA performance"]["A2"].value == "Acknowledgement"
     assert workbook["SLA performance"]["B2"].value == 1
     assert workbook["Alert events"]["A2"].value == event["event_id"]
