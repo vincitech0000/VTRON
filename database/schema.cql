@@ -175,6 +175,14 @@ CREATE TABLE IF NOT EXISTS vytron.provider_message_dispatch_by_provider (
 CREATE TABLE IF NOT EXISTS vytron.campaign_delivery_event_processing_by_dispatch (
   tenant_id uuid, dispatch_id uuid, provider_event_id text,
   provider text, event_type text, occurred_at timestamp, processed boolean,
+  attempts int, last_error text,
+  PRIMARY KEY ((tenant_id, dispatch_id), provider_event_id)
+);
+
+CREATE TABLE IF NOT EXISTS vytron.campaign_delivery_event_claims_by_dispatch (
+  tenant_id uuid, dispatch_id uuid, provider_event_id text,
+  worker_id text, lease_token uuid, lease_until timestamp, claimed_at timestamp,
+  attempts int,
   PRIMARY KEY ((tenant_id, dispatch_id), provider_event_id)
 );
 
