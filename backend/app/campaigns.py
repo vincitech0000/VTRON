@@ -564,6 +564,7 @@ def export_campaign_delivery_operations_csv(
     request: Request,
     user=Depends(owner),
     offset: int = 0,
+    limit: int = 500,
     state: str = "all",
 ):
     """Export one bounded page of owner-only, tenant-scoped callback diagnostics."""
@@ -571,7 +572,7 @@ def export_campaign_delivery_operations_csv(
         campaign_id,
         request,
         user=user,
-        limit=500,
+        limit=limit,
         offset=offset,
         state=state,
     )
