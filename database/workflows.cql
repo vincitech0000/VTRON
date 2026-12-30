@@ -38,3 +38,10 @@ CREATE TABLE IF NOT EXISTS vytron.notifications_by_id (
   title text, body text, read_at timestamp,
   PRIMARY KEY ((tenant_id, user_id), notification_id)
 );
+
+
+-- Immutable workflow definition snapshots.
+CREATE TABLE IF NOT EXISTS vytron.workflow_versions_by_tenant (
+  tenant_id uuid, workflow_id uuid, version int, snapshot_json text, published_at timestamp,
+  PRIMARY KEY ((tenant_id, workflow_id), version)
+);
