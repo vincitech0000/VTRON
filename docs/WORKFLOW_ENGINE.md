@@ -9,7 +9,7 @@ Workflow definitions and run history remain in Cassandra. Domain writes and manu
 - `workflow_run_state_by_id`: persisted step index, workflow snapshot, payload, status and retry count.
 - `workflow_waits_by_shard`: due-time queue; wait steps do not block a worker thread.
 - `workflow_trigger_runs_by_event`: stable mapping prevents one repeated domain event from creating a second run for the same workflow.
-- `workflow_runs_by_workflow`: customer-visible run history.
+- `workflow_runs_by_workflow`: customer-visible run history.\n- `workflow_versions_by_tenant`: immutable JSON snapshot captured on each publish; workers execute the version recorded on the run.
 - `notifications_by_tenant` and `notifications_by_id`: private in-app notification records and read-state lookup; `/app/notifications` is the user inbox.
 
 ## Supported triggers
