@@ -217,3 +217,23 @@ def test_event_audit_endpoint_is_tenant_scoped_and_returns_timeline():
     )
     assert result["items"][0]["action"] == "alert_created"
     assert result["items"][0]["details"] == {"severity": "warning"}
+
+
+def test_directly_resolved_alert_without_acknowledgement_misses_ack_sla():
+    now = datetime(2026, 12, 31, 12, tzinfo=timezone.utc)
+    created = now - timedelta(minutes=2)
+    event = {
+        "_occurred_at": created,
+        "ack_sla_seconds": 900,
+        "resolution_sla_seconds": 3600,
+        "acknowledged_at": None,
+        "resolved_at": created + timedelta(seconds=60),
+        "status": "resolved",
+        "alert_type": "delivery_failure",
+        "escalation_at": None,
+        "escalated_at": None,
+    }
+    summary = alerts.build_alert_analytics([event], now, 7)
+    assert summary["acknowledgement_sla"]["breached"] == 1
+    assert summary["acknowledgement_sla"]["pending"] == 0
+    assert summary["resolution_sla"]["met"] == 1
