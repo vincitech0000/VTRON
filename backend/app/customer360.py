@@ -27,7 +27,7 @@ def customer_360(
     contact_id: str,
     request: Request,
     limit: int = Query(50, ge=1, le=200),
-    activity_cursor: str | None = Query(default=None, max_length=4096),
+    activity_cursor: str | None = None,
     user=Depends(current_user),
 ):
     try:
@@ -54,6 +54,8 @@ def customer_360(
         fetch_size=limit,
     )
     paging_state=None
+    if activity_cursor and len(activity_cursor)>4096:
+        raise HTTPException(400,"Invalid activity cursor")
     if activity_cursor:
         try:
             paging_state=base64.urlsafe_b64decode(activity_cursor.encode("ascii"))
