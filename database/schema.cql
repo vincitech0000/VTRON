@@ -184,3 +184,12 @@ CREATE TABLE IF NOT EXISTS vytron.campaign_dispatch_retry_by_shard (
   dispatch_id uuid, attempt_count int, error_code text, created_at timestamp,
   PRIMARY KEY ((shard), due_at, tenant_id, dispatch_id)
 ) WITH CLUSTERING ORDER BY (due_at ASC);
+
+
+-- Owner-managed tenant-scoped campaign provider settings. Store references only,
+-- never raw provider credentials or tokens.
+CREATE TABLE IF NOT EXISTS vytron.campaign_provider_config_by_tenant (
+  tenant_id uuid, channel text, provider text, credential_ref text,
+  enabled boolean, updated_by uuid, updated_at timestamp,
+  PRIMARY KEY ((tenant_id), channel)
+);
