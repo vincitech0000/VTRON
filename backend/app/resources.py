@@ -11,7 +11,7 @@ JSON_FIELDS={"custom_fields","audience_json","content_json","stages_json","optio
 RESOURCE={
  "contacts":("contacts_by_tenant","contact_id",{"full_name","email","phone","status","tags","custom_fields"}),
  "deals":("deals_by_tenant","deal_id",{"title","contact_id","pipeline","stage","value","currency","status"}),
- "tasks":("tasks_by_tenant","task_id",{"title","description","assignee_id","due_at","priority","status"}),
+ "tasks":("tasks_by_tenant","task_id",{"title","description","assignee_id","due_at","priority","status","contact_id"}),
  "campaigns":("campaigns_by_tenant","campaign_id",{"name","channel","status","audience_json","content_json","scheduled_at"}),
  "templates":("templates_by_tenant","template_id",{"name","channel","category","body","status"}),
  "tags":("tags_by_tenant","tag_id",{"name","color"}),
@@ -86,6 +86,16 @@ def create_resource(resource:str,body:ResourceInput,request:Request,user=Depends
     if resource!="tags": columns.append("updated_at"); values.append(now)
     placeholders=",".join(["%s"]*len(values))
     request.app.state.cassandra_session.execute(f"INSERT INTO {table} ({','.join(columns)}) VALUES ({placeholders})",tuple(values))
+    if resource in ("deals","tasks") and data.get("contact_id"):
+        contact_id=_coerce("contact_id",data["contact_id"])
+        if not request.app.state.cassandra_session.execute("SELECT contact_id FROM contacts_by_tenant WHERE tenant_id=%s AND contact_id=%s",(tid,contact_id)).one():
+            raise HTTPException(404,"Contact not found in this workspace")
+        if resource=="deals":
+            request.app.state.cassandra_session.execute("INSERT INTO deals_by_contact (tenant_id,contact_id,deal_id,title,pipeline,stage,value,currency,status,updated_at) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",(tid,contact_id,rid,data.get("title"),data.get("pipeline"),data.get("stage"),_coerce("value",data.get("value")) if data.get("value") is not None else None,data.get("currency"),data.get("status"),now))
+        else:
+            request.app.state.cassandra_session.execute("INSERT INTO tasks_by_contact (tenant_id,contact_id,task_id,title,description,assignee_id,due_at,priority,status,updated_at) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",(tid,contact_id,rid,data.get("title"),data.get("description"),_coerce("assignee_id",data.get("assignee_id")) if data.get("assignee_id") else None,_coerce("due_at",data.get("due_at")) if data.get("due_at") else None,data.get("priority"),data.get("status"),now))
+        from .customer360 import record_activity
+        record_activity(request.app.state.cassandra_session,tid,contact_id,resource[:-1]+"_created",data.get("title") or ("Deal created" if resource=="deals" else "Task created"),related_id=rid)
     _audit(request.app.state.cassandra_session,str(tid),str(uid),"create",resource,str(rid))
     return {"id":str(rid),"resource":resource,"data":data}
 @router.get("/{resource}/{resource_id}")
