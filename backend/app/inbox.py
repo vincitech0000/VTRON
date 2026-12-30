@@ -123,7 +123,7 @@ def create_conversation(body: ConversationCreate, request: Request, user=Depends
     if contact_id:
         preview = body.initial_message[:500] if body.initial_message else None
         s.execute("INSERT INTO conversations_by_contact (tenant_id,contact_id,updated_at,conversation_id,channel,status,priority,subject,last_message_preview) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)", (tid, contact_id, now, cid, body.channel, status, priority, body.subject, preview))
-        s.execute("INSERT INTO customer_activity_by_contact (tenant_id,contact_id,event_id,occurred_at,event_type,title,description,resource_type,resource_id,actor_id) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)", (tid, contact_id, uuid1(), now, "conversation_created", body.subject or "New conversation", "Inbox conversation created", "conversation", cid, UUID(user["user_id"]))
+        s.execute("INSERT INTO customer_activity_by_contact (tenant_id,contact_id,event_id,occurred_at,event_type,title,description,resource_type,resource_id,actor_id) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)", (tid, contact_id, uuid1(), now, "conversation_created", body.subject or "New conversation", "Inbox conversation created", "conversation", cid, UUID(user["user_id"])))
     return {"conversation_id": str(cid), "status": status, "channel": body.channel, "inbox_bucket": bucket}
 
 @router.get("/inbox/conversations/{conversation_id}")
