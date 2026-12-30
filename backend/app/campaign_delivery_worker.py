@@ -3,6 +3,7 @@ import json
 import logging
 import os
 import time
+from datetime import datetime
 
 from cassandra.auth import PlainTextAuthProvider
 from cassandra.cluster import Cluster
@@ -12,8 +13,12 @@ from kafka.structs import OffsetAndMetadata, TopicPartition
 from app.campaign_dispatch import (
     apply_verified_delivery_event,
     claim_delivery_event_processing,
+    claim_delivery_replay_request,
+    complete_delivery_replay_claim,
     defer_delivery_event_claim,
+    defer_delivery_replay_claim,
     prepare_delivery_event_processing_record,
+    reopen_terminal_delivery_event_for_replay,
 )
 
 log = logging.getLogger("vytron.campaign_delivery_worker")
@@ -116,6 +121,95 @@ def process_event(session, event, worker_id="campaign-delivery-worker"):
         }
 
 
+def drain_delivery_replays_once(session, worker_id, limit=50):
+    """Apply durable owner replay commands without rewinding committed Kafka offsets."""
+    completed = 0
+    for shard in range(SHARDS):
+        rows = list(session.execute(
+            "SELECT shard,replay_id FROM campaign_delivery_replay_requests_by_shard "
+            "WHERE shard=%s LIMIT %s",
+            (shard, limit),
+        ))
+        for row in rows:
+            claim = claim_delivery_replay_request(
+                session, shard, row.replay_id, worker_id
+            )
+            if claim is None:
+                continue
+            try:
+                processing = session.execute(
+                    "SELECT processed,terminal FROM campaign_delivery_event_processing_by_dispatch "
+                    "WHERE tenant_id=%s AND dispatch_id=%s AND provider_event_id=%s",
+                    (claim.tenant_id, claim.dispatch_id, claim.provider_event_id),
+                ).one()
+                if not processing:
+                    complete_delivery_replay_claim(
+                        session, claim, "rejected", "Delivery processing record no longer exists"
+                    )
+                    completed += 1
+                    continue
+                if bool(processing.processed):
+                    complete_delivery_replay_claim(
+                        session, claim, "already_processed"
+                    )
+                    completed += 1
+                    continue
+                if not reopen_terminal_delivery_event_for_replay(session, claim):
+                    complete_delivery_replay_claim(
+                        session, claim, "rejected", "Delivery event could not be safely reopened"
+                    )
+                    completed += 1
+                    continue
+
+                payload = json.loads(claim.payload_json)
+                if (
+                    str(payload.get("tenant_id")) != str(claim.tenant_id)
+                    or str(payload.get("provider_event_id")) != claim.provider_event_id
+                    or payload.get("event_type") != "campaign.delivery.webhook.received"
+                ):
+                    complete_delivery_replay_claim(
+                        session, claim, "rejected", "Replay payload identity validation failed"
+                    )
+                    completed += 1
+                    continue
+
+                result = process_event(session, payload, worker_id)
+                if result.get("busy"):
+                    retry_at = result.get("retry_at")
+                    parsed_retry = (
+                        datetime.fromisoformat(retry_at.replace("Z", "+00:00"))
+                        if retry_at else None
+                    )
+                    defer_delivery_replay_claim(
+                        session, claim, "Delivery event is still leased or in backoff",
+                        retry_at=parsed_retry,
+                    )
+                    continue
+                if result.get("terminal"):
+                    complete_delivery_replay_claim(
+                        session, claim, "dead_letter",
+                        result.get("reason", "Replay reached the delivery retry limit"),
+                    )
+                elif result.get("ignored"):
+                    complete_delivery_replay_claim(
+                        session, claim, "rejected",
+                        result.get("reason", "Replay callback was ignored"),
+                    )
+                else:
+                    complete_delivery_replay_claim(
+                        session, claim,
+                        "already_processed" if result.get("duplicate") else "applied",
+                    )
+                completed += 1
+            except Exception as exc:
+                log.exception(
+                    "Delivery replay %s failed; durable command will be retried",
+                    claim.replay_id,
+                )
+                defer_delivery_replay_claim(session, claim, str(exc))
+    return completed
+
+
 def main():
     logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
     hosts = [x.strip() for x in os.getenv("CASSANDRA_HOSTS", "cassandra").split(",") if x.strip()]
@@ -155,6 +249,12 @@ def main():
                         log.info("Relayed %s campaign outbox events", count)
                 except Exception:
                     log.exception("Campaign outbox relay failed; rows remain available for retry")
+                try:
+                    replayed = drain_delivery_replays_once(session, worker_id)
+                    if replayed:
+                        log.info("Completed %s owner-requested delivery replay(s)", replayed)
+                except Exception:
+                    log.exception("Delivery replay queue poll failed; durable commands remain available")
                 last_relay = now
             records = consumer.poll(timeout_ms=500, max_records=50)
             for _partition, messages in records.items():
