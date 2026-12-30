@@ -904,7 +904,7 @@ def list_analytics_report_downloads(
                 "file_size_bytes": int(row.file_size_bytes or 0),
                 "actor_id": str(row.actor_id) if row.actor_id else None,
                 "downloaded_at": row.downloaded_at.isoformat() if row.downloaded_at else None,
-                "expires_at": row.expires_at.isoformat() if row.expires_at else None,
+                "expires_at": getattr(row, "expires_at", None).isoformat() if getattr(row, "expires_at", None) else None,
             })
     items.sort(key=lambda item: item["downloaded_at"] or "", reverse=True)
     return {"items": items[:limit], "months": months, "limit": limit}
