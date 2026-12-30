@@ -620,6 +620,148 @@ def export_alert_audit_csv(
     )
 
 
+
+@router.get("/analytics/export/alert-management.xlsx")
+def export_alert_management_xlsx(
+    request: Request,
+    start_date: str,
+    end_date: str,
+    user=Depends(owner),
+):
+    """Create a tenant-scoped executive alert/SLA workbook with bounded source rows."""
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, PatternFill, Alignment
+    from .analytics_alerts import load_alert_events_for_period
+
+    start, end = _validate_alert_export_range(start_date, end_date)
+    session = request.app.state.cassandra_session
+    tenant_id, actor_id = UUID(user["tenant_id"]), UUID(user["user_id"])
+    events, truncated = load_alert_events_for_period(
+        session, tenant_id, start, end, ALERT_REPORT_PARTITION_LIMIT
+    )
+    now = datetime.now(timezone.utc)
+    workbook = Workbook()
+    summary = workbook.active
+    summary.title = "Executive summary"
+    summary.append(["VYTRON executive alert and SLA report"])
+    summary.append(["Reporting period (UTC)", start.isoformat(), end.isoformat()])
+    summary.append(["Generated at (UTC)", now.isoformat()])
+    summary.append(["Data completeness", "Lower-bound sample" if truncated else "Within monthly scan caps"])
+    summary.append([])
+    summary.append(["Metric", "Value"])
+    total = len(events)
+    statuses = {name: sum(1 for event in events if str(event.get("status") or "open").lower() == name)
+                for name in ("open", "acknowledged", "resolved")}
+    summary.append(["Total alerts", total])
+    for name, count in statuses.items():
+        summary.append([name.title(), count])
+
+    def sla_rollup(field):
+        met = breached = pending = unconfigured = 0
+        durations = []
+        for event in events:
+            target = event.get("ack_sla_seconds" if field == "acknowledged_at" else "resolution_sla_seconds")
+            if not isinstance(target, int) or target <= 0:
+                unconfigured += 1
+                continue
+            completed = event.get(field)
+            if completed:
+                elapsed = max(0, int((completed - event["_occurred_at"]).total_seconds()))
+                durations.append(elapsed)
+                if elapsed <= target:
+                    met += 1
+                else:
+                    breached += 1
+            elif field == "acknowledged_at" and event.get("resolved_at"):
+                breached += 1
+            elif (now - event["_occurred_at"]).total_seconds() > target:
+                breached += 1
+            else:
+                pending += 1
+        eligible = met + breached
+        durations.sort()
+        def percentile(p):
+            if not durations:
+                return None
+            return durations[min(len(durations) - 1, max(0, int((len(durations) - 1) * p)))]
+        return {
+            "met": met, "breached": breached, "pending": pending,
+            "not_configured": unconfigured,
+            "compliance_percent": round(met / eligible * 100, 2) if eligible else None,
+            "average_seconds": round(sum(durations) / len(durations), 2) if durations else None,
+            "p50_seconds": percentile(0.5), "p90_seconds": percentile(0.9),
+        }
+
+    sla = workbook.create_sheet("SLA performance")
+    sla.append(["SLA metric", "Met", "Breached", "Pending", "Not configured", "Compliance %", "Average seconds", "P50 seconds", "P90 seconds"])
+    for label, field in (("Acknowledgement", "acknowledged_at"), ("Resolution", "resolved_at")):
+        metrics = sla_rollup(field)
+        sla.append([label, metrics["met"], metrics["breached"], metrics["pending"],
+                    metrics["not_configured"], metrics["compliance_percent"],
+                    metrics["average_seconds"], metrics["p50_seconds"], metrics["p90_seconds"]])
+
+    detail = workbook.create_sheet("Alert events")
+    detail.append(["Event ID", "Rule", "Alert type", "Severity", "Status", "Created UTC",
+                   "Acknowledged UTC", "Acknowledgement seconds", "Acknowledgement SLA seconds",
+                   "Acknowledgement result", "Resolved UTC", "Resolution seconds",
+                   "Resolution SLA seconds", "Resolution result"])
+    escalation = workbook.create_sheet("Escalations")
+    escalation.append(["Event ID", "Rule", "Scheduled UTC", "Sent UTC", "Status", "Dispatch delay seconds", "Channels"])
+    for event in events:
+        ack_seconds, ack_result = _alert_sla_result(event, "acknowledged_at", now)
+        resolution_seconds, resolution_result = _alert_sla_result(event, "resolved_at", now)
+        created = event["_occurred_at"]
+        detail.append([
+            event["event_id"], event["rule_name"], event["alert_type"], event["severity"],
+            event["status"], created.isoformat(),
+            event["acknowledged_at"].isoformat() if event.get("acknowledged_at") else None,
+            ack_seconds, event.get("ack_sla_seconds"), ack_result,
+            event["resolved_at"].isoformat() if event.get("resolved_at") else None,
+            resolution_seconds, event.get("resolution_sla_seconds"), resolution_result,
+        ])
+        due, sent = event.get("escalation_at"), event.get("escalated_at")
+        if due:
+            if sent:
+                state = "sent"
+                delay = max(0, int((sent - due).total_seconds()))
+            elif event.get("status") in {"acknowledged", "resolved"}:
+                state, delay = "cancelled", None
+            elif due <= now:
+                state, delay = "overdue", None
+            else:
+                state, delay = "pending", None
+            escalation.append([
+                event["event_id"], event["rule_name"], due.isoformat(),
+                sent.isoformat() if sent else None, state, delay,
+                event.get("escalation_channels") or "",
+            ])
+
+    for sheet in workbook.worksheets:
+        sheet.freeze_panes = "A2"
+        sheet.auto_filter.ref = sheet.dimensions
+        for cell in sheet[1]:
+            cell.font = Font(bold=True, color="FFFFFF")
+            cell.fill = PatternFill("solid", fgColor="243B53")
+            cell.alignment = Alignment(wrap_text=True)
+        for column in sheet.columns:
+            letter = column[0].column_letter
+            width = min(42, max(12, max(len(str(cell.value or "")) for cell in column) + 2))
+            sheet.column_dimensions[letter].width = width
+
+    output = io.BytesIO()
+    workbook.save(output)
+    content = output.getvalue()
+    filename = f"vytron-alert-management-{start.isoformat()}-to-{end.isoformat()}.xlsx"
+    _record_report_download(
+        session, tenant_id, actor_id, "alert_sla", start, end, filename, content
+    )
+    return StreamingResponse(
+        iter([content]),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
 @router.get("/analytics/dashboard-preferences")
 def get_dashboard_preferences(request: Request, user=Depends(current_user)):
     session = request.app.state.cassandra_session
