@@ -146,6 +146,16 @@ The audit captures alert creation, acknowledgement, resolution, escalation dispa
 
 For existing installations, apply `database/analytics_alert_reporting.cql` after `database/analytics_alert_lifecycle.cql`, then update/restart the API. The analytics report worker does not need a schema-specific code change for these metrics; its existing escalation loop writes the new audit entries. Fresh installations receive the complete schema from `database/schema.cql`. This repository change does not apply migrations or deploy services.
 
+## Owner recovery for failed scheduled deliveries
+
+Workspace owners can retry a failed report attempt from **Report execution history** using **Retry this period**. The retry endpoint is:
+
+- `POST /v1/analytics/report-runs/{run_id}/retry?run_month=YYYY-MM-01`
+
+The month parameter identifies the Cassandra history partition containing the run. Only a failed run in the authenticated tenant can be retried. VYTRON queues the original `scheduled_for` timestamp so the report period is reconstructed from the same scheduled occurrence, even if the schedule is currently paused. The retry is recorded as a new execution attempt with trigger type `retry`, and a privacy-safe `retry_queued` audit event is appended. A successful manual retry does not move the regular schedule's next-run time. Failed retry attempts continue through the schedule's configured bounded exponential retry policy.
+
+The retry endpoint does not expose recipient addresses or provider error text. Owners should avoid repeatedly queueing the same failed run while a retry is already pending; queue processing is at-least-once and may deliver duplicates after a worker crash.
+
 ## Executive XLSX exports and live delivery monitoring
 
 Owners can download a multi-sheet executive workbook:
