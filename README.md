@@ -27,7 +27,7 @@ Bootstrap first owner with POST `/v1/auth/bootstrap`:
 ```
 Then POST `/v1/auth/login`, read the email OTP and POST `/v1/auth/verify-otp`. Use returned bearer token in `Authorization: Bearer <token>`.
 
-CRUD resources: `/v1/contacts`, `/v1/deals`, `/v1/tasks`, `/v1/campaigns`, `/v1/templates`, `/v1/tags`. JSON bodies use `{"data":{...}}`.
+CRUD resources: `/v1/contacts`, `/v1/deals`, `/v1/tasks`, `/v1/campaigns`, `/v1/templates`, `/v1/tags`, `/v1/task_templates`, `/v1/canned_replies`, `/v1/custom_fields`, `/v1/pipelines`, `/v1/automations`. JSON bodies use `{"data":{...}}`. Task templates support SLA minutes, checklist, dependency, notification, recurrence, trigger and approval metadata. Automations store trigger, condition and action definitions; an execution engine is not yet connected.
 
 Inbox API: `GET/POST /v1/inbox/conversations`, `GET/PATCH /v1/inbox/conversations/{id}`, `GET/POST /v1/inbox/conversations/{id}/messages`. Conversation list queries use a `bucket=YYYY-MM` month and optional `status` filter. Message history is partitioned by tenant and conversation. Provider delivery, inbound webhooks and attachments are not yet connected.
 
