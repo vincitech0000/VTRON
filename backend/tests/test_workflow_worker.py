@@ -15,3 +15,19 @@ def test_workflow_action_ids_are_stable_for_redelivery():
     run_id=uuid4()
     assert stable_id(run_id,"step-1")==stable_id(run_id,"step-1")
     assert stable_id(run_id,"step-1")!=stable_id(run_id,"step-2")
+
+from datetime import datetime, timezone
+from app.workflow_events import enqueue_workflow_event
+
+class OutboxSession:
+    def __init__(self): self.calls=[]
+    def execute(self,query,params): self.calls.append((query,params))
+
+def test_workflow_outbox_event_id_is_deterministic():
+    session=OutboxSession()
+    tenant=uuid4()
+    when=datetime(2026,12,30,tzinfo=timezone.utc)
+    first=enqueue_workflow_event(session,tenant,{"kind":"trigger"},"event-1",when)
+    second=enqueue_workflow_event(session,tenant,{"kind":"trigger"},"event-1",when)
+    assert first==second
+    assert session.calls[0][1][2]==session.calls[1][1][2]
