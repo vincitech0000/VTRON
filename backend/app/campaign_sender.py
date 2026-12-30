@@ -26,6 +26,7 @@ from .campaign_send_claims import (
     verify_dispatch_send_claim,
 )
 from .campaign_idempotency_windows import reserve_provider_idempotency_window
+from .telemetry import record_campaign_delivery_event
 
 
 class DispatchReconciliationError(DispatchBlocked):
@@ -247,6 +248,16 @@ def _mark_dispatch_provider_accepted(
             )
         ):
             raise DispatchReconciliationError("Campaign dispatch projection could not be reconciled")
+
+    record_campaign_delivery_event(
+        session,
+        request.tenant_id,
+        request.campaign_id,
+        request.dispatch_id,
+        request.channel,
+        "sent",
+        accepted_at,
+    )
 
 
 def send_claimed_campaign_dispatch(
