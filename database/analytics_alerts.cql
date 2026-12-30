@@ -50,3 +50,11 @@ CREATE TABLE IF NOT EXISTS vytron.analytics_alert_events_by_tenant_month (
   delivery_channels text,
   PRIMARY KEY ((tenant_id, event_month), occurred_at, event_id)
 ) WITH CLUSTERING ORDER BY (occurred_at DESC, event_id ASC);
+
+-- Prevent repeated rolling-baseline scans and duplicate anomaly notices throughout one UTC day.
+CREATE TABLE IF NOT EXISTS vytron.analytics_alert_anomaly_evaluations_by_tenant_day (
+  tenant_id uuid,
+  evaluation_day date,
+  evaluated_at timestamp,
+  PRIMARY KEY ((tenant_id), evaluation_day)
+);
