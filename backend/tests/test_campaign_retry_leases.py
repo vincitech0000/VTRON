@@ -32,7 +32,7 @@ class LeaseSession:
         if query.startswith("INSERT INTO campaign_dispatch_retry_claims"):
             return Result(applied=next(self.claim_results))
         if query.startswith("SELECT worker_id"):
-            return Result(self.claim_row or SimpleNamespace(worker_id="old-worker", lease_until=datetime(2026, 1, 1, tzinfo=timezone.utc)))
+            return Result(self.claim_row or SimpleNamespace(worker_id="old-worker", lease_until=datetime(2026, 1, 1, tzinfo=timezone.utc) + timedelta(seconds=60)))
         if query.startswith("UPDATE campaign_dispatch_retry_claims"):
             return Result(applied=next(self.claim_results))
         if query.startswith("DELETE"):
@@ -71,7 +71,10 @@ def test_active_retry_lease_is_not_stolen():
 def test_expired_retry_lease_uses_compare_and_set_takeover():
     now = datetime(2026, 1, 1, tzinfo=timezone.utc)
     row = _due_row(now)
-    session = LeaseSession([row], [False, True])
+    session = LeaseSession(
+        [row], [False, True],
+        SimpleNamespace(worker_id="old-worker", lease_until=now - timedelta(seconds=1)),
+    )
     claims = claim_due_dispatch_retries(session, 4, "worker-b", now)
     assert len(claims) == 1
     assert any("IF lease_until=%s" in query for query, _ in session.calls)
