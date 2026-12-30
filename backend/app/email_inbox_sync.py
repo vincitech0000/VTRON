@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
-from urllib.request import Request, urlopen
+from urllib.request import Request as UrlRequest, urlopen
 from uuid import UUID, uuid1, uuid4
 
 from cryptography.fernet import Fernet, InvalidToken
@@ -61,7 +61,7 @@ class JmapReadClient:
             headers["Content-Type"] = content_type
         try:
             with self.opener(
-                Request(url, data=body, headers=headers, method=method),
+                UrlRequest(url, data=body, headers=headers, method=method),
                 timeout=self.timeout,
             ) as response:
                 payload = response.read(max_size + 1)
