@@ -22,7 +22,7 @@ def test_schedule_requires_future_timezone_aware_time():
     request=SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(cassandra_session=session)))
     result=schedule_campaign(str(cid),SimpleNamespace(scheduled_at=datetime.now(timezone.utc)+timedelta(hours=1)),request,{"tenant_id":str(tid),"user_id":str(uuid4())})
     assert result["status"]=="scheduled"
-    assert session.calls[-1][1][0]=="scheduled"
+    assert any("UPDATE campaigns_by_tenant" in query and params[0]=="scheduled" for query,params in session.calls)
 
 def test_schedule_rejects_naive_time():
     request=SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(cassandra_session=Session([]))))
