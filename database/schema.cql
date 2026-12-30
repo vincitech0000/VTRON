@@ -313,3 +313,12 @@ CREATE TABLE IF NOT EXISTS vytron.analytics_report_delivery_audit_by_tenant_mont
   attempt_count int, recipient_count int, error_code text,
   PRIMARY KEY ((tenant_id, event_month), occurred_at, event_id)
 ) WITH CLUSTERING ORDER BY (occurred_at DESC, event_id ASC);
+
+
+-- Aggregate PDF report download history by tenant and UTC month.
+CREATE TABLE IF NOT EXISTS vytron.analytics_report_downloads_by_tenant_month (
+  tenant_id uuid, download_month date, downloaded_at timestamp, download_id uuid,
+  report_type text, period_start date, period_end date, file_name text,
+  file_size_bytes bigint, actor_id uuid,
+  PRIMARY KEY ((tenant_id, download_month), downloaded_at, download_id)
+) WITH CLUSTERING ORDER BY (downloaded_at DESC, download_id ASC);
