@@ -248,7 +248,10 @@ then verifies the lease again immediately before the provider call. It
 requires a typed `ProviderSendResult`, stores the provider-message mapping,
 and applies conditional updates to both dispatch projections. If a delivery
 callback already advanced the same provider message to `delivered` or
-`failed`, the accepted-send projection does not overwrite that state.
+`failed`, the accepted-send projection does not overwrite that state. The
+provider-message mapping is written first, so the sender can reconcile the
+callback race even when the callback processor has not yet copied the provider
+ID into the dispatch projection.
 
 The caller must release the lease after recording success or scheduling a
 retry. This function is not called by an API route or worker yet. The normal
