@@ -15,6 +15,11 @@ Multi-tenant customer engagement platform. Cassandra is the operational source o
 - Owner-managed UPI QR payments: upload/replace a PNG, JPEG or WebP QR (2 MB max), configure UPI ID/payee/instructions, collect payment references, and manually verify or reject submissions.
 - Existing frontend dashboard shell plus a visual workflow builder at `/app/automations` (trigger selection, action-step editing, draft save, publish/unpublish, manual run requests and run-history view). Workflow execution still requires a worker; queued runs are not completed runs.
 
+## Team Inbox UI
+- Responsive `/app/inbox` interface backed by the existing tenant-scoped Cassandra inbox API.
+- Conversation filters, channel/status/priority labels, message history, status and priority updates, assignee assignment by workspace member UUID, and team-only internal notes.
+- Customer-facing message dispatch remains disabled until an official channel provider adapter and delivery webhook are configured; the UI labels this limitation rather than reporting false delivery.
+
 ## Local development
 1. Copy `.env.example` to `.env`; generate two independent random secrets (at least 32 characters each).
 2. Configure SMTP to enable email OTP.
