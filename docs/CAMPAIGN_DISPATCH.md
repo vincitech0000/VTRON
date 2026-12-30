@@ -353,5 +353,9 @@ while the internal delivery status is normalized separately. Supported
 delivery mappings include sent, delayed, delivered, opened/clicked, bounced,
 failed, complained and suppressed events. The delivery worker remains the
 only component that applies verified webhook outbox events to dispatch
-projections. Configure the webhook URL and signing secret in Resend only
-after production infrastructure and tenant secret storage are ready.
+projections. A verified `email.complained` event withdraws the affected
+contact's Email consent with a conditional Cassandra update. A later manual
+re-consent is preserved when its timestamp is newer than the complaint event,
+so delayed webhook retries cannot revoke a newer explicit grant. Configure
+the webhook URL and signing secret in Resend only after production
+infrastructure and tenant secret storage are ready.
