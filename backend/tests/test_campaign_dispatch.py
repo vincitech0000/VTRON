@@ -387,6 +387,7 @@ def test_resend_delivery_event_types_map_to_monotonic_statuses(event_type, targe
     assert DELIVERY_EVENT_STATUS[event_type] == target_status
 
 
+from datetime import timedelta
 from app.campaign_dispatch import withdraw_email_consent_for_complaint
 
 
