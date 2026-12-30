@@ -166,3 +166,100 @@ def test_adapter_registry_rejects_unsupported_channels():
     with pytest.raises(ValueError):
         register_provider_adapter(BadAdapter())
     clear_provider_adapters_for_tests()
+
+import hashlib
+import hmac
+from datetime import datetime, timezone
+
+from app.campaign_dispatch import (
+    VerifiedDeliveryEvent,
+    reserve_verified_webhook_event,
+    verify_hmac_sha256_webhook,
+)
+
+
+def _signed_headers(secret, body, timestamp):
+    signed = str(timestamp).encode("ascii") + b"." + body
+    signature = hmac.new(secret.encode(), signed, hashlib.sha256).hexdigest()
+    return {
+        "X-VYTRON-Timestamp": str(timestamp),
+        "X-VYTRON-Signature": "sha256=" + signature,
+    }
+
+
+def test_timestamped_webhook_signature_accepts_valid_payload():
+    body = b'{"id":"evt-1"}'
+    headers = _signed_headers("test-secret", body, 1_800_000_000)
+    assert verify_hmac_sha256_webhook(
+        "test-secret", headers, body, now_epoch=1_800_000_000
+    )
+
+
+def test_webhook_signature_rejects_tampering_and_wrong_secret():
+    body = b'{"id":"evt-1"}'
+    headers = _signed_headers("test-secret", body, 1_800_000_000)
+    assert not verify_hmac_sha256_webhook(
+        "wrong-secret", headers, body, now_epoch=1_800_000_000
+    )
+    assert not verify_hmac_sha256_webhook(
+        "test-secret", headers, b'{"id":"evt-2"}', now_epoch=1_800_000_000
+    )
+
+
+def test_webhook_signature_rejects_stale_timestamp():
+    body = b'{"id":"evt-1"}'
+    headers = _signed_headers("test-secret", body, 1_800_000_000)
+    assert not verify_hmac_sha256_webhook(
+        "test-secret", headers, body, now_epoch=1_800_000_400
+    )
+
+
+def test_webhook_signature_rejects_missing_headers():
+    assert not verify_hmac_sha256_webhook("test-secret", {}, b"payload")
+
+
+def test_verified_webhook_is_deduplicated_with_outbox(monkeypatch):
+    from app import campaign_dispatch
+
+    class FakeBatch:
+        def __init__(self):
+            self.statements = []
+
+        def add(self, query, params):
+            self.statements.append((query, params))
+
+    monkeypatch.setattr(campaign_dispatch, "BatchStatement", FakeBatch)
+    tenant = uuid4()
+    event = VerifiedDeliveryEvent(
+        provider_event_id="provider-event-1",
+        provider_message_id="provider-message-1",
+        event_type="delivered",
+        occurred_at=datetime.now(timezone.utc),
+        raw_payload={"delivery": "ok"},
+    )
+    session = Session([SimpleNamespace(applied=True)])
+    assert reserve_verified_webhook_event(session, tenant, "example", event) is True
+    batch = session.calls[0][0]
+    assert len(batch.statements) == 2
+    assert "IF NOT EXISTS" in batch.statements[0][0]
+    assert "campaign_dispatch_outbox_by_shard" in batch.statements[1][0]
+    assert batch.statements[0][1][0] == batch.statements[1][1][0]
+
+
+def test_duplicate_webhook_event_is_not_reenqueued(monkeypatch):
+    from app import campaign_dispatch
+
+    class FakeBatch:
+        def add(self, query, params):
+            pass
+
+    monkeypatch.setattr(campaign_dispatch, "BatchStatement", FakeBatch)
+    event = VerifiedDeliveryEvent(
+        provider_event_id="provider-event-1",
+        provider_message_id="provider-message-1",
+        event_type="delivered",
+        occurred_at=datetime.now(timezone.utc),
+        raw_payload={},
+    )
+    session = Session([SimpleNamespace(applied=False)])
+    assert reserve_verified_webhook_event(session, uuid4(), "example", event) is False
