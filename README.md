@@ -13,6 +13,8 @@ Multi-tenant customer engagement platform. Cassandra is the operational source o
 - Outbound message records are explicitly marked `not_dispatched` until an authorized channel provider adapter is configured; no fake delivery success.
 - Owner-only audit feed and role checks on privileged operations.
 - Owner-managed UPI QR payments: upload/replace a PNG, JPEG or WebP QR (2 MB max), configure UPI ID/payee/instructions, collect payment references, and manually verify or reject submissions.
+- Local-only Ollama reply suggestions for Team Inbox; the API rejects remote model hosts and never sends a suggestion.
+- Campaign Studio API/UI for tenant-scoped drafts, explicit-contact preview, timezone-aware scheduling, pause and resume. Launch is intentionally blocked until consent enforcement, provider dispatch and delivery webhooks are ready.
 - Existing frontend dashboard shell plus a visual workflow builder at `/app/automations` (trigger selection, action-step editing, draft save, publish/unpublish, manual run requests and run-history view). Workflow execution still requires a worker; queued runs are not completed runs.
 
 ## Team Inbox UI
@@ -49,3 +51,8 @@ Full frontend integration for inbox, contacts, deals, campaigns and settings; vi
 ![VYTRON brand lockup](frontend/public/images/vytron-brand-lockup.png)
 
 The PNG assets are also served by the Next.js frontend at `/app/images/vytron-hero.png` and `/app/images/vytron-brand-lockup.png`.
+
+
+Campaign Studio: `/app/campaigns` supports draft creation, preview of up to 500 explicit contact IDs, schedule, pause and resume. It does not dispatch messages. Launch returns HTTP 503 until channel consent, approved provider adapters, idempotent queueing and delivery webhooks are implemented. Audience segments and per-channel consent management are pending.
+
+Local AI: set `OLLAMA_BASE_URL=http://host.docker.internal:11434` and `OLLAMA_MODEL=qwen2.5:7b` for Docker Desktop with Ollama running on the Windows host. The endpoint only permits local Ollama hostnames, and reply suggestions are never sent automatically.
