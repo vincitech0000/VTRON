@@ -83,7 +83,7 @@ def test_customer_lifecycle_returns_funnel_cohort_retention_and_segment_performa
             _event(contact_a, previous_month, {segment_id}),
         ],
         (current_month, "contact_created"): [
-            _event(contact_c, current_month, {segment_id}),
+            _event(contact_c, current_month),
         ],
     }
     session = LifecycleAnalyticsSession(
