@@ -1,5 +1,6 @@
 from datetime import datetime, timezone
 from types import SimpleNamespace
+from uuid import uuid4
 
 from app import campaign_delivery_worker
 
