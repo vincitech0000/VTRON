@@ -139,3 +139,10 @@ Do not switch production OTP traffic until DNS, static IP, PTR, port 25, TLS, SP
 - [Stalwart security and listener hardening](https://www.stalwart.email/docs/install/security/)
 - [Stalwart protocol overview](https://www.stalwart.email/docs/)
 - [Stalwart source repository](https://github.com/stalwartlabs/stalwart)
+
+
+## VYTRON domain and mailbox management
+
+The owner-only provisioning API and tenant mapping implementation are documented in [STALWART_MAIL_ADMIN.md](STALWART_MAIL_ADMIN.md). The backend now uses current JMAP management objects, not the removed legacy REST configuration API. Existing installations must apply `database/stalwart_mail_admin.cql`; fresh installs receive the tables from `database/schema.cql`.
+
+Configure `STALWART_API_URL` and `STALWART_API_TOKEN` on the API container. The API URL must be HTTPS with a trusted certificate. The token must belong to a dedicated service account. Domain/account creation requires the matching `sysDomain*` and `sysAccount*` privileges, and Stalwart requires the caller to hold all permissions of accounts it creates or modifies. A limited key containing only `sysAccountCreate` may therefore fail for ordinary User accounts; use a dedicated provisioning principal with appropriate User permissions and a permission-scoped/inherited key, then verify the exact operation set against a staging server. Never use a frontend-visible tenant token as the management credential.
