@@ -752,7 +752,7 @@ def list_analytics_report_downloads(
     limit: int = Query(100, ge=1, le=REPORT_HISTORY_MAX_LIMIT),
     user=Depends(owner),
 ):
-    """Owner-only download history for aggregate PDF reports."""
+    """Owner-only download history for aggregate CSV and PDF reports."""
     tenant_id = UUID(user["tenant_id"])
     session = request.app.state.cassandra_session
     current_month = _report_month(datetime.now(timezone.utc))
