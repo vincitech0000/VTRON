@@ -150,6 +150,10 @@ def update_resource(resource:str,resource_id:str,body:ResourceInput,request:Requ
     elif resource=="tasks":
         mapping=s.execute("SELECT contact_id FROM task_contact_by_id WHERE tenant_id=%s AND task_id=%s",(tid,rid)).one()
         old_contact=mapping.contact_id if mapping else None
+    new_contact=None
+    if resource in ("deals","tasks"):
+        new_contact=_coerce("contact_id",data["contact_id"]) if "contact_id" in data and data["contact_id"] else (None if "contact_id" in data else old_contact)
+        _contact_exists(s,tid,new_contact)
     assignments=[]; values=[]
     for key,value in data.items():
         if resource=="tasks" and key=="contact_id": continue
@@ -160,8 +164,6 @@ def update_resource(resource:str,resource_id:str,body:ResourceInput,request:Requ
         values.extend([tid,rid])
         s.execute(f"UPDATE {table} SET {','.join(assignments)} WHERE tenant_id=%s AND {idcol}=%s",tuple(values))
     if resource in ("deals","tasks"):
-        new_contact=_coerce("contact_id",data["contact_id"]) if "contact_id" in data and data["contact_id"] else (None if "contact_id" in data else old_contact)
-        _contact_exists(s,tid,new_contact)
         if old_contact and old_contact!=new_contact:
             index_table="deals_by_contact" if resource=="deals" else "tasks_by_contact"
             key_col="deal_id" if resource=="deals" else "task_id"
