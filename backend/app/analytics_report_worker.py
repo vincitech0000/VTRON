@@ -11,6 +11,7 @@ import smtplib
 import time
 from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
+from pathlib import Path
 from uuid import UUID, uuid4
 
 from cassandra.auth import PlainTextAuthProvider
