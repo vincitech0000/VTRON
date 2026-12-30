@@ -46,7 +46,7 @@ def test_pdf_export_returns_pdf_and_enforces_bounded_range():
     session = Session()
     response = export_analytics_pdf(
         "overview", req(session), "2026-12-01", "2026-12-01",
-        {"tenant_id": str(uuid4())},
+        {"tenant_id": str(uuid4()), "user_id": str(uuid4())},
     )
     assert response.media_type == "application/pdf"
     assert "vytron-overview" in response.headers["content-disposition"]
