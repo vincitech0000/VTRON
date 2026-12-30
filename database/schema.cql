@@ -7,7 +7,7 @@ CREATE TABLE IF NOT EXISTS vytron.users_by_tenant (tenant_id uuid, user_id uuid,
 CREATE TABLE IF NOT EXISTS vytron.users_by_email (email text PRIMARY KEY, tenant_id uuid, user_id uuid, status text);
 CREATE TABLE IF NOT EXISTS vytron.contacts_by_tenant (tenant_id uuid, contact_id uuid, full_name text, email text, phone text, status text, tags set<text>, custom_fields text, created_at timestamp, updated_at timestamp, PRIMARY KEY ((tenant_id), contact_id));
 CREATE TABLE IF NOT EXISTS vytron.deals_by_tenant (tenant_id uuid, deal_id uuid, title text, contact_id uuid, pipeline text, stage text, value decimal, currency text, status text, created_at timestamp, updated_at timestamp, PRIMARY KEY ((tenant_id), deal_id));
-CREATE TABLE IF NOT EXISTS vytron.tasks_by_tenant (tenant_id uuid, task_id uuid, title text, description text, assignee_id uuid, due_at timestamp, priority text, status text, created_at timestamp, updated_at timestamp, PRIMARY KEY ((tenant_id), task_id));
+CREATE TABLE IF NOT EXISTS vytron.tasks_by_tenant (tenant_id uuid, task_id uuid, title text, description text, contact_id uuid, assignee_id uuid, due_at timestamp, priority text, status text, created_at timestamp, updated_at timestamp, PRIMARY KEY ((tenant_id), task_id));
 CREATE TABLE IF NOT EXISTS vytron.campaigns_by_tenant (tenant_id uuid, campaign_id uuid, name text, channel text, status text, audience_json text, content_json text, scheduled_at timestamp, created_at timestamp, updated_at timestamp, PRIMARY KEY ((tenant_id), campaign_id));
 CREATE TABLE IF NOT EXISTS vytron.templates_by_tenant (tenant_id uuid, template_id uuid, name text, channel text, category text, body text, status text, created_at timestamp, updated_at timestamp, PRIMARY KEY ((tenant_id), template_id));
 CREATE TABLE IF NOT EXISTS vytron.tags_by_tenant (tenant_id uuid, tag_id uuid, name text, color text, created_at timestamp, PRIMARY KEY ((tenant_id), tag_id));
@@ -37,3 +37,10 @@ CREATE TABLE IF NOT EXISTS vytron.workflow_runs_by_workflow (tenant_id uuid, wor
 -- Owner-managed UPI QR and manual payment submissions.
 CREATE TABLE IF NOT EXISTS vytron.upi_settings_by_tenant (tenant_id uuid PRIMARY KEY, upi_id text, payee_name text, instructions text, qr_image blob, qr_mime text, updated_at timestamp);
 CREATE TABLE IF NOT EXISTS vytron.payments_by_tenant (tenant_id uuid, payment_id uuid, amount decimal, currency text, description text, status text, utr text, payer_name text, review_note text, created_by uuid, created_at timestamp, updated_at timestamp, PRIMARY KEY ((tenant_id), payment_id));
+
+
+-- Customer 360 denormalized query tables. Canonical rows remain in the *_by_tenant tables.
+CREATE TABLE IF NOT EXISTS vytron.deals_by_contact (tenant_id uuid, contact_id uuid, updated_at timestamp, deal_id uuid, title text, pipeline text, stage text, value decimal, currency text, status text, PRIMARY KEY ((tenant_id, contact_id), updated_at, deal_id)) WITH CLUSTERING ORDER BY (updated_at DESC);
+CREATE TABLE IF NOT EXISTS vytron.tasks_by_contact (tenant_id uuid, contact_id uuid, updated_at timestamp, task_id uuid, title text, assignee_id uuid, due_at timestamp, priority text, status text, PRIMARY KEY ((tenant_id, contact_id), updated_at, task_id)) WITH CLUSTERING ORDER BY (updated_at DESC);
+CREATE TABLE IF NOT EXISTS vytron.conversations_by_contact (tenant_id uuid, contact_id uuid, updated_at timestamp, conversation_id uuid, channel text, status text, priority text, subject text, last_message_preview text, PRIMARY KEY ((tenant_id, contact_id), updated_at, conversation_id)) WITH CLUSTERING ORDER BY (updated_at DESC);
+CREATE TABLE IF NOT EXISTS vytron.customer_activity_by_contact (tenant_id uuid, contact_id uuid, event_id timeuuid, occurred_at timestamp, event_type text, title text, description text, resource_type text, resource_id uuid, actor_id uuid, PRIMARY KEY ((tenant_id, contact_id), event_id)) WITH CLUSTERING ORDER BY (event_id DESC);
