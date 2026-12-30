@@ -87,6 +87,9 @@ def test_rule_validation_checks_alert_type_and_metric_allowlist():
     with pytest.raises(HTTPException) as unknown:
         _validate_alert_rule({"name": "bad", "alert_type": "arbitrary_query", "config": {}})
     assert unknown.value.status_code == 422
+    with pytest.raises(HTTPException) as malformed:
+        _validate_alert_rule({"name": "bad", "alert_type": {"$where": "1=1"}, "config": {}})
+    assert malformed.value.status_code == 422
 
     with pytest.raises(HTTPException) as metric:
         _validate_alert_rule({
