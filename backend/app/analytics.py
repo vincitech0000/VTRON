@@ -1,7 +1,11 @@
-from datetime import datetime, timedelta, timezone
+import csv
+import io
+import json
+from datetime import date, datetime, timedelta, timezone
 from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from .auth import current_user
+from fastapi.responses import StreamingResponse
+from .auth import current_user, owner
 
 router = APIRouter()
 METRICS = {
@@ -373,3 +377,97 @@ def customer_lifecycle_analytics(
             "Segment membership is snapshotted at event time."
         ),
     }
+
+
+MAX_EXPORT_DAYS = 366
+DASHBOARD_WIDGETS = {
+    "workspace_activity", "campaign_delivery", "customer_lifecycle"
+}
+
+
+def _parse_report_date(value, field_name):
+    try:
+        return date.fromisoformat(value)
+    except (TypeError, ValueError):
+        raise HTTPException(422, f"{field_name} must use YYYY-MM-DD format")
+
+
+@router.get("/analytics/export/overview.csv")
+def export_overview_csv(
+    request: Request,
+    start_date: str,
+    end_date: str,
+    user=Depends(current_user),
+):
+    """Export daily workspace metrics for a tenant-scoped, bounded date range."""
+    start = _parse_report_date(start_date, "start_date")
+    end = _parse_report_date(end_date, "end_date")
+    if end < start:
+        raise HTTPException(422, "end_date must be on or after start_date")
+    if (end - start).days + 1 > MAX_EXPORT_DAYS:
+        raise HTTPException(422, "CSV exports are limited to 366 days; narrow the date range")
+
+    session = request.app.state.cassandra_session
+    tenant_id = UUID(user["tenant_id"])
+    output = io.StringIO(newline="")
+    writer = csv.writer(output)
+    writer.writerow(["date", *METRICS.keys()])
+    day = start
+    while day <= end:
+        values = []
+        for metric in METRICS:
+            row = session.execute(
+                "SELECT COUNT(*) AS total FROM analytics_events_by_tenant_day "
+                "WHERE tenant_id=%s AND metric_day=%s AND metric=%s",
+                (tenant_id, day, metric),
+            ).one()
+            values.append(int(getattr(row, "total", 0) or 0) if row else 0)
+        writer.writerow([day.isoformat(), *values])
+        day += timedelta(days=1)
+
+    filename = f"vytron-workspace-analytics-{start.isoformat()}-to-{end.isoformat()}.csv"
+    return StreamingResponse(
+        iter([output.getvalue()]),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@router.get("/analytics/dashboard-preferences")
+def get_dashboard_preferences(request: Request, user=Depends(current_user)):
+    session = request.app.state.cassandra_session
+    tenant_id = UUID(user["tenant_id"])
+    row = session.execute(
+        "SELECT widgets_json,updated_at FROM analytics_dashboard_preferences_by_tenant "
+        "WHERE tenant_id=%s",
+        (tenant_id,),
+    ).one()
+    if not row:
+        return {"widgets": ["workspace_activity", "campaign_delivery", "customer_lifecycle"]}
+    try:
+        widgets = json.loads(row.widgets_json or "[]")
+    except (TypeError, ValueError):
+        widgets = ["workspace_activity", "campaign_delivery", "customer_lifecycle"]
+    return {"widgets": [item for item in widgets if item in DASHBOARD_WIDGETS]}
+
+
+@router.put("/analytics/dashboard-preferences")
+def update_dashboard_preferences(
+    request: Request,
+    body: dict,
+    user=Depends(owner),
+):
+    widgets = body.get("widgets")
+    if not isinstance(widgets, list) or not widgets or len(widgets) > len(DASHBOARD_WIDGETS):
+        raise HTTPException(422, "widgets must be a non-empty list of supported dashboard widgets")
+    if any(not isinstance(item, str) or item not in DASHBOARD_WIDGETS for item in widgets):
+        raise HTTPException(422, "widgets contains an unsupported dashboard widget")
+    if len(set(widgets)) != len(widgets):
+        raise HTTPException(422, "widgets must not contain duplicates")
+    tenant_id = UUID(user["tenant_id"])
+    request.app.state.cassandra_session.execute(
+        "INSERT INTO analytics_dashboard_preferences_by_tenant "
+        "(tenant_id,widgets_json,updated_by,updated_at) VALUES (%s,%s,%s,%s)",
+        (tenant_id, json.dumps(widgets), UUID(user["user_id"]), datetime.now(timezone.utc)),
+    )
+    return {"widgets": widgets, "saved": True}
