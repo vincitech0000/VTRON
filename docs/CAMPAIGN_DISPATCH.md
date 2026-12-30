@@ -385,8 +385,10 @@ Owner-only campaign delivery diagnostics are exposed through
 pending/stale callback records, attempts and bounded error summaries; all
 queries are tenant-scoped and capped to 5,000 dispatches. Results support
 bounded pagination with `limit` (1–500, default 100) and `offset` (default
-0), and return `total_items` and `has_more` so the Operations panel can
-navigate larger callback histories without truncating them to the first page.
+0), plus a `state` filter (`all`, `processed`, `pending`, `stale` or
+`dead_letter`). Responses return `total_items` and `has_more` for the
+selected filter so the Operations panel can navigate larger callback
+histories without truncating them to the first page.
 
 
 Verified callbacks for provider messages that have no tenant-scoped
