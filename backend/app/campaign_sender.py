@@ -6,16 +6,24 @@ lease-backed send claim before enabling external side effects.
 """
 import json
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import Any, Callable
 from uuid import UUID
 
 from .campaign_dispatch import (
     DispatchBlocked,
     ProviderSendRequest,
+    ProviderSendResult,
+    register_provider_message,
     check_recipient_consent,
     check_approved_template,
 )
 from .campaign_provider_config import load_tenant_provider_config
+from .campaign_send_claims import (
+    DispatchSendClaim,
+    dispatch_send_shard,
+    verify_dispatch_send_claim,
+)
 
 
 @dataclass(frozen=True)
@@ -137,3 +145,127 @@ def send_prepared_campaign_dispatch(prepared, adapter):
         prepared.request.channel,
     )
     return send_with_key(prepared.request, idempotency_key=key)
+
+
+def _mark_dispatch_provider_accepted(
+    session: Any,
+    prepared: PreparedCampaignDispatch,
+    result: ProviderSendResult,
+) -> None:
+    """Persist provider correlation before exposing the accepted state."""
+    message_id = str(result.provider_message_id or "").strip()
+    if not message_id:
+        raise DispatchBlocked("Provider accepted no trackable message identifier")
+    if not isinstance(result.accepted_at, datetime):
+        raise DispatchBlocked("Provider acceptance timestamp is invalid")
+    accepted_at = (
+        result.accepted_at.replace(tzinfo=timezone.utc)
+        if result.accepted_at.tzinfo is None
+        else result.accepted_at.astimezone(timezone.utc)
+    )
+    request = prepared.request
+
+    # Persist correlation first. If the process crashes after provider
+    # acceptance, a retry with the same provider idempotency key can recover
+    # this same message ID and finish the projection updates.
+    register_provider_message(
+        session,
+        request.tenant_id,
+        prepared.provider,
+        message_id,
+        request.dispatch_id,
+        accepted_at,
+    )
+
+    update_by_id = session.execute(
+        "UPDATE campaign_dispatch_by_id SET status=%s,attempt_count=%s,provider=%s,"
+        "provider_message_id=%s,updated_at=%s,sent_at=%s,last_error=%s "
+        "WHERE tenant_id=%s AND dispatch_id=%s IF status=%s",
+        (
+            "sent", prepared.attempt_count, prepared.provider, message_id,
+            accepted_at, accepted_at, None, request.tenant_id,
+            request.dispatch_id, "queued",
+        ),
+    ).one()
+    if not bool(getattr(update_by_id, "applied", False)):
+        existing = session.execute(
+            "SELECT status,provider,provider_message_id FROM campaign_dispatch_by_id "
+            "WHERE tenant_id=%s AND dispatch_id=%s",
+            (request.tenant_id, request.dispatch_id),
+        ).one()
+        if not (
+            existing
+            and str(existing.status or "").casefold() in {"sent", "delivered", "failed"}
+            and existing.provider == prepared.provider
+            and existing.provider_message_id == message_id
+        ):
+            raise DispatchBlocked("Dispatch state changed before provider acceptance was recorded")
+
+    update_by_campaign = session.execute(
+        "UPDATE campaign_dispatch_by_campaign SET status=%s,attempt_count=%s,provider=%s,"
+        "provider_message_id=%s,updated_at=%s,sent_at=%s,last_error=%s "
+        "WHERE tenant_id=%s AND campaign_id=%s AND dispatch_id=%s IF status=%s",
+        (
+            "sent", prepared.attempt_count, prepared.provider, message_id,
+            accepted_at, accepted_at, None, request.tenant_id,
+            request.campaign_id, request.dispatch_id, "queued",
+        ),
+    ).one()
+    if not bool(getattr(update_by_campaign, "applied", False)):
+        existing = session.execute(
+            "SELECT status,provider,provider_message_id FROM campaign_dispatch_by_campaign "
+            "WHERE tenant_id=%s AND campaign_id=%s AND dispatch_id=%s",
+            (request.tenant_id, request.campaign_id, request.dispatch_id),
+        ).one()
+        if not (
+            existing
+            and str(existing.status or "").casefold() in {"sent", "delivered", "failed"}
+            and existing.provider == prepared.provider
+            and existing.provider_message_id == message_id
+        ):
+            raise DispatchBlocked("Campaign dispatch projection could not be reconciled")
+
+
+def send_claimed_campaign_dispatch(
+    session: Any,
+    tenant_id: UUID,
+    dispatch_id: UUID,
+    claim: DispatchSendClaim,
+    adapter: Any,
+    recipient_resolver: RecipientResolver = default_campaign_recipient_resolver,
+    now: datetime | None = None,
+) -> ProviderSendResult:
+    """Run preflight and an idempotent provider send under a live send claim.
+
+    The caller owns claim release. A claim must remain live for the bounded
+    provider request; provider adapters must enforce a timeout shorter than
+    the lease or renew it while waiting.
+    """
+    if not isinstance(claim, DispatchSendClaim):
+        raise DispatchBlocked("A valid outbound dispatch claim is required")
+    if (
+        claim.tenant_id != tenant_id
+        or claim.dispatch_id != dispatch_id
+        or claim.shard != dispatch_send_shard(tenant_id, dispatch_id)
+    ):
+        raise DispatchBlocked("Dispatch claim does not match the tenant dispatch")
+
+    if not verify_dispatch_send_claim(session, claim, now=now):
+        raise DispatchBlocked("Dispatch send claim is missing, expired or no longer owned")
+
+    prepared = prepare_campaign_dispatch_attempt(
+        session, tenant_id, dispatch_id, recipient_resolver
+    )
+    if (
+        prepared.request.tenant_id != claim.tenant_id
+        or prepared.request.dispatch_id != claim.dispatch_id
+    ):
+        raise DispatchBlocked("Prepared dispatch does not match its send claim")
+    if not verify_dispatch_send_claim(session, claim, now=now):
+        raise DispatchBlocked("Dispatch send claim expired during preflight")
+
+    result = send_prepared_campaign_dispatch(prepared, adapter)
+    if not isinstance(result, ProviderSendResult):
+        raise DispatchBlocked("Provider adapter returned an invalid send result")
+    _mark_dispatch_provider_accepted(session, prepared, result)
+    return result
