@@ -76,3 +76,16 @@ No further Cassandra tables are required for this mailbox client. The command mu
 ## Validation
 
 CI includes mocked tests for Basic authentication, JMAP session/account selection, HTTP error sanitization, encrypted cookie issuance, tenant/user binding, inactive mailbox rejection, and the draft/import/submission sequence. External live Stalwart testing remains a deployment acceptance requirement: mailbox sign-in, folder reads, inbound message sync, sending, MX receipt, and attachment round-trip.
+
+
+## Live mailbox synchronization
+
+Stalwart's JMAP session advertises an EventSource URL. VYTRON proxies a filtered `Email,Mailbox` Server-Sent Events stream through FastAPI so the browser never receives mailbox credentials or a Stalwart Authorization header.
+
+- `POST /v1/mail/events-ticket`: owner-authenticated request that requires the active encrypted mailbox session and returns a signed 20-minute stream ticket.
+- `GET /v1/mail/events?ticket=<ticket>`: verifies the ticket and HttpOnly mailbox cookie, rechecks the tenant-to-mailbox mapping, then proxies Stalwart's advertised same-origin JMAP EventSource.
+- The Stalwart URL must be HTTPS and match the configured mail host; an unexpected cross-origin event URL is rejected.
+- The proxy requests only `Email,Mailbox` changes, uses `closeafter=state` and a 45-second keep-alive ping. The browser's EventSource reconnects after a state notification and VYTRON refreshes the current folder/messages.
+- The browser rotates the short-lived ticket periodically while the mailbox is open. The existing manual Refresh control remains available as a fallback.
+
+The stream ticket contains only tenant, user, mailbox and expiry claims, is signed with `VYTRON_TOKEN_SECRET`, and is useful only together with the encrypted mailbox cookie. It never contains the mailbox password. Backend tests cover signature tampering, expiry, tenant/account binding, event URL origin validation, Basic auth to Stalwart and SSE framing.
