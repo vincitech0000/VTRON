@@ -37,7 +37,7 @@ export default function AutomationsPage() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState("");
-  const [runs, setRuns] = useState<any[]>([]);
+  const [runs, setRuns] = useState<any[]>([]);\n  const [isOwner, setIsOwner] = useState(false);
 
   const headers = useCallback(() => {
     const token = typeof window !== "undefined" ? localStorage.getItem("vytron_token") : null;
@@ -55,7 +55,7 @@ export default function AutomationsPage() {
     finally { setLoading(false); }
   }, [headers]);
 
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => { void load(); void fetch(API + "/v1/auth/me", { headers: headers() }).then(r => r.ok ? r.json() : null).then(d => setIsOwner(d?.role === "owner")).catch(() => setIsOwner(false)); }, [load, headers]);
 
   const choose = (flow: Flow) => {
     setSelected(flow); setName(flow.name); setDescription(flow.description || ""); setTrigger(flow.trigger_type);
@@ -98,6 +98,19 @@ export default function AutomationsPage() {
       const refreshed = await fetch(API + "/v1/workflows/" + selected.workflow_id, { headers: headers() }).then(r => r.json());
       choose(refreshed);
     } catch (error) { setNotice(error instanceof Error ? error.message : "Action failed."); }
+    finally { setSaving(false); }
+  };
+
+  const controlRun = async (workflowId: string, runId: string, action: "pause" | "resume" | "cancel" | "retry") => {
+    setSaving(true); setNotice("");
+    try {
+      const response = await fetch(API + "/v1/workflows/" + workflowId + "/runs/" + runId + "/" + action, { method: "POST", headers: headers() });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.detail || action + " failed.");
+      setNotice("Run " + (action === "retry" || action === "resume" ? "queued for " + action + "." : action + "d."));
+      const refreshed = await fetch(API + "/v1/workflows/" + workflowId + "/runs", { headers: headers() }).then(r => r.json());
+      setRuns(refreshed.items || []);
+    } catch (error) { setNotice(error instanceof Error ? error.message : "Run control failed."); }
     finally { setSaving(false); }
   };
 
@@ -146,7 +159,7 @@ export default function AutomationsPage() {
             {canEdit && <div className="rounded-2xl border border-dashed border-slate-300 bg-slate-50 p-4"><div className="mb-3 text-xs font-semibold uppercase tracking-wider text-slate-500">Add an action</div><div className="grid gap-2 sm:grid-cols-2">{stepTypes.map(meta => {const Icon=meta.icon;return <button key={meta.type} onClick={()=>addStep(meta.type)} className="flex items-center gap-3 rounded-xl border border-slate-200 bg-white p-3 text-left hover:border-indigo-300 hover:bg-indigo-50"><Icon size={17} className="text-indigo-600"/><span><b className="block text-sm">{meta.label}</b><small className="text-xs text-slate-500">{meta.description}</small></span><Plus size={15} className="ml-auto text-slate-400"/></button>})}</div></div>}
             <div className="mt-5 flex flex-wrap gap-2"><button disabled={saving || !canEdit || name.trim().length<2 || steps.length===0} onClick={save} className="flex items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-40"><Save size={16}/>{saving?"Saving...":"Save draft"}</button>{selected && selected.status !== "published" && <button disabled={saving} onClick={()=>void action("publish")} className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-sm font-semibold text-emerald-700"><Check size={16}/> Publish</button>}{selected && selected.status === "published" && <><button disabled={saving} onClick={()=>void action("unpublish")} className="rounded-xl border border-slate-200 px-4 py-2.5 text-sm font-semibold">Unpublish</button><button disabled={saving} onClick={()=>void action("run")} className="flex items-center gap-2 rounded-xl bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white"><CirclePlay size={16}/> Run now</button></>}</div>
           </div>
-          {selected && <div className="mt-8 border-t border-slate-100 pt-5"><div className="mb-3 flex items-center gap-2 font-semibold"><Activity size={16}/> Recent runs</div>{runs.length===0?<p className="text-sm text-slate-500">No runs recorded yet.</p>:<div className="space-y-2">{runs.map(run=><div key={run.run_id} className="flex flex-wrap items-center justify-between rounded-lg bg-slate-50 px-3 py-2 text-xs"><span className="font-medium">{run.trigger_source} · {run.run_id.slice(0,8)}</span><span className="text-slate-500">{run.status} · {run.started_at}</span></div>)}</div>}</div>}
+          {selected && <div className="mt-8 border-t border-slate-100 pt-5"><div className="mb-3 flex items-center gap-2 font-semibold"><Activity size={16}/> Recent runs</div>{runs.length===0?<p className="text-sm text-slate-500">No runs recorded yet.</p>:<div className="space-y-2">{runs.map(run=><div key={run.run_id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-50 px-3 py-2 text-xs"><span className="font-medium">{run.trigger_source} · {run.run_id.slice(0,8)}</span><span className="text-slate-500">{run.status} · {run.started_at}</span>{isOwner&&<span className="flex flex-wrap gap-1">{["queued","running","waiting"].includes(run.status)&&<button disabled={saving} onClick={()=>void controlRun(selected.workflow_id,run.run_id,"pause")} className="rounded border px-2 py-1">Pause</button>}{run.status==="paused"&&<button disabled={saving} onClick={()=>void controlRun(selected.workflow_id,run.run_id,"resume")} className="rounded border px-2 py-1">Resume</button>}{run.status==="failed"&&<button disabled={saving} onClick={()=>void controlRun(selected.workflow_id,run.run_id,"retry")} className="rounded border px-2 py-1">Retry</button>}{!["completed","failed","cancelled"].includes(run.status)&&<button disabled={saving} onClick={()=>void controlRun(selected.workflow_id,run.run_id,"cancel")} className="rounded border px-2 py-1 text-red-700">Cancel</button>}</span>}</div>)}</div>}</div>}
           <p className="mt-6 rounded-xl bg-amber-50 px-4 py-3 text-xs leading-5 text-amber-800">Execution note: workflow definitions, publishing and run queuing are connected to the API. A Kafka-backed worker is still required to execute actions, waits, retries and conditional branches; queued runs are not reported as completed.</p>
         </section>
       </div>
