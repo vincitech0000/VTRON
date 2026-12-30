@@ -79,6 +79,11 @@ def test_reservation_appends_lwt_and_outbox_in_one_batch(monkeypatch):
     assert "IF NOT EXISTS" in batch.statements[0][0]
     assert "campaign_dispatch_outbox_by_shard" in batch.statements[1][0]
     assert batch.statements[0][1][0] == batch.statements[1][1][0]
+    import json
+    queued_event = json.loads(batch.statements[1][1][-1])
+    assert queued_event["event_type"] == "campaign.dispatch.queued"
+    assert queued_event["tenant_id"] == str(tenant)
+    assert queued_event["dispatch_id"] == str(result.dispatch_id)
 
 
 def test_duplicate_reservation_returns_existing_dispatch_without_new_outbox():
