@@ -236,3 +236,22 @@ and callback intake are not included. The 24-hour provider window must be
 respected by a future retry worker; after that window, it must reconcile
 before resubmitting. WhatsApp, Telegram and SMTP remain blocked by the
 provider-idempotency send gate.
+
+
+## Guarded send orchestration
+
+`send_claimed_campaign_dispatch()` now joins the lease claim, sender preflight
+and provider-idempotent send contract. It verifies that the claim belongs to
+the exact tenant/dispatch, verifies lease ownership, reruns consent, approved
+template, campaign state, provider configuration and recipient resolution,
+then verifies the lease again immediately before the provider call. It
+requires a typed `ProviderSendResult`, stores the provider-message mapping,
+and applies conditional updates to both dispatch projections. If a delivery
+callback already advanced the same provider message to `delivered` or
+`failed`, the accepted-send projection does not overwrite that state.
+
+The caller must release the lease after recording success or scheduling a
+retry. This function is not called by an API route or worker yet. The normal
+sender consumer, bounded worker heartbeat, retry reconciliation, provider
+webhook verification and real Cassandra integration tests remain outstanding.
+Campaign launch stays HTTP 503.
