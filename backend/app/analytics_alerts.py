@@ -172,6 +172,17 @@ def update_analytics_alert_rule(rule_id: str, request: Request, body: dict, user
         (tenant_id, rid),
     ).one():
         raise HTTPException(404, "Alert rule not found")
+    if values["alert_type"] == "metric_anomaly":
+        existing_rules = list(session.execute(
+            "SELECT rule_id,alert_type FROM analytics_alert_rules_by_tenant WHERE tenant_id=%s LIMIT %s",
+            (tenant_id, MAX_RULES_PER_TENANT),
+        ))
+        anomaly_count = sum(
+            1 for row in existing_rules
+            if row.rule_id != rid and getattr(row, "alert_type", None) == "metric_anomaly"
+        )
+        if anomaly_count >= MAX_METRIC_ANOMALY_RULES_PER_TENANT:
+            raise HTTPException(409, "A workspace can have at most 10 metric anomaly rules")
     now = datetime.now(timezone.utc)
     session.execute(
         "UPDATE analytics_alert_rules_by_tenant SET name=%s,alert_type=%s,config_json=%s,"
@@ -194,10 +205,20 @@ def delete_analytics_alert_rule(rule_id: str, request: Request, user=Depends(own
     except ValueError:
         raise HTTPException(400, "Invalid alert rule ID")
     tenant_id = UUID(user["tenant_id"])
-    request.app.state.cassandra_session.execute(
+    session = request.app.state.cassandra_session
+    session.execute(
         "DELETE FROM analytics_alert_rules_by_tenant WHERE tenant_id=%s AND rule_id=%s",
         (tenant_id, rid),
     )
+    remaining = list(session.execute(
+        "SELECT rule_id FROM analytics_alert_rules_by_tenant WHERE tenant_id=%s LIMIT %s",
+        (tenant_id, 1),
+    ))
+    if not remaining:
+        session.execute(
+            "DELETE FROM analytics_alert_rule_tenants_by_shard WHERE shard=%s AND tenant_id=%s",
+            (tenant_id.int % ALERT_SHARDS, tenant_id),
+        )
     return {"rule_id": rule_id, "deleted": True}
 
 
@@ -376,7 +397,7 @@ def alert_delivery_failure(session, tenant_id, report_id, run_id, report_name, e
         )
         try:
             _emit_alert(
-                session, tenant_id, rule, f"delivery:{run_id}", title, body,
+                session, tenant_id, rule, f"delivery:{report_id}", title, body,
                 now=now, severity="critical",
             )
         except Exception:
