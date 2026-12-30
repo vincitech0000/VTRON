@@ -150,30 +150,26 @@ def process_run(session, event):
     workflow_id = UUID(event["workflow_id"])
     run_id = UUID(event["run_id"])
     actor_id = UUID(event["actor_id"]) if event.get("actor_id") else None
-    workflow = session.execute(
-        "SELECT status,version,steps_json FROM workflows_by_tenant WHERE tenant_id=%s AND workflow_id=%s",
-        (tenant_id,workflow_id),
+    version = int(event.get("workflow_version", 1))
+    snapshot = session.execute(
+        "SELECT snapshot_json FROM workflow_versions_by_tenant WHERE tenant_id=%s AND workflow_id=%s AND version=%s",
+        (tenant_id,workflow_id,version),
     ).one()
-    if not workflow:
-        _update_run(session,tenant_id,workflow_id,run_id,"failed",datetime.now(timezone.utc),"Workflow not found")
+    if not snapshot:
+        _update_run(session,tenant_id,workflow_id,run_id,"failed",datetime.now(timezone.utc),"Published workflow version snapshot not found")
         return
-    if workflow.status != "published":
-        _update_run(session,tenant_id,workflow_id,run_id,"failed",datetime.now(timezone.utc),"Workflow is not published")
-        return
-    if int(workflow.version) != int(event.get("workflow_version", workflow.version)):
-        _update_run(session,tenant_id,workflow_id,run_id,"failed",datetime.now(timezone.utc),"Workflow version changed before execution")
-        return
+    definition = _json(snapshot.snapshot_json)
     payload = event.get("payload") or {}
     session.execute(
         "INSERT INTO workflow_run_state_by_id (tenant_id,run_id,workflow_id,steps_json,payload_json,actor_id,step_index,status,attempts,updated_at,error_text) "
         "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) IF NOT EXISTS",
-        (tenant_id,run_id,workflow_id,workflow.steps_json,json.dumps(payload),actor_id,0,"queued",0,datetime.now(timezone.utc),None),
+        (tenant_id,run_id,workflow_id,json.dumps(definition.get("steps",[])),json.dumps(payload),actor_id,0,"queued",0,datetime.now(timezone.utc),None),
     )
     state = session.execute(
         "SELECT steps_json,payload_json,actor_id,step_index,status,attempts FROM workflow_run_state_by_id WHERE tenant_id=%s AND run_id=%s",
         (tenant_id,run_id),
     ).one()
-    if not state or state.status in ("completed","failed"):
+    if not state or state.status in ("completed","failed","cancelled","paused"):
         return
     if state.status == "waiting" and event.get("kind") != "resume":
         return
@@ -193,6 +189,9 @@ def process_run(session, event):
     _update_run(session,tenant_id,workflow_id,run_id,"running")
     try:
         while index < len(steps):
+            live_state = session.execute("SELECT status FROM workflow_run_state_by_id WHERE tenant_id=%s AND run_id=%s",(tenant_id,run_id)).one()
+            if not live_state or live_state.status in ("paused","cancelled"):
+                return
             step = steps[index]
             kind = step.get("type")
             if kind == "wait":
