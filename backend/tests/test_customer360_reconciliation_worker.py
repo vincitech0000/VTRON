@@ -21,7 +21,7 @@ class FakeSession:
     def execute(self, query, params, **kwargs):
         self.calls.append((str(query),params,kwargs))
         if "customer360_reconciliation_state_by_tenant" in str(query) and "SELECT" in str(query):
-            return SimpleNamespace(paging_state=None)
+            return SimpleNamespace(one=lambda: None)
         if "FROM deals_by_tenant" in str(query) or "FROM tasks_by_tenant" in str(query):
             return FakePageResult(self.rows,self.next_state)
         return SimpleNamespace()
