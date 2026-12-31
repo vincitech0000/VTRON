@@ -78,6 +78,13 @@ def verify_unsubscribe_token(token: str) -> tuple[UUID, UUID]:
 
 
 def create_unsubscribe_url(tenant_id: UUID, contact_id: UUID) -> str:
+    """RFC 8058 endpoint used in List-Unsubscribe header."""
+    token = create_unsubscribe_token(tenant_id, contact_id)
+    return _public_base_url() + "/v1/campaign-unsubscribe?token=" + quote(token, safe="._-")
+
+
+def create_unsubscribe_page_url(tenant_id: UUID, contact_id: UUID) -> str:
+    """Human-visible confirmation page URL."""
     token = create_unsubscribe_token(tenant_id, contact_id)
     return _public_base_url() + "/unsubscribe?token=" + quote(token, safe="._-")
 
