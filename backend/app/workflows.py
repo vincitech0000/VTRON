@@ -1,5 +1,5 @@
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from uuid import UUID, uuid4, uuid1
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
@@ -19,7 +19,7 @@ def _json(value):
 class WorkflowCreate(BaseModel):
     name: str=Field(min_length=2,max_length=160)
     description: str|None=Field(default=None,max_length=2000)
-    trigger_type: str=Field(pattern="^(manual|contact.created|contact.updated|conversation.created|conversation.resolved|deal.stage_changed)$")
+    trigger_type: str=Field(pattern="^(manual|contact.created|contact.updated|conversation.created|conversation.resolved|deal.stage_changed|task.overdue|scheduled)$")
     trigger_config: dict=Field(default_factory=dict)
     steps: list[dict]=Field(min_length=1,max_length=50)
 class WorkflowUpdate(BaseModel):
@@ -104,6 +104,19 @@ def publish_workflow(workflow_id:str,request:Request,user=Depends(current_user))
     now=datetime.now(timezone.utc)
     s.execute("INSERT INTO workflow_versions_by_tenant (tenant_id,workflow_id,version,snapshot_json,published_at) VALUES (%s,%s,%s,%s,%s)",(tid,wid,row.version,json.dumps(snapshot),now))
     s.execute("UPDATE workflows_by_tenant SET status=%s,updated_at=%s WHERE tenant_id=%s AND workflow_id=%s",("published",now,tid,wid))
+    if row.trigger_type == "scheduled":
+        config = _json(row.trigger_config_json)
+        try:
+            interval = int((config or {}).get("interval_minutes", 1440))
+        except (TypeError, ValueError):
+            raise HTTPException(422, "scheduled interval_minutes must be an integer")
+        if interval < 15 or interval > 43200:
+            raise HTTPException(422, "scheduled interval_minutes must be between 15 and 43200")
+        due_at = now + timedelta(minutes=interval)
+        s.execute(
+            "INSERT INTO workflow_schedule_due_by_shard (shard,due_at,tenant_id,workflow_id,version,interval_minutes) VALUES (%s,%s,%s,%s,%s,%s)",
+            (tid.int % 16,due_at,tid,wid,row.version,interval),
+        )
     return {"workflow_id":workflow_id,"status":"published","version":row.version}
 
 @router.post("/workflows/{workflow_id}/unpublish")
@@ -206,4 +219,22 @@ def retry_workflow_run(workflow_id:str,run_id:str,request:Request,user=Depends(o
     s.execute("UPDATE workflow_runs_by_workflow SET status=%s,finished_at=%s,error_text=%s WHERE tenant_id=%s AND workflow_id=%s AND run_id=%s",("queued",None,None,tid,wid,rid))
     event={"kind":"manual_run","tenant_id":str(tid),"workflow_id":str(wid),"run_id":str(rid),"workflow_version":row.workflow_version,"payload":_json(state.payload_json),"actor_id":str(state.actor_id) if state.actor_id else None}
     enqueue_workflow_event(s,tid,event,f"retry:{tid}:{rid}:{now.isoformat()}",now)
+    s.execute(
+        "UPDATE workflow_dead_letters_by_tenant SET status=%s,retry_count=retry_count+1,resolved_at=%s WHERE tenant_id=%s AND run_id=%s",
+        ("requeued",None,tid,rid),
+    )
     return {"run_id":run_id,"status":"queued","resumes_from_step":int(state.step_index or 0)}
+
+
+@router.get("/workflows/dead-letters")
+def list_workflow_dead_letters(request:Request,limit:int=Query(100,ge=1,le=500),user=Depends(owner)):
+    tid=_tenant(user)
+    rows=_session(request).execute(
+        "SELECT run_id,workflow_id,failed_at,trigger_source,attempts,error_text,payload_json,status,retry_count,resolved_at "
+        "FROM workflow_dead_letters_by_tenant WHERE tenant_id=%s LIMIT %s",(tid,limit)
+    )
+    return {"items":[{"run_id":str(r.run_id),"workflow_id":str(r.workflow_id),
+        "failed_at":r.failed_at.isoformat() if r.failed_at else None,"trigger_source":r.trigger_source,
+        "attempts":r.attempts,"error":r.error_text,"payload":_json(r.payload_json),
+        "status":r.status,"retry_count":r.retry_count,"resolved_at":r.resolved_at.isoformat() if r.resolved_at else None}
+        for r in rows]}
