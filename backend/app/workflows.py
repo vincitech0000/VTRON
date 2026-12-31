@@ -1,7 +1,7 @@
 import json
 from datetime import datetime, timedelta, timezone
 from uuid import UUID, uuid4, uuid1
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 from .auth import current_user, owner
 from .workflow_events import enqueue_workflow_event
@@ -25,7 +25,7 @@ class WorkflowCreate(BaseModel):
 class WorkflowUpdate(BaseModel):
     name: str|None=Field(default=None,min_length=2,max_length=160)
     description: str|None=Field(default=None,max_length=2000)
-    trigger_type: str|None=Field(default=None,pattern="^(manual|contact.created|contact.updated|conversation.created|conversation.resolved|deal.stage_changed)$")
+    trigger_type: str|None=Field(default=None,pattern="^(manual|contact.created|contact.updated|conversation.created|conversation.resolved|deal.stage_changed|task.overdue|scheduled)$")
     trigger_config: dict|None=None
     steps: list[dict]|None=Field(default=None,min_length=1,max_length=50)
 
@@ -231,7 +231,7 @@ def retry_workflow_run(workflow_id:str,run_id:str,request:Request,user=Depends(o
     return {"run_id":run_id,"status":"queued","resumes_from_step":int(state.step_index or 0)}
 
 
-@router.get("/workflows/dead-letters")
+@router.get("/workflow-dead-letters")
 def list_workflow_dead_letters(request:Request,limit:int=Query(100,ge=1,le=500),user=Depends(owner)):
     tid=_tenant(user)
     rows=_session(request).execute(
