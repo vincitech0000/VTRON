@@ -28,7 +28,7 @@ def _secret() -> bytes:
 def _public_base_url() -> str:
     value = os.getenv("VYTRON_PUBLIC_BASE_URL", "").strip().rstrip("/")
     parsed = urlparse(value)
-    if not parsed.scheme or not parsed.netloc or parsed.username or parsed.password or parsed.query or parsed.fragment:
+    if not parsed.scheme or not parsed.netloc or parsed.path not in {"", "/"} or parsed.username or parsed.password or parsed.query or parsed.fragment:
         raise HTTPException(503, "VYTRON_PUBLIC_BASE_URL must be a valid public origin")
     is_production = os.getenv("VYTRON_ENVIRONMENT", "").casefold() == "production"
     if is_production and parsed.scheme != "https":
