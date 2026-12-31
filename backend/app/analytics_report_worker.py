@@ -307,9 +307,13 @@ def purge_expired_report_files_once(session, now=None, limit=100):
             (shard, now, limit),
         ))
         for row in rows:
-            storage_path = (root / str(row.storage_key)).resolve()
-            if root in storage_path.parents and storage_path.is_file():
-                storage_path.unlink()
+            if str(row.storage_key).startswith("minio://"):
+                from app.object_storage import delete_object
+                delete_object(row.storage_key)
+            else:
+                storage_path = (root / str(row.storage_key)).resolve()
+                if root in storage_path.parents and storage_path.is_file():
+                    storage_path.unlink()
             session.execute(
                 "DELETE FROM analytics_report_downloads_by_tenant_month "
                 "WHERE tenant_id=%s AND download_month=%s AND downloaded_at=%s AND download_id=%s",
