@@ -622,3 +622,19 @@ CREATE TABLE IF NOT EXISTS vytron.analytics_rollup_worker_heartbeat_by_environme
   last_rollups int,
   last_error_code text
 );
+
+
+-- Tenant-owned internal knowledge used only when explicitly enabled by the agent.
+CREATE TABLE IF NOT EXISTS vytron.ai_knowledge_documents_by_tenant (
+  tenant_id uuid,
+  document_id uuid,
+  title text,
+  body text,
+  tags_json text,
+  status text,
+  created_by uuid,
+  created_at timestamp,
+  updated_by uuid,
+  updated_at timestamp,
+  PRIMARY KEY ((tenant_id), document_id)
+);
