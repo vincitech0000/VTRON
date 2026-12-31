@@ -28,6 +28,11 @@ export default function InboxPage() {
   const [notice,setNotice] = useState("");
   const [assignee,setAssignee] = useState("");
   const [suggestion,setSuggestion] = useState("");
+  const [suggestionId,setSuggestionId] = useState("");
+  const [suggestionEventDay,setSuggestionEventDay] = useState("");
+  const [suggestionCreatedAt,setSuggestionCreatedAt] = useState("");
+  const [suggestionFeedback,setSuggestionFeedback] = useState("");
+  const [redactPersonalData,setRedactPersonalData] = useState(true);
   const [suggesting,setSuggesting] = useState(false);
   const [aiModels,setAiModels] = useState<string[]>([]);
   const [aiModel,setAiModel] = useState("");
@@ -131,9 +136,13 @@ export default function InboxPage() {
     if(!selected) return;
     setSuggesting(true); setSuggestion(""); setNotice("");
     try {
-      const r=await apiFetch(API+"/v1/ai/reply-suggestion",{method:"POST",headers:headers(),body:JSON.stringify({conversation_id:selected.conversation_id,tone:"friendly and professional"})});
+      const r=await apiFetch(API+"/v1/ai/reply-suggestion",{method:"POST",headers:headers(),body:JSON.stringify({conversation_id:selected.conversation_id,tone:"friendly and professional",redact_personal_data:redactPersonalData})});
       const data=await r.json(); if(!r.ok) throw new Error(data.detail || "AI suggestion failed.");
       setSuggestion(data.suggestion || "");
+      setSuggestionId(data.suggestion_id || "");
+      setSuggestionEventDay(data.event_day || "");
+      setSuggestionCreatedAt(data.created_at || "");
+      setSuggestionFeedback("");
     } catch(e) { setNotice(e instanceof Error ? e.message : "AI suggestion failed."); }
     finally { setSuggesting(false); }
   };
@@ -149,6 +158,18 @@ export default function InboxPage() {
     } catch(e) {
       setNotice(e instanceof Error ? e.message : "Email synchronization failed.");
     } finally { setSyncingEmail(false); }
+  };
+
+  const submitSuggestionFeedback = async (rating:"helpful"|"not_helpful") => {
+    if(!suggestionId || !suggestionEventDay || !suggestionCreatedAt) return;
+    try {
+      const r=await apiFetch(API+"/v1/ai/reply-suggestion/feedback",{
+        method:"POST",headers:headers(),
+        body:JSON.stringify({event_id:suggestionId,event_day:suggestionEventDay,created_at:suggestionCreatedAt,rating})
+      });
+      const data=await r.json(); if(!r.ok) throw new Error(data.detail||"Could not save AI feedback.");
+      setSuggestionFeedback(rating==="helpful"?"Thanks for the feedback.":"Feedback recorded.");
+    } catch(e) { setNotice(e instanceof Error?e.message:"Could not save AI feedback."); }
   };
 
   const sendNote = async () => {
@@ -179,11 +200,11 @@ export default function InboxPage() {
       <section className="vy-thread-panel">
         {selected ? <>
           <div className="vy-thread-head"><div className="vy-customer-avatar"><UserRound size={19}/></div><div className="vy-thread-customer"><b>{selected.subject || selected.external_contact_id || "Customer conversation"}</b><small>{channelName[selected.channel]||selected.channel} · {selected.contact_id ? <a href={"/app/contacts/"+selected.contact_id} className="vy-customer-link">Open Customer 360 ↗</a> : "Contact not linked"}</small></div><label className="vy-status-select">Status<select value={selected.status} onChange={e=>void update({status:e.target.value})}><option value="open">Open</option><option value="pending">Pending</option><option value="resolved">Resolved</option><option value="closed">Closed</option></select></label></div>
-          <div className="vy-thread-toolbar"><span><ShieldCheck size={14}/> Team workspace</span><label className="vy-contact-picker">Contact<select value={selected.contact_id||""} onChange={e=>void update({contact_id:e.target.value||null})}><option value="">Not linked</option>{contacts.map(contact=><option key={contact.contact_id} value={contact.contact_id}>{contact.full_name||contact.email||contact.contact_id}</option>)}</select></label><label className="vy-ai-model-picker" title={aiStatus}>Local model<select value={aiModel} onChange={e=>void saveAiModel(e.target.value)} disabled={!aiCanManage||savingAiModel||aiModels.length===0}><option value="">{aiModels.length===0?"No local models found":"Select model"}</option>{aiModels.map(name=><option key={name} value={name}>{name}</option>)}</select><small>{aiStatus}</small></label><button className="vy-ai-suggest" onClick={()=>void suggestReply()} disabled={suggesting||!aiModel||!aiModels.includes(aiModel)}>{suggesting?<Loader2 className="spin" size={14}/>:<MessageSquare size={14}/>} {suggesting?"Generating…":"Suggest AI reply"}</button><label>Priority<select value={selected.priority} onChange={e=>void update({priority:e.target.value})}><option value="low">Low</option><option value="normal">Normal</option><option value="high">High</option><option value="urgent">Urgent</option></select></label><label className="vy-assignee">Assignee ID<input value={assignee} onChange={e=>setAssignee(e.target.value)} placeholder="Workspace member UUID"/><button onClick={()=>void update({assignee_id:assignee || null})}>Assign</button></label></div>
+          <div className="vy-thread-toolbar"><span><ShieldCheck size={14}/> Team workspace</span><label className="vy-contact-picker">Contact<select value={selected.contact_id||""} onChange={e=>void update({contact_id:e.target.value||null})}><option value="">Not linked</option>{contacts.map(contact=><option key={contact.contact_id} value={contact.contact_id}>{contact.full_name||contact.email||contact.contact_id}</option>)}</select></label><label className="vy-ai-redact-toggle" title="Masks email addresses and phone-like strings in conversation text and subject before sending it to local Ollama"><input type="checkbox" checked={redactPersonalData} onChange={e=>setRedactPersonalData(e.target.checked)}/> Mask emails/phones</label><label className="vy-ai-model-picker" title={aiStatus}>Local model<select value={aiModel} onChange={e=>void saveAiModel(e.target.value)} disabled={!aiCanManage||savingAiModel||aiModels.length===0}><option value="">{aiModels.length===0?"No local models found":"Select model"}</option>{aiModels.map(name=><option key={name} value={name}>{name}</option>)}</select><small>{aiStatus}</small></label><button className="vy-ai-suggest" onClick={()=>void suggestReply()} disabled={suggesting||!aiModel||!aiModels.includes(aiModel)}>{suggesting?<Loader2 className="spin" size={14}/>:<MessageSquare size={14}/>} {suggesting?"Generating…":"Suggest AI reply"}</button><label>Priority<select value={selected.priority} onChange={e=>void update({priority:e.target.value})}><option value="low">Low</option><option value="normal">Normal</option><option value="high">High</option><option value="urgent">Urgent</option></select></label><label className="vy-assignee">Assignee ID<input value={assignee} onChange={e=>setAssignee(e.target.value)} placeholder="Workspace member UUID"/><button onClick={()=>void update({assignee_id:assignee || null})}>Assign</button></label></div>
           <div className="vy-messages">
             {messages.length===0 ? <div className="vy-empty"><MessageSquare size={22}/>No messages in this conversation.</div> : messages.map(m=><article key={m.message_id} className={"vy-message "+m.direction}><div className="vy-message-kind">{m.direction==="internal"?"Internal team note":m.direction==="inbound"?(selected.channel==="email"?"Email received":"Customer"):(selected.channel==="email"?"Sent email":"Outbound record")}</div><p>{m.content}</p><time>{stamp(m.created_at)}{m.direction==="outbound" && m.delivery_status==="not_dispatched" ? " · Not sent (provider not connected)" : ""}</time></article>)}
           </div>
-          {suggestion && <div className="vy-ai-suggestion"><div><b>Local AI reply suggestion</b><span>Generated with Ollama · Not sent</span></div><p>{suggestion}</p><button onClick={()=>void navigator.clipboard.writeText(suggestion)}>Copy suggestion</button></div>}
+          {suggestion && <div className="vy-ai-suggestion"><div><b>Local AI reply suggestion</b><span>Generated with Ollama · Not sent · {redactPersonalData?"Email/phone masking enabled":"Masking disabled"}</span></div><p>{suggestion}</p><div className="vy-ai-feedback"><button onClick={()=>void navigator.clipboard.writeText(suggestion)}>Copy suggestion</button><span><button disabled={!suggestionId||!!suggestionFeedback} onClick={()=>void submitSuggestionFeedback("helpful")}>Helpful</button><button disabled={!suggestionId||!!suggestionFeedback} onClick={()=>void submitSuggestionFeedback("not_helpful")}>Not helpful</button>{suggestionFeedback&&<small>{suggestionFeedback}</small>}</span></div></div>}
           <div className="vy-composer"><div className="vy-internal-label"><Users size={14}/> Internal note · visible to your team only</div><textarea value={draft} onChange={e=>setDraft(e.target.value)} placeholder="Write an internal note for your team…" rows={3}/><div className="vy-composer-foot"><span>Customer delivery is disabled until a channel provider is configured.</span><button disabled={sending || !draft.trim()} onClick={()=>void sendNote()}>{sending?<Loader2 className="spin" size={15}/>:<Send size={15}/>} Add note</button></div></div>
         </> : <div className="vy-empty vy-no-selection"><Inbox size={30}/><b>Select a conversation</b><span>Choose a customer conversation to view its history and collaborate.</span></div>}
       </section>
