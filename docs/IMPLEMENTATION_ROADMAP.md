@@ -28,7 +28,8 @@ Acceptance: a repeatable backfill produces the same profile cards after multiple
 - [x] Add dynamic audience segments with tenant-scoped create/list/preview and campaign preview integration.
 - [x] Add approved template eligibility validation and per-channel consent gating.
 - [ ] Complete WhatsApp/Telegram provider adapters and live provider dispatch/callback acceptance.
-- [ ] Add Kafka dispatch queue, rate limits, retries, idempotency, delivery webhooks and unsubscribe handling.
+- [x] Add tenant-scoped Cassandra dispatch/outbox reservations, recipient idempotency, bounded retries, Resend signature-verified delivery webhooks, callback deduplication and complaint-based Email consent withdrawal.
+- [ ] Decide whether a Kafka campaign dispatch topic is required; add tenant throughput/rate controls and a signed customer-facing unsubscribe/preference-center flow, then validate all paths with provider accounts.
 - [x] Add campaign resume controls and campaign delivery analytics.
 - [x] Add tenant-scoped owner/admin campaign approval requests, compare-and-set decisions, immutable approval history and server-side schedule/launch gates.
 - [x] Add configurable tenant sending windows with IANA timezone, weekday rules, schedule deferral and due-worker rechecks.
@@ -76,9 +77,12 @@ Acceptance: every displayed metric has a defined event source, timezone, aggrega
 - [ ] Run all Cassandra migrations on a disposable staging cluster and test backup/restore.
 - [ ] Test tenant isolation, pagination, concurrent updates, worker restarts and failure injection.
 - [ ] Verify Kafka, Redis, MinIO and Ollama health and resource limits.
-- [ ] Verify provider credentials, webhooks, consent and opt-out flows.
-- [ ] Run full backend tests, frontend production build, security checks and load tests.
-- [ ] Prepare deployment runbook and rollback plan.
+- [x] Implement tenant-scoped provider config references, approved-template/consent gates, Resend signed callbacks and complaint-based Email consent withdrawal in code.
+- [ ] Verify real provider credentials/webhooks/test sends and complete signed customer-facing unsubscribe/preference-center flow.
+- [x] Run full backend tests, frontend production build and production image build in GitHub Actions (454 backend tests passed on the verified code head).
+- [ ] Run external security scans, concurrency/failure-injection and production-scale load/failover tests.
+- [x] Prepare production deployment runbook and document code rollback/Cassandra forward-fix strategy.
+- [ ] Obtain operator/change-board approval and rehearse rollback on target HA topology.
 
 ## Current implemented scope
 
