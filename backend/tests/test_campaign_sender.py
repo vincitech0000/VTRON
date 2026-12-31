@@ -232,7 +232,7 @@ def test_claimed_sender_rejects_provider_result_without_contract_type(monkeypatc
         campaign_sender.ProviderSendRequest(
             tenant_id=tenant, campaign_id=uuid4(), dispatch_id=dispatch_id,
             contact_id=uuid4(), channel="email", template_id=uuid4(),
-            recipient="customer@example.com", variables={"subject": "Hello", "body": "Welcome"},
+            recipient="customer@example.com", variables={"subject": "Approved subject", "body": "Approved body"},
         ),
         "resend", 1,
     )
