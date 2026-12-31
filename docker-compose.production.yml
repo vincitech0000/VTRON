@@ -151,8 +151,11 @@ services:
       CASSANDRA_SSL_ENABLED: "true"
       CASSANDRA_SSL_CA_FILE: /run/secrets/cassandra-ca.pem
       CASSANDRA_CONSISTENCY_LEVEL: LOCAL_QUORUM
+      MINIO_SECURE: "true"
+      MINIO_CA_CERT: /run/secrets/minio-ca.pem
     volumes:
       - ${CASSANDRA_SSL_CA_FILE_HOST:?Set CASSANDRA_SSL_CA_FILE_HOST}:/run/secrets/cassandra-ca.pem:ro
+      - ${MINIO_CA_FILE_HOST:?Set MINIO_CA_FILE_HOST}:/run/secrets/minio-ca.pem:ro
       - report_data:/data/reports
     networks: [vytron]
 
