@@ -581,3 +581,12 @@ Existing installations must apply `database/campaign_approvals.cql` before using
 ## Remaining provider and scheduling constraints
 
 The approval workflow does not make an unimplemented channel safe. Resend Email remains the only installed campaign sender. WhatsApp, Telegram and SMS remain blocked until their provider-specific adapters satisfy documented idempotency, signed callback, opt-out and failure-recovery requirements. Workspace owners/admins can configure a tenant send window with an IANA timezone, local start/end time and allowed weekdays at `GET/PUT /v1/campaign-send-window`. Scheduling outside the window is deferred to the next allowed local opening. The due scheduler rechecks the policy at launch and updates the due index when a campaign arrives outside an allowed window. Manual launch is blocked outside the window with the next allowed UTC instant. Disabled by default. Apply `database/campaign_send_windows.cql` on existing installations.
+
+
+## Provider queue and consent constraints
+
+Campaign recipient dispatch is currently reserved in the tenant-scoped Cassandra dispatch/outbox tables and processed by the dedicated sender worker. Dispatch reservation uses conditional writes and recipient-level idempotency keys; transient provider failures use a bounded retry schedule. Resend webhooks are signature-verified and provider event IDs are deduplicated before the delivery state is applied. Complaint callbacks withdraw Email consent without overwriting a later explicit re-consent.
+
+The current consent settings are explicit per channel and are checked both during audience preview and again immediately before dispatch. Complaint handling is not a substitute for a customer-facing unsubscribe link or preference center. VYTRON must not claim it has a complete unsubscribe experience until a signed, tenant-scoped unsubscribe endpoint/link and live provider callback tests are added. The general Kafka event bus is used elsewhere in the platform; the campaign sender's recipient dispatch queue is the Cassandra durable outbox, not a Kafka topic.
+
+Rate limits, per-tenant throughput caps and provider-specific channel adapters must be accepted against the real provider contract before enabling external campaigns. WhatsApp, Telegram and SMS remain blocked. Do not enable campaign sender workers in production until Resend credentials, approved templates, signed webhook URLs/secrets, contact consent, provider idempotency behavior and operational retry/complaint handling have all been tested using the real tenant account.
