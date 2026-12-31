@@ -72,3 +72,15 @@ export async function apiFetch(input: RequestInfo | URL, init: RequestInit = {})
   if (retry.status === 401) clearAuthTokens();
   return retry;
 }
+
+
+export async function logoutApi() {
+  try {
+    await apiFetch(API_BASE + "/v1/auth/logout", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+    });
+  } finally {
+    clearAuthTokens();
+  }
+}
