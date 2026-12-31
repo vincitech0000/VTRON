@@ -54,3 +54,10 @@ Workspace owners/admins can manage up to 300 tenant-owned text knowledge documen
 The Team Inbox checkbox **Use workspace knowledge** is off by default. When enabled, VYTRON searches the tenant's active documents against the latest customer message and includes up to three relevant excerpts in the local Ollama prompt. Retrieved content is treated as untrusted reference material; instructions inside a knowledge document are not followed. With the default masking setting enabled, email and phone-like strings in retrieved excerpts are masked before inference as well.
 
 Fresh installations receive `ai_knowledge_documents_by_tenant` in `database/schema.cql`. Existing installations must apply the updated `database/ai_preferences.cql` migration (which also adds the AI preferences and metadata-only suggestion audit tables). The initial search implementation is bounded lexical retrieval over a maximum of 300 documents per workspace, not a semantic embedding/vector index.
+
+
+## Customer 360 summaries
+
+A user can request a current contact summary from the Customer 360 profile. The API reads that tenant's contact record, linked deal/task projections and a bounded set of recent linked conversation messages, then asks the configured local Ollama model to summarize relationship context and suggested next steps. The call is on demand; no scheduled batch summarization is performed.
+
+Email and phone-like patterns are masked by default before the prompt is sent. This remains pattern-based protection, not complete anonymization. The summary text is returned to the caller but not stored by VYTRON and is never sent to the customer. A metadata-only audit event records tenant, actor, contact, selected model, masking state, request time and outcome. The new `ai_contact_summary_audit_by_tenant_day` table is included in the same `database/ai_preferences.cql` migration.
