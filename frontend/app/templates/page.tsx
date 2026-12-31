@@ -1,6 +1,7 @@
 "use client";
 
 import { FormEvent, useCallback, useEffect, useState } from "react";
+import type { CSSProperties } from "react";
 import { apiFetch } from "../../lib/api";
 import { CheckCircle2, CircleAlert, Plus, RefreshCw, ShieldCheck } from "lucide-react";
 
@@ -115,12 +116,12 @@ export default function TemplatesPage(){
  </main>;
 }
 
-const cardStyle:React.CSSProperties={background:"#fff",border:"1px solid #e4e7ec",borderRadius:14,padding:18,boxShadow:"0 1px 2px rgba(16,24,40,.04)"};
-const fieldStyle:React.CSSProperties={display:"grid",gap:6,color:"#344054",fontSize:13,fontWeight:600};
-const inputStyle:React.CSSProperties={width:"100%",border:"1px solid #d0d5dd",borderRadius:8,padding:"10px 11px",fontSize:14,fontFamily:"inherit",background:"#fff",color:"#172033"};
-const primaryButton:React.CSSProperties={display:"inline-flex",alignItems:"center",gap:7,border:0,borderRadius:8,background:"#155eef",color:"#fff",padding:"9px 13px",fontSize:13,fontWeight:650,cursor:"pointer"};
-const secondaryButton:React.CSSProperties={display:"inline-flex",alignItems:"center",gap:7,border:"1px solid #d0d5dd",borderRadius:8,background:"#fff",color:"#344054",padding:"9px 13px",fontSize:13,fontWeight:600,cursor:"pointer"};
-const noticeStyle:React.CSSProperties={display:"flex",alignItems:"center",gap:8,border:"1px solid #e4e7ec",borderRadius:9,padding:"10px 12px",marginBottom:14,fontSize:13,color:"#344054"};
-const approvedStyle:React.CSSProperties={borderRadius:999,padding:"4px 8px",background:"#ecfdf3",color:"#067647",fontSize:11,fontWeight:700};
-const draftStyle:React.CSSProperties={borderRadius:999,padding:"4px 8px",background:"#f2f4f7",color:"#475467",fontSize:11,fontWeight:700};
-const channelStyle:React.CSSProperties={borderRadius:999,padding:"4px 8px",background:"#eff8ff",color:"#175cd3",fontSize:11,fontWeight:650};
+const cardStyle:CSSProperties={background:"#fff",border:"1px solid #e4e7ec",borderRadius:14,padding:18,boxShadow:"0 1px 2px rgba(16,24,40,.04)"};
+const fieldStyle:CSSProperties={display:"grid",gap:6,color:"#344054",fontSize:13,fontWeight:600};
+const inputStyle:CSSProperties={width:"100%",border:"1px solid #d0d5dd",borderRadius:8,padding:"10px 11px",fontSize:14,fontFamily:"inherit",background:"#fff",color:"#172033"};
+const primaryButton:CSSProperties={display:"inline-flex",alignItems:"center",gap:7,border:0,borderRadius:8,background:"#155eef",color:"#fff",padding:"9px 13px",fontSize:13,fontWeight:650,cursor:"pointer"};
+const secondaryButton:CSSProperties={display:"inline-flex",alignItems:"center",gap:7,border:"1px solid #d0d5dd",borderRadius:8,background:"#fff",color:"#344054",padding:"9px 13px",fontSize:13,fontWeight:600,cursor:"pointer"};
+const noticeStyle:CSSProperties={display:"flex",alignItems:"center",gap:8,border:"1px solid #e4e7ec",borderRadius:9,padding:"10px 12px",marginBottom:14,fontSize:13,color:"#344054"};
+const approvedStyle:CSSProperties={borderRadius:999,padding:"4px 8px",background:"#ecfdf3",color:"#067647",fontSize:11,fontWeight:700};
+const draftStyle:CSSProperties={borderRadius:999,padding:"4px 8px",background:"#f2f4f7",color:"#475467",fontSize:11,fontWeight:700};
+const channelStyle:CSSProperties={borderRadius:999,padding:"4px 8px",background:"#eff8ff",color:"#175cd3",fontSize:11,fontWeight:650};
