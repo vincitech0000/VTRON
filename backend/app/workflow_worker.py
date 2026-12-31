@@ -1,6 +1,5 @@
 """Kafka consumer for durable VYTRON workflow runs.
 
-from app.cassandra_connection import create_cassandra_cluster, kafka_client_config
 Actions use deterministic IDs so a Kafka redelivery cannot create duplicate tasks
 or notifications. Wait steps are persisted in Cassandra and resumed by a scheduler
 thread after their due time; the worker never sleeps for the duration of a wait.
@@ -13,6 +12,8 @@ from datetime import datetime, timedelta, timezone
 from uuid import NAMESPACE_URL, UUID, uuid1, uuid4, uuid5
 import socket
 from .workflow_events import enqueue_workflow_event
+
+from app.cassandra_connection import create_cassandra_cluster, kafka_client_config
 
 from kafka import KafkaConsumer, KafkaProducer
 from kafka.structs import TopicPartition
