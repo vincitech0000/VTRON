@@ -9,13 +9,59 @@ spec:
     replacement: https://${1}/app/
     permanent: true
 ---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: vytron-https-redirect
+  namespace: vytron
+spec:
+  redirectScheme:
+    scheme: https
+    permanent: true
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: vytron-security-headers
+  namespace: vytron
+spec:
+  headers:
+    stsSeconds: 31536000
+    stsIncludeSubdomains: true
+    contentTypeNosniff: true
+    frameDeny: true
+    referrerPolicy: strict-origin-when-cross-origin
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: vytron-http-redirect
+  namespace: vytron
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: web
+    traefik.ingress.kubernetes.io/router.middlewares: vytron-https-redirect@kubernetescrd
+spec:
+  ingressClassName: traefik
+  rules:
+    - host: app.example.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: vytron-frontend
+                port:
+                  number: 3000
+---
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
   name: vytron-root-redirect
   namespace: vytron
   annotations:
-    traefik.ingress.kubernetes.io/router.middlewares: vytron-root-to-app@kubernetescrd
+    traefik.ingress.kubernetes.io/router.entrypoints: websecure
+    traefik.ingress.kubernetes.io/router.middlewares: vytron-security-headers@kubernetescrd,vytron-root-to-app@kubernetescrd
 spec:
   ingressClassName: traefik
   tls:
@@ -38,6 +84,9 @@ kind: Ingress
 metadata:
   name: vytron-app
   namespace: vytron
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: websecure
+    traefik.ingress.kubernetes.io/router.middlewares: vytron-security-headers@kubernetescrd
 spec:
   ingressClassName: traefik
   tls:
