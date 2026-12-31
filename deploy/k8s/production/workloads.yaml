@@ -1,0 +1,254 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vytron-api
+  namespace: vytron
+  labels:
+    app.kubernetes.io/name: vytron-api
+    app.kubernetes.io/part-of: vytron
+spec:
+  replicas: 3
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: vytron-api
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: vytron-api
+        app.kubernetes.io/part-of: vytron
+    spec:
+      serviceAccountName: vytron-app
+      automountServiceAccountToken: false
+      imagePullSecrets:
+        - name: vytron-registry
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: DoNotSchedule
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: vytron-api
+      containers:
+        - name: api
+          image: ghcr.io/vincitech0000/vtron-api:REPLACE_WITH_RELEASE_TAG
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8000
+          envFrom:
+            - secretRef:
+                name: vytron-secrets
+          env:
+            - name: VYTRON_ENVIRONMENT
+              value: production
+            - name: CASSANDRA_SSL_ENABLED
+              value: "true"
+            - name: CASSANDRA_SSL_CA_FILE
+              value: /etc/vytron/ca/cassandra-ca.pem
+            - name: CASSANDRA_CONSISTENCY_LEVEL
+              value: LOCAL_QUORUM
+            - name: KAFKA_SECURITY_PROTOCOL
+              value: SASL_SSL
+            - name: KAFKA_SSL_CA_FILE
+              value: /etc/vytron/ca/kafka-ca.pem
+            - name: REDIS_SSL_CA_FILE
+              value: /etc/vytron/ca/redis-ca.pem
+            - name: MINIO_SECURE
+              value: "true"
+            - name: MINIO_CA_CERT
+              value: /etc/vytron/ca/minio-ca.pem
+            - name: VYTRON_REQUIRE_REDIS
+              value: "true"
+            - name: VYTRON_REQUIRE_OBJECT_STORAGE
+              value: "true"
+            - name: VYTRON_RATE_LIMIT_ENABLED
+              value: "true"
+            - name: VYTRON_MAIL_COOKIE_SECURE
+              value: "true"
+            - name: VYTRON_TRUST_PROXY_HEADERS
+              value: "true"
+          volumeMounts:
+            - name: trust-roots
+              mountPath: /etc/vytron/ca
+              readOnly: true
+            - name: report-tmp
+              mountPath: /data/reports
+          startupProbe:
+            httpGet:
+              path: /health/live
+              port: http
+            periodSeconds: 5
+            failureThreshold: 30
+          readinessProbe:
+            httpGet:
+              path: /health/ready
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /health/live
+              port: http
+            periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 3
+          resources:
+            requests:
+              cpu: 500m
+              memory: 768Mi
+            limits:
+              cpu: "2"
+              memory: 2Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: false
+            capabilities:
+              drop: ["ALL"]
+      volumes:
+        - name: trust-roots
+          secret:
+            secretName: vytron-ca-bundle
+            defaultMode: 0440
+        - name: report-tmp
+          emptyDir:
+            sizeLimit: 1Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: vytron-api
+  namespace: vytron
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: vytron-api
+  ports:
+    - name: http
+      port: 8000
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vytron-frontend
+  namespace: vytron
+  labels:
+    app.kubernetes.io/name: vytron-frontend
+    app.kubernetes.io/part-of: vytron
+spec:
+  replicas: 3
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: vytron-frontend
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: vytron-frontend
+        app.kubernetes.io/part-of: vytron
+    spec:
+      serviceAccountName: vytron-app
+      automountServiceAccountToken: false
+      imagePullSecrets:
+        - name: vytron-registry
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: DoNotSchedule
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: vytron-frontend
+      containers:
+        - name: frontend
+          image: ghcr.io/vincitech0000/vtron-web:REPLACE_WITH_RELEASE_TAG
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 3000
+          env:
+            - name: NODE_ENV
+              value: production
+            - name: HOSTNAME
+              value: 0.0.0.0
+          readinessProbe:
+            httpGet:
+              path: /app/
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /app/
+              port: http
+            periodSeconds: 20
+            timeoutSeconds: 5
+          resources:
+            requests:
+              cpu: 200m
+              memory: 256Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: vytron-frontend
+  namespace: vytron
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: vytron-frontend
+  ports:
+    - name: http
+      port: 3000
+      targetPort: http
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: vytron-api
+  namespace: vytron
+spec:
+  minAvailable: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: vytron-api
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: vytron-frontend
+  namespace: vytron
+spec:
+  minAvailable: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: vytron-frontend
