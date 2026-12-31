@@ -24,6 +24,7 @@ class SuggestionInput(BaseModel):
 
 
 class SuggestionFeedbackInput(BaseModel):
+    event_id: UUID
     event_day: date
     created_at: datetime
     rating: Literal["helpful", "not_helpful"]
@@ -259,7 +260,7 @@ def reply_suggestion_feedback(body: SuggestionFeedbackInput, request: Request, u
         result = request.app.state.cassandra_session.execute(
             "UPDATE ai_reply_suggestion_audit_by_tenant_day SET rating=%s,feedback_at=%s "
             "WHERE tenant_id=%s AND event_day=%s AND created_at=%s AND event_id=%s IF EXISTS",
-            (body.rating,datetime.now(timezone.utc),tenant_id,body.event_day,created_at,UUID(request.path_params.get("event_id"))),
+            (body.rating,datetime.now(timezone.utc),tenant_id,body.event_day,created_at,body.event_id),
         ).one()
     except (ValueError, TypeError):
         raise HTTPException(400, "Invalid suggestion id or timestamp")
