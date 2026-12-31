@@ -210,7 +210,7 @@ def test_launch_queues_only_approved_consented_resend_email(monkeypatch):
     monkeypatch.setattr(campaigns,"check_recipient_consent",
                         lambda *args:DispatchEligibility(True))
     monkeypatch.setattr(campaigns,"reserve_dispatch",
-                        lambda *args:queued.append(args) or DispatchReservation(uuid4(),uuid4(),"key",True))
+                        lambda *args,**kwargs:queued.append((args,kwargs)) or DispatchReservation(uuid4(),uuid4(),"key",True))
     monkeypatch.setattr(campaigns,"record_analytics_event",lambda *args:None)
     result=campaigns.launch_campaign(
         str(cid),request,{"tenant_id":str(tid),"user_id":str(uuid4())}
@@ -220,7 +220,7 @@ def test_launch_queues_only_approved_consented_resend_email(monkeypatch):
     assert result["audience_count"]==1
     assert result["queued_count"]==1
     assert len(queued)==1
-    assert queued[0][1:5]==(tid,cid,contact_id,"email")
+    assert queued[0][0][1:5]==(tid,cid,contact_id,"email")
     assert any("UPDATE campaigns_by_tenant" in query for query,_ in session.calls)
 
 
