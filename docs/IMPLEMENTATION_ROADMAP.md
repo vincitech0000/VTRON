@@ -29,7 +29,8 @@ Acceptance: a repeatable backfill produces the same profile cards after multiple
 - [x] Add approved template eligibility validation and per-channel consent gating.
 - [ ] Complete WhatsApp/Telegram provider adapters and live provider dispatch/callback acceptance.
 - [x] Add tenant-scoped Cassandra dispatch/outbox reservations, recipient idempotency, bounded retries, Resend signature-verified delivery webhooks, callback deduplication and complaint-based Email consent withdrawal.
-- [ ] Decide whether a Kafka campaign dispatch topic is required; add tenant throughput/rate controls and a signed customer-facing unsubscribe/preference-center flow, then validate all paths with provider accounts.
+- [x] Add a signed tenant-scoped Email unsubscribe confirmation page, RFC 8058 one-click POST endpoint, visible unsubscribe link, and fail-closed Resend adapter checks.
+- [ ] Decide whether a Kafka campaign dispatch topic is required and add tenant throughput/rate controls; validate unsubscribe and provider behavior with real sender accounts.
 - [x] Add campaign resume controls and campaign delivery analytics.
 - [x] Add tenant-scoped owner/admin campaign approval requests, compare-and-set decisions, immutable approval history and server-side schedule/launch gates.
 - [x] Add configurable tenant sending windows with IANA timezone, weekday rules, schedule deferral and due-worker rechecks.
@@ -78,7 +79,7 @@ Acceptance: every displayed metric has a defined event source, timezone, aggrega
 - [ ] Test tenant isolation, pagination, concurrent updates, worker restarts and failure injection.
 - [ ] Verify Kafka, Redis, MinIO and Ollama health and resource limits.
 - [x] Implement tenant-scoped provider config references, approved-template/consent gates, Resend signed callbacks and complaint-based Email consent withdrawal in code.
-- [ ] Verify real provider credentials/webhooks/test sends and complete signed customer-facing unsubscribe/preference-center flow.
+- [ ] Verify real Resend credentials, signed webhook delivery, one-click unsubscribe and provider idempotency with a real sender account; complete live acceptance for WhatsApp/Telegram/SMS adapters before enabling those channels.
 - [x] Run full backend tests, frontend production build and production image build in GitHub Actions (454 backend tests passed on the verified code head).
 - [ ] Run external security scans, concurrency/failure-injection and production-scale load/failover tests.
 - [x] Prepare production deployment runbook and document code rollback/Cassandra forward-fix strategy.
