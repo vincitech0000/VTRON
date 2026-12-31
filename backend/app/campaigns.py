@@ -9,13 +9,23 @@ from pydantic import BaseModel, Field
 from .auth import current_user, owner
 from .telemetry import record_analytics_event
 from .segments import resolve_segment
-from .campaign_dispatch import DispatchBlocked, enqueue_delivery_event_replay
+from .campaign_dispatch import (
+    DispatchBlocked,
+    check_approved_template,
+    check_recipient_consent,
+    enqueue_delivery_event_replay,
+    reserve_dispatch,
+)
+from .campaign_provider_config import load_tenant_provider_config
+from .campaign_email_resend import create_tenant_resend_email_adapter
+from .campaign_secrets import EnvironmentCampaignSecretResolver
 
 router = APIRouter()
 
 MAX_CAMPAIGN_DISPATCHES = 5000
 MAX_CAMPAIGN_CALLBACK_EVENTS = 10000
 MAX_CAMPAIGN_REPLAY_HISTORY_ROWS = 10000
+MAX_CAMPAIGN_DISPATCHES = 5000
 
 
 def _tenant(user):
@@ -546,12 +556,182 @@ def request_campaign_delivery_replay(
     }
 
 
-@router.post("/campaigns/{campaign_id}/launch")
+def _resolve_campaign_recipients(session, tenant_id, audience):
+    """Resolve a bounded, deduplicated recipient set inside one tenant."""
+    if not isinstance(audience, dict):
+        raise HTTPException(422, "Campaign audience must be an object")
+    if audience.get("segment_id"):
+        _, contacts = resolve_segment(session, tenant_id, audience["segment_id"])
+        if len(contacts) > MAX_CAMPAIGN_DISPATCHES:
+            raise HTTPException(
+                422,
+                f"Campaign audience exceeds the {MAX_CAMPAIGN_DISPATCHES}-recipient dispatch limit; narrow the segment",
+            )
+        selected = contacts
+    else:
+        contact_ids = audience.get("contact_ids", [])
+        if not isinstance(contact_ids, list) or not contact_ids:
+            raise HTTPException(422, "Campaign audience must include segment_id or contact_ids")
+        if len(contact_ids) > MAX_CAMPAIGN_DISPATCHES:
+            raise HTTPException(422, f"Campaign dispatch supports at most {MAX_CAMPAIGN_DISPATCHES} recipients")
+        selected = []
+        seen = set()
+        for raw_id in contact_ids:
+            try:
+                contact_id = UUID(str(raw_id))
+            except (TypeError, ValueError):
+                raise HTTPException(422, "Campaign audience contains an invalid contact ID")
+            if contact_id in seen:
+                continue
+            seen.add(contact_id)
+            contact = session.execute(
+                "SELECT contact_id,full_name,email,phone FROM contacts_by_tenant "
+                "WHERE tenant_id=%s AND contact_id=%s",
+                (tenant_id,contact_id),
+            ).one()
+            if contact:
+                selected.append(contact)
+    deduped = []
+    seen_ids = set()
+    for contact in selected:
+        contact_id = getattr(contact,"contact_id",None)
+        if contact_id and contact_id not in seen_ids:
+            seen_ids.add(contact_id)
+            deduped.append(contact)
+    if len(deduped) > MAX_CAMPAIGN_DISPATCHES:
+        raise HTTPException(422, f"Campaign dispatch supports at most {MAX_CAMPAIGN_DISPATCHES} unique recipients")
+    return deduped
+
+
+@router.post("/campaigns/{campaign_id}/launch", status_code=202)
 def launch_campaign(campaign_id: str, request: Request, user=Depends(current_user)):
-    raise HTTPException(
-        503,
-        "Campaign dispatch is not enabled. Configure approved channel providers, per-channel consent enforcement, idempotent queueing and delivery webhooks first.",
+    """Queue approved and consented Resend Email recipients; never sends in the API process."""
+    try:
+        cid = UUID(campaign_id)
+    except (TypeError, ValueError):
+        raise HTTPException(400, "Invalid campaign id")
+    session, tid = request.app.state.cassandra_session, _tenant(user)
+    campaign = session.execute(
+        "SELECT name,channel,audience_json,content_json,status,scheduled_at "
+        "FROM campaigns_by_tenant WHERE tenant_id=%s AND campaign_id=%s",
+        (tid,cid),
+    ).one()
+    if not campaign:
+        raise HTTPException(404, "Campaign not found")
+
+    channel = str(campaign.channel or "").casefold()
+    if channel != "email":
+        raise HTTPException(
+            503,
+            "This channel is not dispatch-enabled. WhatsApp, Telegram and SMS remain blocked until approved provider adapters with safe idempotency are installed.",
+        )
+    status = str(campaign.status or "").casefold()
+    now = datetime.now(timezone.utc)
+    if status not in {"draft","scheduled","sending"}:
+        raise HTTPException(409, "Only draft, scheduled or already-sending campaigns can be launched")
+    scheduled_at = campaign.scheduled_at
+    if status == "scheduled" and scheduled_at is not None:
+        if scheduled_at.tzinfo is None:
+            scheduled_at = scheduled_at.replace(tzinfo=timezone.utc)
+        if scheduled_at > now:
+            raise HTTPException(409, "Campaign is scheduled for a future time")
+
+    provider = load_tenant_provider_config(session,tid,"email")
+    if not provider or not provider.get("enabled") or str(provider.get("provider") or "").casefold() != "resend":
+        raise HTTPException(503, "Enable the tenant's Resend Email provider before launching this campaign")
+    try:
+        adapter = create_tenant_resend_email_adapter(
+            session,tid,EnvironmentCampaignSecretResolver()
+        )
+    except DispatchBlocked as exc:
+        raise HTTPException(503, "Resend credentials are not configured for this workspace") from exc
+    if not bool(getattr(adapter,"supports_idempotency",False)):
+        raise HTTPException(503, "Configured Email adapter does not provide provider-side idempotency")
+    if not str(getattr(adapter,"webhook_secret","")).startswith("whsec_"):
+        raise HTTPException(503, "Configure the Resend webhook signing secret before launching Email campaigns")
+
+    try:
+        content = json.loads(campaign.content_json or "{}")
+        audience = json.loads(campaign.audience_json or "{}")
+    except (TypeError,ValueError) as exc:
+        raise HTTPException(422, "Campaign audience or content is invalid JSON") from exc
+    if not isinstance(content,dict) or not isinstance(audience,dict):
+        raise HTTPException(422, "Campaign audience and content must be JSON objects")
+    template = check_approved_template(session,tid,"email",content)
+    if not template.eligible or not template.template_id:
+        raise HTTPException(409, "An approved tenant-owned Email template is required before dispatch")
+
+    contacts = _resolve_campaign_recipients(session,tid,audience)
+    if not contacts:
+        raise HTTPException(409, "Campaign audience resolved to no existing contacts")
+
+    if status != "sending":
+        changed = session.execute(
+            "UPDATE campaigns_by_tenant SET status=%s,updated_at=%s "
+            "WHERE tenant_id=%s AND campaign_id=%s IF status=%s",
+            ("sending",now,tid,cid,status),
+        ).one()
+        if not bool(getattr(changed,"applied",False)):
+            current = session.execute(
+                "SELECT status FROM campaigns_by_tenant WHERE tenant_id=%s AND campaign_id=%s",
+                (tid,cid),
+            ).one()
+            if not current or str(current.status or "").casefold() != "sending":
+                raise HTTPException(409, "Campaign status changed; reload and try again")
+
+    queued = 0
+    already_reserved = 0
+    suppressed = 0
+    invalid_address = 0
+    for contact in contacts:
+        contact_id = contact.contact_id
+        consent = check_recipient_consent(session,tid,contact_id,"email")
+        if not consent.eligible:
+            suppressed += 1
+            continue
+        recipient = str(getattr(contact,"email",None) or "").strip()
+        if not recipient:
+            invalid_address += 1
+            continue
+        try:
+            reservation = reserve_dispatch(
+                session,
+                tid,
+                cid,
+                contact_id,
+                "email",
+                {"template_id":str(template.template_id)},
+                now=now,
+            )
+        except (DispatchBlocked,ValueError) as exc:
+            # Partial reservations remain durable; a repeat launch safely
+            # resumes the same recipients via the stable tenant/campaign/contact key.
+            raise HTTPException(
+                503,
+                f"Dispatch queueing stopped after {queued + already_reserved} reservations. Retry launch to resume safely: {exc}",
+            ) from exc
+        if reservation.created:
+            queued += 1
+        else:
+            already_reserved += 1
+
+    record_analytics_event(
+        session,tid,"campaigns_launched","campaign.launched","campaign",cid,now,
+        UUID(user["user_id"]),
     )
+    return {
+        "campaign_id":str(cid),
+        "status":"sending",
+        "channel":"email",
+        "provider":"resend",
+        "audience_count":len(contacts),
+        "queued_count":queued,
+        "already_reserved_count":already_reserved,
+        "suppressed_count":suppressed,
+        "missing_email_count":invalid_address,
+        "dispatch_status":"queued",
+        "notice":"Dispatches were durably queued. The isolated Resend sender worker performs external sends and verified Resend callbacks update delivery state.",
+    }
 
 @router.post("/campaigns/{campaign_id}/resume")
 def resume_campaign(campaign_id: str, request: Request, user=Depends(current_user)):
