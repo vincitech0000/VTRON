@@ -39,7 +39,7 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
    FROM system_schema.keyspaces WHERE keyspace_name='vytron';
    ```
    Every DC must show RF 3 and the class must be NetworkTopologyStrategy.
-5. Apply `database/schema.cql` and each required additive migration under `database/` using the authenticated TLS CQL connection, including `database/customer360_index_outbox.cql` and `database/customer360_reconciliation.cql`. Because the production keyspace already exists, the development-only `CREATE KEYSPACE IF NOT EXISTS ... SimpleStrategy` line in `schema.cql` does not replace its production replication settings. Never create the production keyspace by running the development schema first.
+5. Apply `database/schema.cql` and each required additive migration under `database/` using the authenticated TLS CQL connection, including `database/customer360_index_outbox.cql`, `database/customer360_reconciliation.cql` and `database/campaign_schedule.cql`. Because the production keyspace already exists, the development-only `CREATE KEYSPACE IF NOT EXISTS ... SimpleStrategy` line in `schema.cql` does not replace its production replication settings. Never create the production keyspace by running the development schema first.
 6. Register all existing tenant UUIDs for bounded Customer 360 reconciliation. Supply explicit comma-separated IDs; the utility intentionally does not scan the whole Cassandra keyspace:
    ```bash
    VYTRON_ENVIRONMENT=production \
@@ -59,6 +59,10 @@ docker compose --env-file .env -f docker-compose.production.yml ps
 ```
 
 Caddy obtains and renews HTTPS certificates automatically after public DNS points to this host and ports 80/443 are reachable. The site root redirects to `/app/`; do not publish API or frontend host ports. Backend and frontend containers run as unprivileged users with dropped Linux capabilities. The app startup refuses production when token secrets, Cassandra TLS/auth, RF strategy, Redis TLS, MinIO TLS, secure cookies, SMTP TLS or rate limiting are missing.
+
+### Scheduled campaigns
+
+The production Compose stack includes a dedicated `campaign-scheduler-worker`. It checks due campaigns every `VYTRON_CAMPAIGN_SCHEDULER_POLL_SECONDS` seconds and queues due Email sends through the same approved-template, consent and Resend idempotency gates. Paused campaigns are removed from the due index; campaigns awaiting missing provider configuration remain queued for another attempt. Schedule/reschedule, pause and resume operations update the sharded due index. Apply `database/campaign_schedule.cql` on existing clusters.
 
 ### Resend Email campaign dispatch
 
