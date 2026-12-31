@@ -1,0 +1,43 @@
+# VYTRON local AI workspace
+
+VYTRON uses the locally hosted Ollama service for AI reply suggestions. It does not use OpenAI or another remote model provider as a fallback. Customer conversation content is sent only to the configured local Ollama endpoint.
+
+## Docker Desktop configuration
+
+Set these backend environment variables:
+
+```env
+OLLAMA_BASE_URL=http://host.docker.internal:11434
+OLLAMA_MODEL=qwen2.5:7b
+```
+
+Run Ollama on the Docker host and pull at least one model locally, for example:
+
+```powershell
+ollama pull qwen2.5:7b
+ollama list
+```
+
+For a Linux deployment, configure `OLLAMA_BASE_URL` to a private, routable hostname from the backend network, but it must resolve to one of VYTRON's explicitly approved local Ollama service names. Remote HTTP/HTTPS model endpoints are rejected. Do not publish Ollama on a public interface.
+
+## Workspace model selection
+
+The Team Inbox shows the installed local models and the currently configured model. Workspace owners and administrators can select a model for their tenant. VYTRON validates the selection against Ollama's installed model list and persists it in Cassandra; agents can view the selection but cannot change it.
+
+- `GET /v1/ai/health` reports local Ollama availability and whether the selected model is installed.
+- `GET /v1/ai/models` lists installed models only.
+- `GET /v1/ai/settings` returns the selected model and whether the current user may manage it.
+- `PUT /v1/ai/settings` sets a tenant model and accepts only an installed model name.
+- `POST /v1/ai/reply-suggestion` creates a reply draft and returns `sent: false`.
+
+The model selector does not pull, install, or download models. A model must already appear in `ollama list`. If Ollama is unavailable, model selection and reply generation remain unavailable; no remote fallback is attempted.
+
+## Cassandra migration
+
+Fresh installations include `ai_preferences_by_tenant` in `database/schema.cql`. Existing installations must apply the additive migration once:
+
+```bash
+cqlsh <CASSANDRA_HOST> <CASSANDRA_PORT> -u <CASSANDRA_USERNAME> -p '<CASSANDRA_PASSWORD>' -f database/ai_preferences.cql
+```
+
+Use a verified backup and validate the migration on staging first. Do not paste credentials into shared terminals or commit them to Git.
