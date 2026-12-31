@@ -1,7 +1,7 @@
 import json
 import logging
 from datetime import datetime, timezone
-from uuid import NAMESPACE_URL, UUID, uuid5
+from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 log = logging.getLogger("vytron.telemetry")
 
@@ -17,11 +17,24 @@ def record_analytics_event(session, tenant_id: UUID, metric: str, event_type: st
     """Insert a deterministic, tenant/day-scoped event; retries are idempotent."""
     event_key = f"{tenant_id}:{metric}:{resource_type}:{resource_id}:{occurred_at.isoformat()}"
     event_id = uuid5(NAMESPACE_URL, event_key)
+    timestamp = (
+        occurred_at.replace(tzinfo=timezone.utc)
+        if occurred_at.tzinfo is None
+        else occurred_at.astimezone(timezone.utc)
+    )
+    metric_day = timestamp.date()
     session.execute(
         "INSERT INTO analytics_events_by_tenant_day "
         "(tenant_id,metric_day,metric,event_id,event_type,resource_type,resource_id,occurred_at,actor_id) "
         "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s) IF NOT EXISTS",
-        (tenant_id, occurred_at.date(), metric, event_id, event_type, resource_type, resource_id, occurred_at, actor_id),
+        (tenant_id, metric_day, metric, event_id, event_type, resource_type, resource_id, timestamp, actor_id),
+    )
+    # A single replaceable dirty marker per tenant/day. The worker removes it
+    # with IF dirty_token=<observed token>, protecting concurrent ledger writes.
+    session.execute(
+        "INSERT INTO analytics_rollup_dirty_by_shard "
+        "(shard,tenant_id,metric_day,dirty_token,touched_at) VALUES (%s,%s,%s,%s,%s)",
+        (tenant_id.int % 16,tenant_id,metric_day,uuid4(),datetime.now(timezone.utc)),
     )
     return event_id
 
