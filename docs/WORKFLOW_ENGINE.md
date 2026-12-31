@@ -18,8 +18,10 @@ Workflow definitions and run history remain in Cassandra. Domain writes and manu
 - Contact created / updated
 - Conversation created / resolved
 - Deal stage changed
+- Scheduled interval trigger (15 minutes to 30 days)
+- Task overdue trigger
 
-Unsupported triggers are not offered in the builder. Scheduled and overdue triggers need a separate scheduler implementation.
+The scheduler scans sharded due-time tables under a Cassandra compare-and-set lease. Overdue tasks use a deterministic event marker so a repeated scan does not emit a second trigger for the same task and due date.
 
 ## Supported actions
 
@@ -57,5 +59,19 @@ The API does not require a live Kafka connection: it writes to Cassandra outbox.
 - Outbox publication is at-least-once. Duplicate events are handled through stable event/run mappings and deterministic action IDs.
 - No external email, WhatsApp, Telegram or SMS is sent by workflow actions. Notifications are in-app only.
 - Workflow definitions are read at run start and the version is checked. Editing a published workflow is blocked.
-- There is not yet an operator-facing dead-letter queue, lease dashboard, run cancellation, workflow version snapshots, or scheduled/overdue trigger scheduler. Review failed run history and worker logs.
+- Permanently failed runs are written to `workflow_dead_letters_by_tenant`; workspace owners can inspect and retry them at `/app/workflows/dead-letters`.
+- The same owner-only page reads `GET /v1/workflow-worker-status` to show the scheduler heartbeat age, lease owner/expiry and sanitized last error code. The heartbeat is considered stale after `VYTRON_WORKFLOW_HEARTBEAT_STALE_SECONDS` (default 60, bounded 15–600).
+- Pause/resume/cancel/retry endpoints and immutable published version snapshots are implemented. A retry resumes from the persisted step index; check worker health before retrying.
+- Scheduled triggers are interval-based rather than cron-based. The first scheduled event is queued one interval after publish; editing requires unpublishing and publishing a new version.
 - Multi-node production Kafka, TLS/SASL, replication, monitoring and backpressure tuning are required before production use.
+
+
+## Operator health and dead-letter checks
+
+Workspace owners open `/app/workflows/dead-letters` to inspect permanently failed workflow runs and the workflow scheduler's health. The page uses:
+
+- `GET /v1/workflow-dead-letters?limit=100` for tenant-scoped failed runs.
+- `GET /v1/workflow-worker-status` for the current environment's heartbeat and scheduler lease.
+- `POST /v1/workflows/{workflow_id}/runs/{run_id}/retry` to requeue a failed run after correcting its cause.
+
+The status endpoint reports `ready` only when the scheduler lease is active, the heartbeat is recent, and the last scheduler cycle has no recorded error code. This is an application-level signal, not a substitute for external Kafka/Cassandra monitoring or an alert manager. Heartbeats and lease state are stored in Cassandra tables created by `database/workflows.cql`.
