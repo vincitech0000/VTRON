@@ -1,4 +1,5 @@
 "use client";
+import { apiFetch } from "../../../lib/api";
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { useParams } from "next/navigation";
@@ -17,12 +18,12 @@ export default function Customer360Page(){
   useEffect(()=>{
     const token=localStorage.getItem("vytron_token");
     if(!token){setError("Sign in to view this customer profile.");setLoading(false);return;}
-    fetch("/v1/contacts/"+encodeURIComponent(params.contactId)+"/360?limit=50",{headers:{Authorization:"Bearer "+token}})
+    apiFetch("/v1/contacts/"+encodeURIComponent(params.contactId)+"/360?limit=50",{headers:{Authorization:"Bearer "+token}})
       .then(async r=>{if(!r.ok) throw new Error(r.status===404?"Contact not found in this workspace.":"Unable to load Customer 360 ("+r.status+").");return r.json();})
-      .then(async d=>{setData(d);const cr=await fetch("/v1/contacts/"+encodeURIComponent(params.contactId)+"/consent",{headers:{Authorization:"Bearer "+token}});if(cr.ok){const cd=await cr.json();setConsents(cd.items||[]);}}).catch(e=>setError(e.message)).finally(()=>setLoading(false));
+      .then(async d=>{setData(d);const cr=await apiFetch("/v1/contacts/"+encodeURIComponent(params.contactId)+"/consent",{headers:{Authorization:"Bearer "+token}});if(cr.ok){const cd=await cr.json();setConsents(cd.items||[]);}}).catch(e=>setError(e.message)).finally(()=>setLoading(false));
   },[params.contactId]);
-  async function loadMoreActivity(){if(!data?.activity_next_cursor)return;const token=localStorage.getItem("vytron_token");if(!token)return;try{const r=await fetch("/v1/contacts/"+encodeURIComponent(params.contactId)+"/360?limit=50&activity_cursor="+encodeURIComponent(data.activity_next_cursor),{headers:{Authorization:"Bearer "+token}});const d=await r.json();if(!r.ok)throw new Error(d.detail||"Could not load more activity");setData(current=>current?{...current,activity:[...current.activity,...d.activity],activity_next_cursor:d.activity_next_cursor}:current);}catch(e){setError(e instanceof Error?e.message:"Could not load more activity");}}
-  async function updateConsent(channel:string,status:string){const token=localStorage.getItem("vytron_token");if(!token)return;setConsentBusy(true);try{const r=await fetch("/v1/contacts/"+encodeURIComponent(params.contactId)+"/consent",{method:"PUT",headers:{"Content-Type":"application/json",Authorization:"Bearer "+token},body:JSON.stringify({channel,status,source:"Customer 360"})});const d=await r.json();if(!r.ok)throw new Error(d.detail||"Consent update failed");setConsents(current=>[...current.filter(x=>x.channel!==channel),{channel,consent_status:status,source:"Customer 360"}]);}catch(e){setError(e instanceof Error?e.message:"Consent update failed");}finally{setConsentBusy(false);}}
+  async function loadMoreActivity(){if(!data?.activity_next_cursor)return;const token=localStorage.getItem("vytron_token");if(!token)return;try{const r=await apiFetch("/v1/contacts/"+encodeURIComponent(params.contactId)+"/360?limit=50&activity_cursor="+encodeURIComponent(data.activity_next_cursor),{headers:{Authorization:"Bearer "+token}});const d=await r.json();if(!r.ok)throw new Error(d.detail||"Could not load more activity");setData(current=>current?{...current,activity:[...current.activity,...d.activity],activity_next_cursor:d.activity_next_cursor}:current);}catch(e){setError(e instanceof Error?e.message:"Could not load more activity");}}
+  async function updateConsent(channel:string,status:string){const token=localStorage.getItem("vytron_token");if(!token)return;setConsentBusy(true);try{const r=await apiFetch("/v1/contacts/"+encodeURIComponent(params.contactId)+"/consent",{method:"PUT",headers:{"Content-Type":"application/json",Authorization:"Bearer "+token},body:JSON.stringify({channel,status,source:"Customer 360"})});const d=await r.json();if(!r.ok)throw new Error(d.detail||"Consent update failed");setConsents(current=>[...current.filter(x=>x.channel!==channel),{channel,consent_status:status,source:"Customer 360"}]);}catch(e){setError(e instanceof Error?e.message:"Consent update failed");}finally{setConsentBusy(false);}}
   if(loading)return <main className="customer-page"><p>Loading Customer 360…</p></main>;
   if(error||!data)return <main className="customer-page"><Link href="/contacts">← Contacts</Link><p className="customer-error">{error||"No profile data."}</p></main>;
   const c=data.contact;
