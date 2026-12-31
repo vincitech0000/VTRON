@@ -777,7 +777,12 @@ def resume_campaign(campaign_id: str, request: Request, user=Depends(current_use
         raise HTTPException(404, "Campaign not found")
     if row.status != "paused":
         raise HTTPException(409, "Only paused campaigns can be resumed")
-    if row.scheduled_at is None or row.scheduled_at <= datetime.now(timezone.utc):
+    if row.scheduled_at is None:
+        raise HTTPException(409, "The campaign has no scheduled time; choose a new schedule")
+    resumed_time = row.scheduled_at
+    if resumed_time.tzinfo is None:
+        resumed_time = resumed_time.replace(tzinfo=timezone.utc)
+    if resumed_time <= datetime.now(timezone.utc):
         raise HTTPException(409, "The scheduled time has passed; choose a new schedule")
     session.execute(
         "UPDATE campaigns_by_tenant SET status=%s,updated_at=%s WHERE tenant_id=%s AND campaign_id=%s",
