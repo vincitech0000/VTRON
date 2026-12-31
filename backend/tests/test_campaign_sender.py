@@ -36,7 +36,7 @@ def _prepared_rows(status="sending", consent="granted", template_status="approve
                         status="queued", attempt_count=0, template_id=template_id),
         SimpleNamespace(channel="email", status=status,
                         content_json=json.dumps({"template_id": str(template_id),
-                                                 "subject": "Hello", "body": "Welcome"})),
+                                                 "subject": "Approved subject", "body": "Approved body"})),
         SimpleNamespace(consent_status=consent),
         SimpleNamespace(channel="email", status=template_status, subject="Approved subject", body="Approved body"),
         SimpleNamespace(provider="smtp", credential_ref=f"env://{tenant}/SMTP",
@@ -50,7 +50,7 @@ def test_preflight_rechecks_campaign_consent_template_and_provider():
     assert prepared.provider == "smtp"
     assert prepared.request.channel == "email"
     assert prepared.request.recipient == "customer@example.com"
-    assert prepared.request.variables["subject"] == "Hello"
+    assert prepared.request.variables["subject"] == "Approved subject"
     assert prepared.attempt_count == 1
 
 
