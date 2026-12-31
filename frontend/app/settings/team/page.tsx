@@ -1,4 +1,5 @@
 "use client";
+import { apiFetch } from "../../../lib/api";
 import { useCallback, useEffect, useState } from "react";
 const API=process.env.NEXT_PUBLIC_API_BASE_URL||"http://localhost:8000";
 type Member={user_id:string;email:string;display_name?:string;role:string;status:string;created_at?:string};
@@ -7,7 +8,7 @@ export default function TeamSettingsPage(){
  const [token,setToken]=useState("");const [members,setMembers]=useState<Member[]>([]);const [invites,setInvites]=useState<Invite[]>([]);
  const [email,setEmail]=useState("");const [role,setRole]=useState("agent");const [busy,setBusy]=useState(false);const [notice,setNotice]=useState("");const [inviteUrl,setInviteUrl]=useState("");
  const headers=useCallback(()=>({"Content-Type":"application/json",...(token?{Authorization:"Bearer "+token}:{})}),[token]);
- const call=useCallback(async(path:string,options:RequestInit={})=>{const r=await fetch(API+path,{...options,headers:{...headers(),...options.headers}});const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.detail||"Request failed ("+r.status+")");return d;},[headers]);
+ const call=useCallback(async(path:string,options:RequestInit={})=>{const r=await apiFetch(API+path,{...options,headers:{...headers(),...options.headers}});const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.detail||"Request failed ("+r.status+")");return d;},[headers]);
  const load=useCallback(async()=>{try{const [m,i]=await Promise.all([call("/v1/team/members"),call("/v1/team/invitations")]);setMembers(m.items||[]);setInvites(i.items||[]);}catch(e){setNotice(e instanceof Error?e.message:"Unable to load team.");}},[call]);
  useEffect(()=>{setToken(localStorage.getItem("vytron_token")||"");},[]);useEffect(()=>{if(token)void load();},[token,load]);
  async function invite(e:React.FormEvent){e.preventDefault();setBusy(true);setNotice("");setInviteUrl("");try{const d=await call("/v1/team/invitations",{method:"POST",body:JSON.stringify({email,role})});setEmail("");setNotice(d.notice||"Invitation created.");setInviteUrl(d.invite_url||"");await load();}catch(e){setNotice(e instanceof Error?e.message:"Could not invite member.");}finally{setBusy(false);}}
