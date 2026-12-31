@@ -55,6 +55,10 @@ class CampaignCreate(BaseModel):
     content: dict = Field(default_factory=dict)
 
 
+class CampaignApprovalDecisionInput(BaseModel):
+    note: str | None = Field(default=None, max_length=500)
+
+
 class ScheduleInput(BaseModel):
     scheduled_at: datetime
 
@@ -67,11 +71,30 @@ class DeliveryReplayInput(BaseModel):
 
 @router.get("/campaigns")
 def list_campaigns(request: Request, limit: int = Query(50, ge=1, le=200), user=Depends(current_user)):
-    rows = request.app.state.cassandra_session.execute(
+    session=request.app.state.cassandra_session
+    tenant_id=_tenant(user)
+    rows=list(session.execute(
         "SELECT * FROM campaigns_by_tenant WHERE tenant_id=%s LIMIT %s",
-        (_tenant(user), limit),
-    )
-    return {"items": [_serialize(row) for row in rows]}
+        (tenant_id, limit),
+    ))
+    approvals=list(session.execute(
+        "SELECT campaign_id,approval_status,requested_by,requested_at,approved_by,approved_at,decision_note "
+        "FROM campaign_approval_by_campaign WHERE tenant_id=%s LIMIT %s",
+        (tenant_id,limit),
+    ))
+    by_campaign={str(row.campaign_id):row for row in approvals}
+    items=[]
+    for row in rows:
+        item=_serialize(row)
+        approval=by_campaign.get(str(row.campaign_id))
+        item["approval_status"]=getattr(approval,"approval_status","not_submitted") if approval else "not_submitted"
+        item["approval_requested_by"]=str(approval.requested_by) if approval and getattr(approval,"requested_by",None) else None
+        item["approval_requested_at"]=str(approval.requested_at) if approval and getattr(approval,"requested_at",None) else None
+        item["approved_by"]=str(approval.approved_by) if approval and getattr(approval,"approved_by",None) else None
+        item["approved_at"]=str(approval.approved_at) if approval and getattr(approval,"approved_at",None) else None
+        item["approval_note"]=getattr(approval,"decision_note",None) if approval else None
+        items.append(item)
+    return {"items":items}
 
 
 @router.post("/campaigns", status_code=201)
@@ -101,7 +124,19 @@ def get_campaign(campaign_id: str, request: Request, user=Depends(current_user))
     ).one()
     if not row:
         raise HTTPException(404, "Campaign not found")
-    return _serialize(row)
+    item=_serialize(row)
+    approval=request.app.state.cassandra_session.execute(
+        "SELECT approval_status,requested_by,requested_at,approved_by,approved_at,decision_note "
+        "FROM campaign_approval_by_campaign WHERE tenant_id=%s AND campaign_id=%s",
+        (_tenant(user),cid),
+    ).one()
+    item["approval_status"]=getattr(approval,"approval_status","not_submitted") if approval else "not_submitted"
+    item["approval_requested_by"]=str(approval.requested_by) if approval and getattr(approval,"requested_by",None) else None
+    item["approval_requested_at"]=str(approval.requested_at) if approval and getattr(approval,"requested_at",None) else None
+    item["approved_by"]=str(approval.approved_by) if approval and getattr(approval,"approved_by",None) else None
+    item["approved_at"]=str(approval.approved_at) if approval and getattr(approval,"approved_at",None) else None
+    item["approval_note"]=getattr(approval,"decision_note",None) if approval else None
+    return item
 
 
 @router.post("/campaigns/{campaign_id}/preview")
@@ -180,6 +215,12 @@ def schedule_campaign(campaign_id: str, body: ScheduleInput, request: Request, u
     ).one()
     if not row:
         raise HTTPException(404, "Campaign not found")
+    approval=session.execute(
+        "SELECT approval_status FROM campaign_approval_by_campaign WHERE tenant_id=%s AND campaign_id=%s",
+        (tid,cid),
+    ).one()
+    if not approval or str(getattr(approval,"approval_status","")).casefold()!="approved":
+        raise HTTPException(409,"Campaign approval is required before scheduling")
     if str(getattr(row,"channel","email") or "").casefold() != "email":
         raise HTTPException(503, "Only Email campaigns can be scheduled until safe idempotent provider adapters are available for other channels")
     if row.status not in ("draft", "paused", "scheduled"):
@@ -626,6 +667,131 @@ def _resolve_campaign_recipients(session, tenant_id, audience):
     return deduped
 
 
+@router.post("/campaigns/{campaign_id}/submit-approval", status_code=202)
+def submit_campaign_for_approval(campaign_id: str, body: CampaignApprovalDecisionInput, request: Request, user=Depends(current_user)):
+    try:
+        cid=UUID(campaign_id)
+    except ValueError:
+        raise HTTPException(400,"Invalid campaign id")
+    session=request.app.state.cassandra_session
+    tenant_id=_tenant(user)
+    campaign=session.execute(
+        "SELECT status FROM campaigns_by_tenant WHERE tenant_id=%s AND campaign_id=%s",
+        (tenant_id,cid),
+    ).one()
+    if not campaign:
+        raise HTTPException(404,"Campaign not found")
+    if str(campaign.status or "").casefold() not in {"draft","scheduled","paused"}:
+        raise HTTPException(409,"Only draft, scheduled or paused campaigns can request approval")
+    existing=session.execute(
+        "SELECT approval_status FROM campaign_approval_by_campaign WHERE tenant_id=%s AND campaign_id=%s",
+        (tenant_id,cid),
+    ).one()
+    current=str(getattr(existing,"approval_status","not_submitted") if existing else "not_submitted").casefold()
+    if current=="pending":
+        raise HTTPException(409,"Campaign approval is already pending")
+    if current=="approved":
+        raise HTTPException(409,"Campaign is already approved")
+    now=datetime.now(timezone.utc)
+    actor=UUID(user["user_id"])
+    if existing:
+        changed=session.execute(
+            "UPDATE campaign_approval_by_campaign SET approval_status=%s,requested_by=%s,requested_at=%s,"
+            "approved_by=%s,approved_at=%s,decision_note=%s "
+            "WHERE tenant_id=%s AND campaign_id=%s IF approval_status=%s",
+            ("pending",actor,now,None,None,body.note,tenant_id,cid,current),
+        ).one()
+        if not bool(getattr(changed,"applied",False)):
+            raise HTTPException(409,"Approval state changed; reload the campaign")
+    else:
+        changed=session.execute(
+            "INSERT INTO campaign_approval_by_campaign "
+            "(tenant_id,campaign_id,approval_status,requested_by,requested_at,approved_by,approved_at,decision_note) "
+            "VALUES (%s,%s,%s,%s,%s,%s,%s,%s) IF NOT EXISTS",
+            (tenant_id,cid,"pending",actor,now,None,None,body.note),
+        ).one()
+        if not bool(getattr(changed,"applied",False)):
+            raise HTTPException(409,"Approval request was submitted concurrently")
+    session.execute(
+        "INSERT INTO campaign_approval_events_by_tenant "
+        "(tenant_id,campaign_id,created_at,event_id,actor_id,action,note) "
+        "VALUES (%s,%s,%s,%s,%s,%s,%s)",
+        (tenant_id,cid,now,uuid4(),actor,"submitted",body.note),
+    )
+    return {"campaign_id":str(cid),"approval_status":"pending"}
+
+
+def _campaign_approval_decision(campaign_id, body, request, user, approve):
+    if user.get("role") not in {"owner","admin"}:
+        raise HTTPException(403,"Workspace owner or admin approval is required")
+    try:
+        cid=UUID(campaign_id)
+    except ValueError:
+        raise HTTPException(400,"Invalid campaign id")
+    session=request.app.state.cassandra_session
+    tenant_id=_tenant(user)
+    approval=session.execute(
+        "SELECT approval_status FROM campaign_approval_by_campaign WHERE tenant_id=%s AND campaign_id=%s",
+        (tenant_id,cid),
+    ).one()
+    if not approval:
+        raise HTTPException(404,"Campaign approval request not found")
+    if str(approval.approval_status or "").casefold()!="pending":
+        raise HTTPException(409,"Only pending campaign approvals can be decided")
+    now=datetime.now(timezone.utc)
+    actor=UUID(user["user_id"])
+    status="approved" if approve else "rejected"
+    changed=session.execute(
+        "UPDATE campaign_approval_by_campaign SET approval_status=%s,approved_by=%s,approved_at=%s,decision_note=%s "
+        "WHERE tenant_id=%s AND campaign_id=%s IF approval_status=%s",
+        (status,actor,now,body.note,tenant_id,cid,"pending"),
+    ).one()
+    if not bool(getattr(changed,"applied",False)):
+        raise HTTPException(409,"Approval state changed; refresh the campaign")
+    session.execute(
+        "INSERT INTO campaign_approval_events_by_tenant "
+        "(tenant_id,campaign_id,created_at,event_id,actor_id,action,note) "
+        "VALUES (%s,%s,%s,%s,%s,%s,%s)",
+        (tenant_id,cid,now,uuid4(),actor,status,body.note),
+    )
+    return {"campaign_id":str(cid),"approval_status":status,"approved_by":str(actor) if approve else None}
+
+
+@router.post("/campaigns/{campaign_id}/approve")
+def approve_campaign(campaign_id: str, body: CampaignApprovalDecisionInput, request: Request, user=Depends(current_user)):
+    return _campaign_approval_decision(campaign_id,body,request,user,True)
+
+
+@router.post("/campaigns/{campaign_id}/reject")
+def reject_campaign(campaign_id: str, body: CampaignApprovalDecisionInput, request: Request, user=Depends(current_user)):
+    return _campaign_approval_decision(campaign_id,body,request,user,False)
+
+
+@router.get("/campaigns/{campaign_id}/approval-history")
+def campaign_approval_history(campaign_id: str, request: Request, user=Depends(current_user)):
+    try:
+        cid=UUID(campaign_id)
+    except ValueError:
+        raise HTTPException(400,"Invalid campaign id")
+    session=request.app.state.cassandra_session
+    tenant_id=_tenant(user)
+    if not session.execute(
+        "SELECT campaign_id FROM campaigns_by_tenant WHERE tenant_id=%s AND campaign_id=%s",
+        (tenant_id,cid),
+    ).one():
+        raise HTTPException(404,"Campaign not found")
+    rows=session.execute(
+        "SELECT created_at,event_id,actor_id,action,note FROM campaign_approval_events_by_tenant "
+        "WHERE tenant_id=%s AND campaign_id=%s LIMIT 50",
+        (tenant_id,cid),
+    )
+    return {"items":[
+        {"created_at":row.created_at.isoformat(),"event_id":str(row.event_id),
+         "actor_id":str(row.actor_id),"action":row.action,"note":row.note}
+        for row in rows
+    ]}
+
+
 @router.post("/campaigns/{campaign_id}/launch", status_code=202)
 def launch_campaign(campaign_id: str, request: Request, user=Depends(current_user)):
     """Queue approved and consented Resend Email recipients; never sends in the API process."""
@@ -641,6 +807,17 @@ def launch_campaign(campaign_id: str, request: Request, user=Depends(current_use
     ).one()
     if not campaign:
         raise HTTPException(404, "Campaign not found")
+    approval=session.execute(
+        "SELECT approval_status,approved_by FROM campaign_approval_by_campaign "
+        "WHERE tenant_id=%s AND campaign_id=%s",
+        (tid,cid),
+    ).one()
+    if (
+        not approval
+        or str(getattr(approval,"approval_status","")).casefold()!="approved"
+        or not getattr(approval,"approved_by",None)
+    ):
+        raise HTTPException(409,"Owner/admin approval is required before campaign launch")
 
     channel = str(campaign.channel or "").casefold()
     if channel != "email":
@@ -777,6 +954,12 @@ def resume_campaign(campaign_id: str, request: Request, user=Depends(current_use
     ).one()
     if not row:
         raise HTTPException(404, "Campaign not found")
+    approval=session.execute(
+        "SELECT approval_status,approved_by FROM campaign_approval_by_campaign WHERE tenant_id=%s AND campaign_id=%s",
+        (tid,cid),
+    ).one()
+    if not approval or getattr(approval,"approval_status",None)!="approved" or not getattr(approval,"approved_by",None):
+        raise HTTPException(409,"Owner/admin approval is required before campaign resume")
     if row.status != "paused":
         raise HTTPException(409, "Only paused campaigns can be resumed")
     if row.scheduled_at is None:
