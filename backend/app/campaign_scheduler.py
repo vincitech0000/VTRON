@@ -46,11 +46,16 @@ def process_due_campaigns_once(session, now=None):
         ))
         for row in rows:
             campaign = session.execute(
-                "SELECT status,scheduled_at FROM campaigns_by_tenant "
+                "SELECT status,scheduled_at,channel FROM campaigns_by_tenant "
                 "WHERE tenant_id=%s AND campaign_id=%s",
                 (row.tenant_id,row.campaign_id),
             ).one()
             if not campaign or str(campaign.status or "").casefold() != "scheduled":
+                _delete_due(session,row)
+                removed += 1
+                continue
+            if str(getattr(campaign,"channel","email") or "").casefold() != "email":
+                log.warning("Removing scheduled campaign %s because its channel has no safe sender adapter",row.campaign_id)
                 _delete_due(session,row)
                 removed += 1
                 continue
