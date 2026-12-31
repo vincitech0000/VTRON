@@ -388,6 +388,7 @@ def scheduler_loop(session, producer):
     worker_id = os.getenv("VYTRON_WORKFLOW_WORKER_ID") or socket.gethostname()
     lease_token = uuid4()
     environment = os.getenv("VYTRON_ENVIRONMENT_ID","default")
+    last_error_code = None
     while True:
         now = datetime.now(timezone.utc)
         try:
@@ -436,14 +437,17 @@ def scheduler_loop(session, producer):
                             (row.shard,row.due_at,row.workflow_id),
                         )
                     _scan_task_overdue(session,shard,now)
-                except Exception:
+                except Exception as exc:
+                    last_error_code=type(exc).__name__
                     log.exception("Workflow scheduler failed for shard %s",shard)
             session.execute(
                 "INSERT INTO workflow_worker_heartbeat_by_environment "
                 "(environment_id,worker_id,last_seen_at,last_success_at,last_error_code) VALUES (%s,%s,%s,%s,%s)",
-                (environment,worker_id,datetime.now(timezone.utc),datetime.now(timezone.utc),None),
+                (environment,worker_id,datetime.now(timezone.utc),datetime.now(timezone.utc),last_error_code),
             )
-        except Exception:
+            last_error_code=None
+        except Exception as exc:
+            last_error_code=type(exc).__name__
             log.exception("Workflow scheduler lease or heartbeat failed")
         time.sleep(1)
 
