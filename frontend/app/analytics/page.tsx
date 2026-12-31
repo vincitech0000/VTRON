@@ -31,6 +31,8 @@ type AnalyticsAlertRule={rule_id:string;name:string;alert_type:"delivery_failure
 type AnalyticsAlertEvent={event_id:string;rule_id:string;rule_name:string;alert_type:string;severity:string;title:string;body:string;occurred_at:string|null;observed_value:string|null;threshold_value:string|null;delivery_channels:string;status:"open"|"acknowledged"|"resolved";acknowledged_by:string|null;acknowledged_at:string|null;resolved_by:string|null;resolved_at:string|null;escalation_at:string|null;escalated_at:string|null;escalation_channels:string|null};
 
 
+type AgentWorkloadData={days:number;timezone:string;agents:{actor_id:string;outbound_messages:number;tasks_created:number;deals_created:number;total_actions:number}[];unattributed_events:Record<string,number>;scanned_events:number;note:string};
+type RevenueData={as_of:string;source:string;currency_groups:{currency:string;won_deal_count:number;open_deal_count:number;lost_deal_count:number;won_deal_value:string;open_pipeline_value:string;lost_deal_value:string}[];deal_count:number;skipped_invalid_values:number;note:string};
 type LifecycleData={
  months:number;timezone:string;range_start:string;range_end:string;
  funnel:{stage:string;event_type:string;contacts:number;conversion_from_previous:number|null;conversion_from_contacts:number}[];
@@ -47,6 +49,10 @@ export default function AnalyticsPage(){
  const [data,setData]=useState<Data|null>(null);
  const [campaignData,setCampaignData]=useState<CampaignDeliveryData|null>(null);
  const [lifecycleData,setLifecycleData]=useState<LifecycleData|null>(null);
+ const [agentWorkload,setAgentWorkload]=useState<AgentWorkloadData|null>(null);
+ const [agentWorkloadError,setAgentWorkloadError]=useState("");
+ const [revenueData,setRevenueData]=useState<RevenueData|null>(null);
+ const [revenueError,setRevenueError]=useState("");
  const [lifecycleMonths,setLifecycleMonths]=useState(12);
  const [startDate,setStartDate]=useState("");
  const [endDate,setEndDate]=useState("");
@@ -128,6 +134,23 @@ export default function AnalyticsPage(){
    const d=await r.json().catch(()=>({}));
    if(!r.ok)throw new Error(d.detail||"Workspace analytics could not be loaded.");
    setData(d);
+   try{
+    const [workloadResponse,revenueResponse]=await Promise.all([
+     apiFetch(API+"/v1/analytics/agent-workload?days="+days,{headers:{Authorization:"Bearer "+token},cache:"no-store"}),
+     apiFetch(API+"/v1/analytics/revenue",{headers:{Authorization:"Bearer "+token},cache:"no-store"})
+    ]);
+    const [workload,revenue]=await Promise.all([
+     workloadResponse.json().catch(()=>({})),revenueResponse.json().catch(()=>({}))
+    ]);
+    if(!workloadResponse.ok)throw new Error(workload.detail||"Agent workload metrics could not be loaded.");
+    setAgentWorkload(workload);setAgentWorkloadError("");
+    if(!revenueResponse.ok)throw new Error(revenue.detail||"Revenue snapshot could not be loaded.");
+    setRevenueData(revenue);setRevenueError("");
+   }catch(e){
+    const message=e instanceof Error?e.message:"Advanced commercial metrics could not be loaded.";
+    setAgentWorkload(null);setRevenueData(null);
+    setAgentWorkloadError(message);setRevenueError(message);
+   }
    try{
     const cr=await apiFetch(API+"/v1/analytics/campaign-delivery?days="+days,{headers:{Authorization:"Bearer "+token},cache:"no-store"});
     const cd=await cr.json().catch(()=>({}));
@@ -393,6 +416,8 @@ export default function AnalyticsPage(){
   <section className="analytics-panel analytics-export-panel"><h2>Delivery audit log</h2><p>Append-only delivery events. Recipient addresses and raw provider error messages are intentionally excluded.</p><div className="analytics-table-wrap"><table className="analytics-table"><thead><tr><th>Time</th><th>Report ID</th><th>Event</th><th>Status</th><th>Attempt</th><th>Recipients</th><th>Error category</th></tr></thead><tbody>{reportAudit.map(event=><tr key={event.event_id}><td>{event.occurred_at?new Date(event.occurred_at).toLocaleString():"—"}</td><td><small>{event.report_id.slice(0,8)}</small></td><td>{event.event_type.replace(/_/g," ")}</td><td>{event.status}</td><td>{event.attempt_count}</td><td>{event.recipient_count}</td><td>{event.error_code||"—"}</td></tr>)}</tbody></table>{reportAudit.length===0&&!historyError&&<p className="analytics-empty">No delivery audit events have been recorded yet.</p>}</div></section>
   {error&&<p className="analytics-error">{error}</p>}
   {!token&&<p>Sign in to view workspace analytics.</p>}
+  <section className="analytics-panel analytics-export-panel"><h2>Agent workload</h2><p>Recorded outbound message, task-creation and deal-creation actions by actor over the selected UTC window. This is an activity count, not a productivity score.</p>{agentWorkloadError&&<p className="analytics-error">{agentWorkloadError}</p>}{agentWorkload&&<><div className="analytics-table-wrap"><table className="analytics-table"><thead><tr><th>Actor ID</th><th>Outbound messages</th><th>Tasks created</th><th>Deals created</th><th>Total actions</th></tr></thead><tbody>{agentWorkload.agents.map(agent=><tr key={agent.actor_id}><td><code>{agent.actor_id}</code></td><td>{fmt(agent.outbound_messages)}</td><td>{fmt(agent.tasks_created)}</td><td>{fmt(agent.deals_created)}</td><td><strong>{fmt(agent.total_actions)}</strong></td></tr>)}</tbody></table>{agentWorkload.agents.length===0&&<p className="analytics-empty">No attributable agent actions were recorded in this period.</p>}</div><p className="analytics-note">{agentWorkload.note} · {fmt(agentWorkload.scanned_events)} events scanned.</p></>}</section>
+  <section className="analytics-panel analytics-export-panel"><h2>Revenue and pipeline snapshot</h2><p>Current CRM deal values grouped by currency. No currency conversion is performed; this is not accounting revenue or cash collected.</p>{revenueError&&<p className="analytics-error">{revenueError}</p>}{revenueData&&<><p className="analytics-note">As of {new Date(revenueData.as_of).toLocaleString()} · {fmt(revenueData.deal_count)} deals</p><div className="analytics-table-wrap"><table className="analytics-table"><thead><tr><th>Currency</th><th>Won deal value</th><th>Open pipeline</th><th>Lost deal value</th><th>Won / Open / Lost</th></tr></thead><tbody>{revenueData.currency_groups.map(item=><tr key={item.currency}><td>{item.currency}</td><td>{item.won_deal_value}</td><td>{item.open_pipeline_value}</td><td>{item.lost_deal_value}</td><td>{item.won_deal_count} / {item.open_deal_count} / {item.lost_deal_count}</td></tr>)}</tbody></table>{revenueData.currency_groups.length===0&&<p className="analytics-empty">No CRM deal values are available yet.</p>}</div><p className="analytics-note">{revenueData.note}{revenueData.skipped_invalid_values? " Invalid numeric deal values skipped: "+revenueData.skipped_invalid_values:""}</p></>}</section>
   <div className="analytics-widget-stack"><section className="analytics-widget-order" style={{order:dashboardWidgets.indexOf("workspace_activity")}}>
   {dashboardWidgets.includes("workspace_activity")&&<>
   {loading&&!data?<p>Loading analytics…</p>:data&&<>
