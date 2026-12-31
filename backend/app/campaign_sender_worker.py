@@ -1,5 +1,6 @@
 """Isolated Kafka consumer for guarded campaign Email sends.
 
+from app.cassandra_connection import create_cassandra_cluster, kafka_client_config
 This worker is dormant unless VYTRON_CAMPAIGN_SENDER_ENABLED=true. It consumes
 campaign.dispatch.queued events from the existing campaign topic under a
 separate consumer group, claims each queued dispatch, and sends only through a
@@ -13,8 +14,6 @@ import time
 from datetime import datetime, timezone
 from uuid import UUID
 
-from cassandra.auth import PlainTextAuthProvider
-from cassandra.cluster import Cluster
 from kafka import KafkaConsumer
 from kafka.structs import OffsetAndMetadata, TopicPartition
 
@@ -348,19 +347,7 @@ def process_due_retry(
 
 
 def _connect_cassandra():
-    hosts = [
-        item.strip()
-        for item in os.getenv("CASSANDRA_HOSTS", "cassandra").split(",")
-        if item.strip()
-    ]
-    username = os.getenv("CASSANDRA_USERNAME")
-    password = os.getenv("CASSANDRA_PASSWORD")
-    auth = PlainTextAuthProvider(username=username, password=password) if username and password else None
-    cluster = Cluster(
-        hosts,
-        port=int(os.getenv("CASSANDRA_PORT", "9042")),
-        auth_provider=auth,
-    )
+    cluster = create_cassandra_cluster()
     session = cluster.connect(os.getenv("CASSANDRA_KEYSPACE", "vytron"))
     return cluster, session
 
@@ -381,6 +368,7 @@ def main():
     consumer = KafkaConsumer(
         TOPIC,
         bootstrap_servers=brokers,
+        **kafka_client_config(),
         group_id=GROUP,
         enable_auto_commit=False,
         auto_offset_reset="earliest",
