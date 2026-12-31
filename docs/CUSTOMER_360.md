@@ -43,7 +43,7 @@ If Cassandra authentication is not enabled, omit `-u` and `-p`. Run this from a 
 - Creating a linked conversation, changing its status/priority/assignee, and adding messages/notes updates the conversation index and activity timeline.
 - Existing data can be indexed with the tenant-scoped backfill script. It is idempotent for the three materialized card tables and does not fabricate historical activity events. Existing tasks without `contact_id` remain unlinked until an operator associates them.
 
-Cassandra does not provide a multi-table transaction for these writes. The API currently writes the canonical row and its materialized index sequentially. Use the backfill script for initial/repeated reconciliation; an idempotent outbox/Kafka consumer remains required before high-volume production use.
+Cassandra does not provide relational transactions across arbitrary tables. For normal deal/task writes the canonical row and the Customer 360 index event are separate writes, so the outbox consumer and tenant-scoped reconciliation worker remain important recovery layers. The bulk association API uses a logged Cassandra batch for each canonical contact-link update plus its old/new index outbox event(s); projection rows are then updated inline and can be replayed from the outbox after an interrupted request. This does not turn the full resource API into a cross-table transaction.
 
 ## Current scope
 
@@ -74,3 +74,29 @@ For authenticated Cassandra, also set `CASSANDRA_USERNAME` and `CASSANDRA_PASSWO
 ## Channel consent
 
 Consent is stored in `contact_channel_consent_by_contact`, partitioned by tenant and contact with a separate row for WhatsApp, Telegram, Email and SMS. API: `GET /v1/contacts/{contact_id}/consent` and `PUT /v1/contacts/{contact_id}/consent`. A grant for one channel never implies consent for another. Customer 360 exposes grant/withdraw controls. Existing installations must apply `database/consent.cql`.
+
+
+## Linking and unlinking existing deals/tasks
+
+The bulk association endpoint is:
+
+`POST /v1/customer360/associations/bulk`
+
+Request body:
+
+```json
+{
+  "resource_type": "deals",
+  "resource_ids": [
+    "00000000-0000-0000-0000-000000000101",
+    "00000000-0000-0000-0000-000000000102"
+  ],
+  "contact_id": "00000000-0000-0000-0000-000000000001"
+}
+```
+
+Use `resource_type` `deals` or `tasks`, one to 100 unique resource UUIDs, and a contact UUID. Set `contact_id` to `null` to unlink the selected records. The API verifies the target contact and every record using tenant-scoped primary-key reads before writing anything. Unknown or cross-tenant IDs reject the whole request. Each record's canonical association update and corresponding old-contact delete/new-contact upsert events are appended in one logged Cassandra batch. The API then updates the materialized profile row and records linked/unlinked activity. The Deals and Tasks pages expose the same operation through checkboxes and a bulk contact selector.
+
+### Historical activity policy
+
+VYTRON does not synthesize historical activity from current contact/deal/task state. A backfill may rebuild current profile cards from canonical rows, but it must not claim that a present-day backfill is the time when a historical event happened, invent an actor, or create a synthetic event that looks like a real customer interaction. Historical activity may only be imported from a source that supplies the original event timestamp, event type, resource identity, and provenance; preserve the source timestamp and record the import provenance separately. Until such an importer is implemented and reviewed, existing historical activity remains unavailable rather than fabricated.
