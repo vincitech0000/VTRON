@@ -1,6 +1,5 @@
 """Isolated Kafka consumer for guarded campaign Email sends.
 
-from app.cassandra_connection import create_cassandra_cluster, kafka_client_config
 This worker is dormant unless VYTRON_CAMPAIGN_SENDER_ENABLED=true. It consumes
 campaign.dispatch.queued events from the existing campaign topic under a
 separate consumer group, claims each queued dispatch, and sends only through a
@@ -13,6 +12,8 @@ import socket
 import time
 from datetime import datetime, timezone
 from uuid import UUID
+
+from app.cassandra_connection import create_cassandra_cluster, kafka_client_config
 
 from kafka import KafkaConsumer
 from kafka.structs import OffsetAndMetadata, TopicPartition
