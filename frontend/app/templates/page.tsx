@@ -13,6 +13,7 @@ export default function TemplatesPage(){
  const [name,setName]=useState("");
  const [channel,setChannel]=useState("email");
  const [category,setCategory]=useState("campaign");
+ const [subject,setSubject]=useState("");
  const [body,setBody]=useState("");
  const [busy,setBusy]=useState(false);
  const [notice,setNotice]=useState("");
@@ -40,8 +41,8 @@ export default function TemplatesPage(){
  async function create(event:FormEvent){
   event.preventDefault();setBusy(true);setError("");setNotice("");
   try{
-   const result=await call("/v1/templates",{method:"POST",body:JSON.stringify({data:{name:name.trim(),channel,category:category.trim()||"campaign",body:body.trim(),status:"draft"}})});
-   setName("");setBody("");
+   const result=await call("/v1/templates",{method:"POST",body:JSON.stringify({data:{name:name.trim(),channel,category:category.trim()||"campaign",...(channel==="email"?{subject:subject.trim()}:{}),body:body.trim(),status:"draft"}})});
+   setName("");setSubject("");setBody("");
    setNotice("Draft template created. Review its wording and approval requirements before marking it approved.");
    await load();
   }catch(e){setError(e instanceof Error?e.message:"Could not create template.");}
@@ -76,6 +77,7 @@ export default function TemplatesPage(){
      <label style={fieldStyle}>Channel<select value={channel} onChange={e=>setChannel(e.target.value)} style={inputStyle}><option value="email">Email</option><option value="whatsapp">WhatsApp</option><option value="telegram">Telegram</option><option value="sms">SMS</option></select></label>
      <label style={fieldStyle}>Category<input maxLength={80} value={category} onChange={e=>setCategory(e.target.value)} style={inputStyle} placeholder="campaign"/></label>
     </div>
+    {channel==="email"&&<label style={fieldStyle}>Email subject<input required minLength={1} maxLength={998} value={subject} onChange={e=>setSubject(e.target.value)} style={inputStyle} placeholder="Reviewed subject line"/></label>}
     <label style={fieldStyle}>Template body<textarea required minLength={1} maxLength={20000} rows={7} value={body} onChange={e=>setBody(e.target.value)} style={{...inputStyle,resize:"vertical"}} placeholder="Write the approved customer-facing message. Use stable placeholders supported by your sending workflow."/></label>
     <div style={{display:"flex",justifyContent:"flex-end"}}><button type="submit" disabled={busy||!token} style={primaryButton}><Plus size={15}/> Save draft</button></div>
    </form>
@@ -96,10 +98,11 @@ export default function TemplatesPage(){
         <span style={channelStyle}>{template.channel}</span>
        </div>
        <p style={{fontSize:12,color:"#667085",margin:"7px 0"}}>{template.category||"Uncategorized"} · ID {template.template_id}</p>
+       {template.subject&&<p style={{fontSize:13,color:"#344054",margin:"4px 0"}}><b>Subject:</b> {template.subject}</p>}
        <pre style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere",fontFamily:"inherit",fontSize:13,lineHeight:1.5,color:"#475467",background:"#f8fafc",borderRadius:8,padding:12,margin:0,maxHeight:180,overflow:"auto"}}>{template.body}</pre>
       </div>
       <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
-       {template.status==="approved"?<button disabled={busy} onClick={()=>void setStatus(template,"draft")} style={secondaryButton}>Return to draft</button>:<button disabled={busy} onClick={()=>void setStatus(template,"approved")} style={primaryButton}><ShieldCheck size={15}/> Mark approved</button>}
+       {template.status==="approved"?<button disabled={busy} onClick={()=>void setStatus(template,"draft")} style={secondaryButton}>Return to draft</button>:<button disabled={busy||(template.channel==="email"&&(!template.subject?.trim()||!template.body?.trim()))} onClick={()=>void setStatus(template,"approved")} style={primaryButton}><ShieldCheck size={15}/> Mark approved</button>}
       </div>
      </div>
     </article>)}
