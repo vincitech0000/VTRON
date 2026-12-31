@@ -480,3 +480,29 @@ CREATE TABLE IF NOT EXISTS vytron.customer360_index_worker_heartbeat_by_environm
   environment_id text PRIMARY KEY, last_seen_at timestamp, last_success_at timestamp,
   last_error_code text, processed_count bigint
 );
+
+
+-- Production workflow operations: dead-letter records, scheduler lease and time triggers.
+CREATE TABLE IF NOT EXISTS vytron.workflow_dead_letters_by_tenant (
+  tenant_id uuid, run_id timeuuid, workflow_id uuid, failed_at timestamp, trigger_source text,
+  attempts int, error_text text, payload_json text, status text, retry_count int, resolved_at timestamp,
+  PRIMARY KEY ((tenant_id), run_id)
+);
+CREATE TABLE IF NOT EXISTS vytron.workflow_scheduler_leases_by_name (
+  lease_name text PRIMARY KEY, worker_id text, lease_token uuid, lease_until timestamp, updated_at timestamp
+);
+CREATE TABLE IF NOT EXISTS vytron.workflow_worker_heartbeat_by_environment (
+  environment_id text PRIMARY KEY, worker_id text, last_seen_at timestamp, last_success_at timestamp, last_error_code text
+);
+CREATE TABLE IF NOT EXISTS vytron.workflow_schedule_due_by_shard (
+  shard int, due_at timestamp, tenant_id uuid, workflow_id uuid, version int, interval_minutes int,
+  PRIMARY KEY ((shard), due_at, workflow_id)
+) WITH CLUSTERING ORDER BY (due_at ASC, workflow_id ASC);
+CREATE TABLE IF NOT EXISTS vytron.tasks_due_by_shard (
+  shard int, due_at timestamp, task_id uuid, tenant_id uuid, contact_id uuid, title text, status text,
+  PRIMARY KEY ((shard), due_at, task_id)
+) WITH CLUSTERING ORDER BY (due_at ASC, task_id ASC);
+CREATE TABLE IF NOT EXISTS vytron.task_overdue_events_by_tenant (
+  tenant_id uuid, task_id uuid, due_at timestamp, event_id uuid, emitted_at timestamp,
+  PRIMARY KEY ((tenant_id), task_id, due_at)
+);
