@@ -126,13 +126,20 @@ def _issue(user, session=None):
         refresh_token = secrets.token_urlsafe(48)
         token_hash = hashlib.sha256(refresh_token.encode("utf-8")).hexdigest()
         created = datetime.now(timezone.utc)
+        tenant_id = UUID(str(user["tenant_id"]))
+        user_id = UUID(str(user["user_id"]))
+        expires_at = created + timedelta(seconds=REFRESH_TOKEN_SECONDS)
         session.execute(
             "INSERT INTO auth_refresh_sessions_by_token_hash "
             "(token_hash,tenant_id,user_id,created_at,expires_at,revoked_at) "
             "VALUES (%s,%s,%s,%s,%s,%s) USING TTL %s",
-            (token_hash, UUID(str(user["tenant_id"])), UUID(str(user["user_id"])),
-             created, created + timedelta(seconds=REFRESH_TOKEN_SECONDS), None,
-             REFRESH_TOKEN_SECONDS),
+            (token_hash, tenant_id, user_id, created, expires_at, None, REFRESH_TOKEN_SECONDS),
+        )
+        session.execute(
+            "INSERT INTO auth_refresh_sessions_by_user "
+            "(tenant_id,user_id,created_at,token_hash,expires_at,revoked_at) "
+            "VALUES (%s,%s,%s,%s,%s,%s)",
+            (tenant_id,user_id,created,token_hash,expires_at,None),
         )
         result["refresh_token"] = refresh_token
     return result
@@ -248,8 +255,23 @@ def me(user=Depends(current_user)): return user
 def change_password(body: PasswordChange, request: Request, user=Depends(current_user)):
     s=db(request); row=s.execute("SELECT password_hash FROM users_by_tenant WHERE tenant_id=%s AND user_id=%s",(UUID(user["tenant_id"]),UUID(user["user_id"]))).one()
     if not row or not _check(body.current_password,row.password_hash): raise HTTPException(401,"Current password is incorrect")
-    s.execute("UPDATE users_by_tenant SET password_hash=%s WHERE tenant_id=%s AND user_id=%s",(_hash(body.new_password),UUID(user["tenant_id"]),UUID(user["user_id"])))
-    return {"status":"updated"}
+    tenant_id, user_id = UUID(user["tenant_id"]), UUID(user["user_id"])
+    s.execute("UPDATE users_by_tenant SET password_hash=%s WHERE tenant_id=%s AND user_id=%s",(_hash(body.new_password),tenant_id,user_id))
+    now = datetime.now(timezone.utc)
+    sessions = s.execute(
+        "SELECT token_hash FROM auth_refresh_sessions_by_user WHERE tenant_id=%s AND user_id=%s",
+        (tenant_id,user_id),
+    )
+    for item in sessions:
+        s.execute(
+            "UPDATE auth_refresh_sessions_by_token_hash SET revoked_at=%s WHERE token_hash=%s IF revoked_at=null",
+            (now,item.token_hash),
+        )
+        s.execute(
+            "UPDATE auth_refresh_sessions_by_user SET revoked_at=%s WHERE tenant_id=%s AND user_id=%s AND created_at=%s AND token_hash=%s",
+            (now,tenant_id,user_id,item.created_at,item.token_hash),
+        )
+    return {"status":"updated","refresh_sessions_revoked":True}
 
 
 
@@ -281,6 +303,11 @@ def refresh_session(body: RefreshRequest, request: Request):
     ).one()
     if not bool(getattr(rotated, "applied", False)):
         raise HTTPException(401, "Refresh token has already been rotated")
+    session_owner = s.execute(
+        "UPDATE auth_refresh_sessions_by_user SET revoked_at=%s "
+        "WHERE tenant_id=%s AND user_id=%s AND created_at=%s AND token_hash=%s",
+        (now,row.tenant_id,row.user_id,row.created_at,token_hash),
+    )
     member = s.execute(
         "SELECT email,role,status FROM users_by_tenant WHERE tenant_id=%s AND user_id=%s",
         (row.tenant_id, row.user_id),
@@ -311,4 +338,13 @@ def logout_session(request: Request, user=Depends(current_user), body: RefreshRe
             "WHERE token_hash=%s IF revoked_at=null",
             (now, token_hash),
         )
+        refresh_row = s.execute(
+            "SELECT tenant_id,user_id,created_at FROM auth_refresh_sessions_by_token_hash WHERE token_hash=%s",
+            (token_hash,),
+        ).one()
+        if refresh_row:
+            s.execute(
+                "UPDATE auth_refresh_sessions_by_user SET revoked_at=%s WHERE tenant_id=%s AND user_id=%s AND created_at=%s AND token_hash=%s",
+                (now,refresh_row.tenant_id,refresh_row.user_id,refresh_row.created_at,token_hash),
+            )
     return {"revoked": True}
