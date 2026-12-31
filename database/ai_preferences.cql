@@ -23,3 +23,19 @@ CREATE TABLE IF NOT EXISTS vytron.ai_reply_suggestion_audit_by_tenant_day (
   feedback_at timestamp,
   PRIMARY KEY ((tenant_id,event_day), created_at, event_id)
 ) WITH CLUSTERING ORDER BY (created_at DESC, event_id ASC);
+
+
+-- Tenant-owned internal knowledge used only when explicitly enabled by the agent.
+CREATE TABLE IF NOT EXISTS vytron.ai_knowledge_documents_by_tenant (
+  tenant_id uuid,
+  document_id uuid,
+  title text,
+  body text,
+  tags_json text,
+  status text,
+  created_by uuid,
+  created_at timestamp,
+  updated_by uuid,
+  updated_at timestamp,
+  PRIMARY KEY ((tenant_id), document_id)
+);
