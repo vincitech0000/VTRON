@@ -160,4 +160,4 @@ def campaign_unsubscribe_details(token: str = Query(..., min_length=20, max_leng
         if isinstance(exc, HTTPException):
             raise exc
         raise HTTPException(400, "Unsubscribe link is invalid or has been changed") from exc
-    return {"valid": True, "channel": "email", "token": token}
+    return {"valid": True, "channel": "email"}
