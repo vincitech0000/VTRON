@@ -58,13 +58,24 @@ docker compose --env-file .env -f docker-compose.production.yml up -d --build
 docker compose --env-file .env -f docker-compose.production.yml ps
 ```
 
-Caddy obtains and renews HTTPS certificates automatically after public DNS points to this host and ports 80/443 are reachable. Do not publish API or frontend host ports. The app startup refuses production when token secrets, Cassandra TLS/auth, RF strategy, Redis TLS, MinIO TLS, secure cookies, SMTP TLS or rate limiting are missing.
+Caddy obtains and renews HTTPS certificates automatically after public DNS points to this host and ports 80/443 are reachable. The site root redirects to `/app/`; do not publish API or frontend host ports. Backend and frontend containers run as unprivileged users with dropped Linux capabilities. The app startup refuses production when token secrets, Cassandra TLS/auth, RF strategy, Redis TLS, MinIO TLS, secure cookies, SMTP TLS or rate limiting are missing.
 
-The campaign sender is an opt-in Compose profile and remains disabled until a supported provider, approvals, consent and callback path are verified:
-```bash
-docker compose --env-file .env -f docker-compose.production.yml --profile campaign-sender up -d campaign-sender-worker
-```
-Do not enable that profile just because an API key exists.
+### Resend Email campaign dispatch
+
+The only outbound campaign provider currently enabled by code is Resend Email. WhatsApp, Telegram and SMS launches fail closed until provider-specific send idempotency and callback integrations are implemented.
+
+1. Create the Resend API key and configure a Resend webhook subscribed to the delivery events supported by VYTRON. Set its target to `https://$VYTRON_DOMAIN/v1/webhooks/resend/<TENANT_UUID>`.
+2. Store a tenant-bound JSON secret in `.env.production` under `VYTRON_TENANT_SECRET_<TENANT_UUID_WITHOUT_HYPHENS_UPPER>_RESEND_CONFIG`. The JSON must contain `api_key`, `from_email` and `webhook_secret`. Protect the file with mode 600; do not commit it.
+3. As the workspace owner, configure `PUT /v1/campaign-providers/email` with `{"provider":"resend","credential_ref":"env://<TENANT_UUID>/RESEND_CONFIG","enabled":true}`. The API stores only the tenant-bound reference.
+4. Create an Email template and mark it approved only after the content has been reviewed. Campaign content must carry its `template_id`, `subject` and `body`. Each recipient must have explicit Email consent.
+5. Set `VYTRON_CAMPAIGN_SENDER_ENABLED=true` in `.env.production`, then start the isolated sender:
+   ```bash
+   docker compose --env-file .env -f docker-compose.production.yml --profile campaign-sender up -d --build campaign-sender-worker
+   ```
+6. Launch the campaign through `POST /v1/campaigns/{campaign_id}/launch`. The API validates the tenant provider, approved template and consent, then writes one idempotent dispatch/outbox reservation per recipient. The worker submits the messages; the public webhook verifies the raw Resend signature and the delivery worker applies the callback.
+7. Confirm queued/sent/delivered/failed counts in Campaign Studio. Perform a test send to an owned mailbox before expanding the audience.
+
+Do not enable the sender unless the provider credential, verified webhook, consent records, approved template and worker health are all confirmed. Campaign launch only queues durable work; provider calls happen in the separate sender worker.
 
 ## Backup schedule
 
