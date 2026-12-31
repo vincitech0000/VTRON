@@ -169,6 +169,8 @@ def test_reply_suggestion_masks_content_before_local_model_and_audits_metadata(m
     assert result["redacted"] is True
     assert session.audit[0][1][7] is True
     assert session.audit[0][1][8] == "requested"
+    assert "jane@example.com" not in repr(session.audit[0][1])
+    assert "+91 98765 43210" not in repr(session.audit[0][1])
     assert session.updates[0][1][0] == "generated"
 
 
@@ -208,3 +210,40 @@ def test_suggestion_feedback_is_tenant_scoped_and_only_updates_existing_audit(mo
     assert "IF EXISTS" in calls[0][0]
     assert calls[0][1][2] == tenant_id
     assert calls[0][1][5] == event_id
+
+
+
+def test_reply_suggestion_respects_explicitly_disabled_masking(monkeypatch):
+    tenant_id, actor_id, conversation_id = uuid4(), uuid4(), uuid4()
+    conversation = SimpleNamespace(channel="whatsapp", subject="Call jane@example.com")
+    message = SimpleNamespace(direction="inbound", content="My number is +91 98765 43210.")
+    class Session:
+        def __init__(self): self.audit = []
+        def execute(self, query, params):
+            if "FROM conversations_by_id" in query:
+                return SimpleNamespace(one=lambda: conversation)
+            if "FROM messages_by_conversation" in query:
+                return [message]
+            if "INSERT INTO ai_reply_suggestion_audit_by_tenant_day" in query:
+                self.audit.append(params)
+                return None
+            return None
+    session=Session()
+    request=SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(cassandra_session=session)))
+    captured={}
+    monkeypatch.setattr("app.ai._tenant_model",lambda *_:"qwen2.5:7b")
+    monkeypatch.setattr("app.ai._installed_models",lambda:["qwen2.5:7b"])
+    def fake_ollama(path,payload=None,timeout=10):
+        captured["messages"]=payload["messages"]
+        return {"message":{"content":"Draft"}}
+    monkeypatch.setattr("app.ai._ollama_request",fake_ollama)
+    result=reply_suggestion(
+        SuggestionInput(conversation_id=str(conversation_id),redact_personal_data=False),
+        request,
+        user={"tenant_id":str(tenant_id),"user_id":str(actor_id)},
+    )
+    prompt=repr(captured["messages"])
+    assert "jane@example.com" in prompt
+    assert "+91 98765 43210" in prompt
+    assert result["redacted"] is False
+    assert session.audit[0][7] is False
