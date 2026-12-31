@@ -7,12 +7,12 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 WORKDIR /app
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends gcc g++ libffi-dev libstdc++6 ca-certificates \
+    && apt-get install -y --no-install-recommends gcc g++ libffi-dev libstdc++6 libffi8 ca-certificates passwd \
     && rm -rf /var/lib/apt/lists/*
 
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt \
-    && apt-get purge -y --auto-remove gcc g++ libffi-dev \
+    && apt-mark manual libstdc++6 libffi8 ca-certificates \\\n    && apt-get purge -y --auto-remove gcc g++ libffi-dev \\
     && rm -rf /var/lib/apt/lists/*
 
 COPY app ./app
