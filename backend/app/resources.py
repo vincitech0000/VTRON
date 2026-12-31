@@ -4,6 +4,7 @@ from decimal import Decimal, InvalidOperation
 from uuid import UUID, uuid1, uuid4
 from fastapi import APIRouter, Depends, HTTPException, Request, Query
 from pydantic import BaseModel, Field
+from cassandra.query import BatchStatement
 from .auth import current_user, owner
 from .telemetry import record_analytics_event
 from .telemetry import record_customer_lifecycle_event
@@ -96,26 +97,42 @@ def _maintain_task_due_index(s, tid, task_id, data):
             (tid.int % 16,due_at,tid,task_id,data.get("contact_id"),data.get("title"),status),
         )
 
-def _enqueue_customer_index_event(s, tid, cid, resource, rid, action, updated_at, data=None):
+def _customer_index_event_statement(tid, cid, resource, rid, action, updated_at, data=None):
     if resource not in ("deals", "tasks"):
-        return
+        return None
     event_id = uuid4()
     created_at = datetime.now(timezone.utc)
-    s.execute(
+    query = (
         "INSERT INTO customer360_index_outbox_by_shard "
         "(shard,created_at,event_id,tenant_id,contact_id,resource_type,resource_id,action,updated_at,payload_json) "
-        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
-        (tid.int % 16, created_at, event_id, tid, cid, resource, rid, action,
-         updated_at, json.dumps(data or {}, default=str)),
+        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)"
     )
+    params = (
+        tid.int % 16, created_at, event_id, tid, cid, resource, rid, action,
+        updated_at, json.dumps(data or {}, default=str),
+    )
+    return query, params
 
 
-def _maintain_customer_index(s, resource, tid, rid, data, now, actor, event_type):
+def _enqueue_customer_index_event(s, tid, cid, resource, rid, action, updated_at, data=None):
+    statement = _customer_index_event_statement(tid, cid, resource, rid, action, updated_at, data)
+    if statement:
+        s.execute(*statement)
+
+
+def _add_customer_index_event_to_batch(batch, tid, cid, resource, rid, action, updated_at, data=None):
+    statement = _customer_index_event_statement(tid, cid, resource, rid, action, updated_at, data)
+    if statement:
+        batch.add(*statement)
+
+
+def _maintain_customer_index(s, resource, tid, rid, data, now, actor, event_type, enqueue_outbox=True):
     cid = data.get("contact_id")
     if cid is None or resource not in ("deals", "tasks"):
         return
     _validate_contact(s, tid, cid)
-    _enqueue_customer_index_event(s, tid, cid, resource, rid, "upsert", now, data)
+    if enqueue_outbox:
+        _enqueue_customer_index_event(s, tid, cid, resource, rid, "upsert", now, data)
     if resource == "deals":
         s.execute(
             "INSERT INTO deals_by_contact (tenant_id,contact_id,updated_at,deal_id,title,pipeline,stage,value,currency,status) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
@@ -166,8 +183,19 @@ def create_resource(resource:str,body:ResourceInput,request:Request,user=Depends
     columns.append("created_at"); values.append(now)
     if resource!="tags": columns.append("updated_at"); values.append(now)
     placeholders=",".join(["%s"]*len(values))
-    request.app.state.cassandra_session.execute(f"INSERT INTO {table} ({','.join(columns)}) VALUES ({placeholders})",tuple(values))
+    insert_query=f"INSERT INTO {table} ({','.join(columns)}) VALUES ({placeholders})"
     session=request.app.state.cassandra_session
+    customer_index_outboxed=False
+    if resource in ("deals","tasks") and prepared.get("contact_id") is not None:
+        batch=BatchStatement()
+        batch.add(insert_query,tuple(values))
+        _add_customer_index_event_to_batch(
+            batch,tid,prepared["contact_id"],resource,rid,"upsert",now,prepared
+        )
+        session.execute(batch)
+        customer_index_outboxed=True
+    else:
+        session.execute(insert_query,tuple(values))
     if resource=="contacts":
         _customer_event(session,tid,rid,"created",data.get("full_name") or "Contact created","Contact created","contact",rid,uid)
         record_customer_lifecycle_event(
@@ -175,7 +203,7 @@ def create_resource(resource:str,body:ResourceInput,request:Request,user=Depends
             {**prepared, "created_at": now},
         )
         publish_workflow_trigger(request,tid,"contact.created","contact",rid,now,{"contact_id":str(rid),"full_name":data.get("full_name"),"email":data.get("email"),"status":data.get("status")},uid)
-    _maintain_customer_index(session,resource,tid,rid,prepared,now,uid,"created")
+    _maintain_customer_index(session,resource,tid,rid,prepared,now,uid,"created",enqueue_outbox=not customer_index_outboxed)
     if resource == "tasks":
         _maintain_task_due_index(session,tid,rid,prepared)
     if resource == "deals" and prepared.get("contact_id"):
@@ -235,29 +263,54 @@ def update_resource(resource:str,resource_id:str,body:ResourceInput,request:Requ
         ):
             raise HTTPException(422,"An Email template needs a subject and body before approval")
     tid=UUID(user["tenant_id"])
-    if resource in ("deals","tasks"):
-        if "contact_id" in prepared:
-            _validate_contact(s,tid,prepared["contact_id"])
-        old_contact=getattr(found,"contact_id",None)
-        if old_contact:
-            index_table="deals_by_contact" if resource=="deals" else "tasks_by_contact"
-            index_id="deal_id" if resource=="deals" else "task_id"
-            _enqueue_customer_index_event(s, tid, old_contact, resource, rid, "delete", found.updated_at)
-            s.execute(f"DELETE FROM {index_table} WHERE tenant_id=%s AND contact_id=%s AND updated_at=%s AND {index_id}=%s",(tid,old_contact,found.updated_at,rid))
+    old_contact=getattr(found,"contact_id",None) if resource in ("deals","tasks") else None
+    merged={key:getattr(found,key,None) for key in found._fields}
+    merged.update(prepared)
+    merged["updated_at"]=update_time
+    new_contact=merged.get("contact_id") if resource in ("deals","tasks") else None
+    if resource in ("deals","tasks") and "contact_id" in prepared and new_contact is not None:
+        _validate_contact(s,tid,new_contact)
+
+    update_query=f"UPDATE {table} SET {','.join(assignments)} WHERE tenant_id=%s AND {idcol}=%s"
+    if resource in ("deals","tasks") and (old_contact is not None or new_contact is not None):
+        batch=BatchStatement()
+        batch.add(update_query,tuple(values))
+        if old_contact is not None:
+            _add_customer_index_event_to_batch(
+                batch,tid,old_contact,resource,rid,"delete",getattr(found,"updated_at",None)
+            )
+        if new_contact is not None:
+            _add_customer_index_event_to_batch(
+                batch,tid,new_contact,resource,rid,"upsert",update_time,merged
+            )
+        s.execute(batch)
+    else:
+        s.execute(update_query,tuple(values))
+
     if resource == "tasks" and getattr(found,"due_at",None):
         s.execute(
             "DELETE FROM tasks_due_by_shard WHERE shard=%s AND due_at=%s AND task_id=%s",
             (tid.int % 16,found.due_at,rid),
         )
-    s.execute(f"UPDATE {table} SET {','.join(assignments)} WHERE tenant_id=%s AND {idcol}=%s",tuple(values))
     if resource == "tasks":
-        merged_task = {key:getattr(found,key,None) for key in found._fields}
-        merged_task.update(prepared)
-        _maintain_task_due_index(s,tid,rid,merged_task)
-    if resource in ("deals","tasks"):
-        merged={key:getattr(found,key,None) for key in found._fields}
-        merged.update(prepared)
-        _maintain_customer_index(s,resource,tid,rid,merged,datetime.now(timezone.utc),UUID(user["user_id"]),"updated")
+        _maintain_task_due_index(s,tid,rid,merged)
+    if old_contact is not None:
+        index_table="deals_by_contact" if resource=="deals" else "tasks_by_contact"
+        index_id="deal_id" if resource=="deals" else "task_id"
+        s.execute(
+            f"DELETE FROM {index_table} WHERE tenant_id=%s AND contact_id=%s AND updated_at=%s AND {index_id}=%s",
+            (tid,old_contact,getattr(found,"updated_at",None),rid),
+        )
+        if new_contact != old_contact:
+            _customer_event(
+                s,tid,old_contact,"unlinked",getattr(found,"title",resource.title()),
+                resource[:-1].title()+" unlinked from contact",resource[:-1],rid,UUID(user["user_id"]),
+            )
+    if resource in ("deals","tasks") and new_contact is not None:
+        _maintain_customer_index(
+            s,resource,tid,rid,merged,update_time,UUID(user["user_id"]),"updated",
+            enqueue_outbox=False,
+        )
     if resource in ("contacts","deals","tasks"):
         record_analytics_event(s,tid,resource+"_updated",resource+".updated",resource,rid,update_time,UUID(user["user_id"]))
     if resource=="contacts":
@@ -285,18 +338,31 @@ def delete_resource(resource:str,resource_id:str,request:Request,user=Depends(cu
     tid=UUID(user["tenant_id"])
     found=s.execute(f"SELECT * FROM {table} WHERE tenant_id=%s AND {idcol}=%s",(tid,rid)).one()
     if not found: raise HTTPException(404,"Not found")
+    delete_query=f"DELETE FROM {table} WHERE tenant_id=%s AND {idcol}=%s"
+    if resource in ("deals","tasks") and getattr(found,"contact_id",None) is not None:
+        index_table="deals_by_contact" if resource=="deals" else "tasks_by_contact"
+        index_id="deal_id" if resource=="deals" else "task_id"
+        batch=BatchStatement()
+        batch.add(delete_query,(tid,rid))
+        _add_customer_index_event_to_batch(
+            batch,tid,found.contact_id,resource,rid,"delete",getattr(found,"updated_at",None)
+        )
+        s.execute(batch)
+        s.execute(
+            f"DELETE FROM {index_table} WHERE tenant_id=%s AND contact_id=%s AND updated_at=%s AND {index_id}=%s",
+            (tid,found.contact_id,getattr(found,"updated_at",None),rid),
+        )
+        _customer_event(
+            s,tid,found.contact_id,"deleted",getattr(found,"title",resource.title()),
+            resource+" deleted",resource,rid,UUID(user["user_id"]),
+        )
+    else:
+        s.execute(delete_query,(tid,rid))
     if resource == "tasks" and getattr(found,"due_at",None):
         s.execute(
             "DELETE FROM tasks_due_by_shard WHERE shard=%s AND due_at=%s AND task_id=%s",
             (tid.int % 16,found.due_at,rid),
         )
-    if resource in ("deals","tasks") and getattr(found,"contact_id",None):
-        index_table="deals_by_contact" if resource=="deals" else "tasks_by_contact"
-        index_id="deal_id" if resource=="deals" else "task_id"
-        _enqueue_customer_index_event(s, tid, found.contact_id, resource, rid, "delete", found.updated_at)
-        s.execute(f"DELETE FROM {index_table} WHERE tenant_id=%s AND contact_id=%s AND updated_at=%s AND {index_id}=%s",(tid,found.contact_id,found.updated_at,rid))
-        _customer_event(s,tid,found.contact_id,"deleted",getattr(found,"title",resource.title()),resource+" deleted",resource,rid,UUID(user["user_id"]))
-    s.execute(f"DELETE FROM {table} WHERE tenant_id=%s AND {idcol}=%s",(tid,rid))
     if resource in ("contacts","deals","tasks"):
         record_analytics_event(s,tid,resource+"_deleted",resource+".deleted",resource,rid,datetime.now(timezone.utc),UUID(user["user_id"]))
     _audit(s,user["tenant_id"],user["user_id"],"delete",resource,resource_id)
