@@ -39,8 +39,15 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
    FROM system_schema.keyspaces WHERE keyspace_name='vytron';
    ```
    Every DC must show RF 3 and the class must be NetworkTopologyStrategy.
-5. Apply `database/schema.cql` and each required additive migration under `database/` using the authenticated TLS CQL connection. Because the production keyspace already exists, the development-only `CREATE KEYSPACE IF NOT EXISTS ... SimpleStrategy` line in `schema.cql` does not replace its production replication settings. Never create the production keyspace by running the development schema first.
-6. Run `nodetool repair vytron` according to the cluster's repair schedule after the replication change. Monitor streaming, compaction, disk and pending repairs.
+5. Apply `database/schema.cql` and each required additive migration under `database/` using the authenticated TLS CQL connection, including `database/customer360_index_outbox.cql` and `database/customer360_reconciliation.cql`. Because the production keyspace already exists, the development-only `CREATE KEYSPACE IF NOT EXISTS ... SimpleStrategy` line in `schema.cql` does not replace its production replication settings. Never create the production keyspace by running the development schema first.
+6. Register all existing tenant UUIDs for bounded Customer 360 reconciliation. Supply explicit comma-separated IDs; the utility intentionally does not scan the whole Cassandra keyspace:
+   ```bash
+   VYTRON_ENVIRONMENT=production \
+   VYTRON_TENANT_IDS=00000000-0000-0000-0000-000000000001,00000000-0000-0000-0000-000000000002 \
+   python -m app.register_customer360_tenants
+   ```
+   Run this from the backend container or a secured environment with the same production environment variables and Cassandra CA file. New workspaces are registered automatically.
+7. Run `nodetool repair vytron` according to the cluster's repair schedule after the replication change. Monitor streaming, compaction, disk and pending repairs.
 
 ## Deploy
 
