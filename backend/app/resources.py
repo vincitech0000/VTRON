@@ -16,7 +16,7 @@ RESOURCE={
  "deals":("deals_by_tenant","deal_id",{"title","contact_id","pipeline","stage","value","currency","status"}),
  "tasks":("tasks_by_tenant","task_id",{"title","description","contact_id","assignee_id","due_at","priority","status"}),
  "campaigns":("campaigns_by_tenant","campaign_id",{"name","channel","status","audience_json","content_json","scheduled_at"}),
- "templates":("templates_by_tenant","template_id",{"name","channel","category","body","status"}),
+ "templates":("templates_by_tenant","template_id",{"name","channel","category","subject","body","status"}),
  "tags":("tags_by_tenant","tag_id",{"name","color"}),
  "task_templates":("task_templates_by_tenant","task_template_id",{"name","category","description","priority","default_assignee_id","due_in_minutes","checklist_json","dependencies_json","notifications_json","recurrence_json","trigger_config_json","approval_required","metadata_json"}),
  "canned_replies":("canned_replies_by_tenant","reply_id",{"title","body","shortcut","category"}),
@@ -134,8 +134,16 @@ def list_resources(resource:str,request:Request,user=Depends(current_user),limit
 @router.post("/{resource}",status_code=201)
 def create_resource(resource:str,body:ResourceInput,request:Request,user=Depends(current_user)):
     if resource not in RESOURCE: raise HTTPException(404,"Unknown resource")
+    if resource == "templates" and user["role"] not in {"owner","admin"}:
+        raise HTTPException(403,"Workspace owner or admin role required to manage templates")
     table,idcol,allowed=RESOURCE[resource]; data=body.data
     if set(data)-allowed: raise HTTPException(422,{"unknown_fields":sorted(set(data)-allowed)})
+    if resource == "templates":
+        if data.get("status","draft") not in {"draft","approved"}:
+            raise HTTPException(422,"Template status must be draft or approved")
+        if data.get("channel") == "email" and data.get("status") == "approved":
+            if not str(data.get("subject") or "").strip() or not str(data.get("body") or "").strip():
+                raise HTTPException(422,"An Email template needs a subject and body before approval")
     rid,tid,uid=uuid4(),UUID(user["tenant_id"]),UUID(user["user_id"]); now=datetime.now(timezone.utc)
     prepared={key:_coerce(key,value) for key,value in data.items()}
     if resource in ("deals","tasks"):
@@ -184,10 +192,14 @@ def get_resource(resource:str,resource_id:str,request:Request,user=Depends(curre
 @router.patch("/{resource}/{resource_id}")
 def update_resource(resource:str,resource_id:str,body:ResourceInput,request:Request,user=Depends(current_user)):
     if resource not in RESOURCE: raise HTTPException(404,"Unknown resource")
+    if resource == "templates" and user["role"] not in {"owner","admin"}:
+        raise HTTPException(403,"Workspace owner or admin role required to manage templates")
     try: rid=UUID(resource_id)
     except ValueError: raise HTTPException(400,"Invalid resource id")
     table,idcol,allowed=RESOURCE[resource]; data=body.data
     if not data or set(data)-allowed: raise HTTPException(422,"Empty or invalid update fields")
+    if resource == "templates" and "status" in data and data["status"] not in {"draft","approved"}:
+        raise HTTPException(422,"Template status must be draft or approved")
     assignments=[]; values=[]
     prepared={key:_coerce(key,value) for key,value in data.items()}
     for key,value in prepared.items():
@@ -197,6 +209,15 @@ def update_resource(resource:str,resource_id:str,body:ResourceInput,request:Requ
     values.extend([UUID(user["tenant_id"]),rid]); s=request.app.state.cassandra_session
     found=s.execute(f"SELECT * FROM {table} WHERE tenant_id=%s AND {idcol}=%s",(UUID(user["tenant_id"]),rid)).one()
     if not found: raise HTTPException(404,"Not found")
+    if resource == "templates":
+        next_channel = prepared.get("channel",getattr(found,"channel",None))
+        next_subject = prepared.get("subject",getattr(found,"subject",None))
+        next_body = prepared.get("body",getattr(found,"body",None))
+        next_status = prepared.get("status",getattr(found,"status",None))
+        if next_channel == "email" and next_status == "approved" and (
+            not str(next_subject or "").strip() or not str(next_body or "").strip()
+        ):
+            raise HTTPException(422,"An Email template needs a subject and body before approval")
     tid=UUID(user["tenant_id"])
     if resource in ("deals","tasks"):
         if "contact_id" in prepared:
