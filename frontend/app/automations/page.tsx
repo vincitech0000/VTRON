@@ -38,7 +38,8 @@ export default function AutomationsPage() {
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState("");
   const [runs, setRuns] = useState<any[]>([]);
-  const [isOwner, setIsOwner] = useState(false);\n  const [scheduleIntervalMinutes, setScheduleIntervalMinutes] = useState("1440");
+  const [isOwner, setIsOwner] = useState(false);
+  const [scheduleIntervalMinutes, setScheduleIntervalMinutes] = useState("1440");
 
   const headers = useCallback(() => {
     const token = typeof window !== "undefined" ? localStorage.getItem("vytron_token") : null;
