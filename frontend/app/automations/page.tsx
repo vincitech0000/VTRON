@@ -1,4 +1,5 @@
 "use client";
+import { apiFetch } from "../../lib/api";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Activity, ArrowDown, Bell, Check, ChevronDown, CirclePlay, Clock3, GitBranch, Loader2, Plus, Save, Sparkles, Tag, Trash2, UserPlus, Workflow, Zap } from "lucide-react";
@@ -49,7 +50,7 @@ export default function AutomationsPage() {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const response = await fetch(API + "/v1/workflows", { headers: headers(), cache: "no-store" });
+      const response = await apiFetch(API + "/v1/workflows", { headers: headers(), cache: "no-store" });
       if (!response.ok) throw new Error(response.status === 401 ? "Sign in to load workflows." : "Could not load workflows (" + response.status + ").");
       const data = await response.json();
       setItems(data.items || []);
@@ -57,12 +58,12 @@ export default function AutomationsPage() {
     finally { setLoading(false); }
   }, [headers]);
 
-  useEffect(() => { void load(); void fetch(API + "/v1/auth/me", { headers: headers() }).then(r => r.ok ? r.json() : null).then(d => setIsOwner(d?.role === "owner")).catch(() => setIsOwner(false)); }, [load, headers]);
+  useEffect(() => { void load(); void apiFetch(API + "/v1/auth/me", { headers: headers() }).then(r => r.ok ? r.json() : null).then(d => setIsOwner(d?.role === "owner")).catch(() => setIsOwner(false)); }, [load, headers]);
 
   const choose = (flow: Flow) => {
     setSelected(flow); setName(flow.name); setDescription(flow.description || ""); setTrigger(flow.trigger_type);
     setSteps(flow.steps || []); setScheduleIntervalMinutes(String(flow.trigger_config?.interval_minutes || 1440)); setNotice(""); setRuns([]);
-    void fetch(API + "/v1/workflows/" + flow.workflow_id + "/runs", { headers: headers() })
+    void apiFetch(API + "/v1/workflows/" + flow.workflow_id + "/runs", { headers: headers() })
       .then(r => r.ok ? r.json() : { items: [] }).then(d => setRuns(d.items || [])).catch(() => setRuns([]));
   };
   const fresh = () => { setSelected(null); setName("New workflow"); setDescription(""); setTrigger("contact.created"); setSteps([{ type: "create_task", title: "Follow up with contact" }]); setScheduleIntervalMinutes("1440"); setRuns([]); setNotice(""); };
@@ -71,17 +72,17 @@ export default function AutomationsPage() {
     setSaving(true); setNotice("");
     try {
       const body = { name, description, trigger_type: trigger, trigger_config: trigger === "scheduled" ? { interval_minutes: Number(scheduleIntervalMinutes) } : {}, steps };
-      const response = await fetch(API + (selected ? "/v1/workflows/" + selected.workflow_id : "/v1/workflows"), {
+      const response = await apiFetch(API + (selected ? "/v1/workflows/" + selected.workflow_id : "/v1/workflows"), {
         method: selected ? "PATCH" : "POST", headers: headers(), body: JSON.stringify(selected ? body : body),
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.detail || "Save failed.");
       setNotice("Workflow saved as draft."); await load();
       if (!selected && data.workflow_id) {
-        const created = await fetch(API + "/v1/workflows/" + data.workflow_id, { headers: headers() }).then(r => r.json());
+        const created = await apiFetch(API + "/v1/workflows/" + data.workflow_id, { headers: headers() }).then(r => r.json());
         choose(created);
       } else if (selected) {
-        const refreshed = await fetch(API + "/v1/workflows/" + selected.workflow_id, { headers: headers() }).then(r => r.json());
+        const refreshed = await apiFetch(API + "/v1/workflows/" + selected.workflow_id, { headers: headers() }).then(r => r.json());
         choose(refreshed);
       }
     } catch (error) { setNotice(error instanceof Error ? error.message : "Save failed."); }
@@ -92,12 +93,12 @@ export default function AutomationsPage() {
     if (!selected) return;
     setSaving(true); setNotice("");
     try {
-      const response = await fetch(API + "/v1/workflows/" + selected.workflow_id + "/" + verb, { method: "POST", headers: headers(), body: verb === "run" ? "{}" : undefined });
+      const response = await apiFetch(API + "/v1/workflows/" + selected.workflow_id + "/" + verb, { method: "POST", headers: headers(), body: verb === "run" ? "{}" : undefined });
       const data = await response.json();
       if (!response.ok) throw new Error(data.detail || verb + " failed.");
       setNotice(verb === "run" ? "Run queued. A worker must be deployed to execute the steps." : "Workflow " + (verb === "publish" ? "published." : "moved to draft."));
       await load();
-      const refreshed = await fetch(API + "/v1/workflows/" + selected.workflow_id, { headers: headers() }).then(r => r.json());
+      const refreshed = await apiFetch(API + "/v1/workflows/" + selected.workflow_id, { headers: headers() }).then(r => r.json());
       choose(refreshed);
     } catch (error) { setNotice(error instanceof Error ? error.message : "Action failed."); }
     finally { setSaving(false); }
@@ -106,11 +107,11 @@ export default function AutomationsPage() {
   const controlRun = async (workflowId: string, runId: string, action: "pause" | "resume" | "cancel" | "retry") => {
     setSaving(true); setNotice("");
     try {
-      const response = await fetch(API + "/v1/workflows/" + workflowId + "/runs/" + runId + "/" + action, { method: "POST", headers: headers() });
+      const response = await apiFetch(API + "/v1/workflows/" + workflowId + "/runs/" + runId + "/" + action, { method: "POST", headers: headers() });
       const data = await response.json();
       if (!response.ok) throw new Error(data.detail || action + " failed.");
       setNotice("Run " + (action === "retry" || action === "resume" ? "queued for " + action + "." : (action === "cancel" ? "cancelled." : "paused.")));
-      const refreshed = await fetch(API + "/v1/workflows/" + workflowId + "/runs", { headers: headers() }).then(r => r.json());
+      const refreshed = await apiFetch(API + "/v1/workflows/" + workflowId + "/runs", { headers: headers() }).then(r => r.json());
       setRuns(refreshed.items || []);
     } catch (error) { setNotice(error instanceof Error ? error.message : "Run control failed."); }
     finally { setSaving(false); }
