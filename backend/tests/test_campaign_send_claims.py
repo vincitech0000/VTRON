@@ -1,6 +1,6 @@
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from app.campaign_send_claims import (
     claim_queued_dispatch,
@@ -35,10 +35,14 @@ def _claim(now=None):
 
 
 def test_send_shard_is_stable_and_tenant_scoped():
-    tenant, dispatch = uuid4(), uuid4()
+    # Fixed UUIDs guarantee distinct expected shards rather than relying on
+    # two random tenant IDs not colliding in a 64-shard hash space.
+    tenant, other_tenant, dispatch = UUID(int=1), UUID(int=101), UUID(int=2)
     assert dispatch_send_shard(tenant, dispatch) == dispatch_send_shard(tenant, dispatch)
     assert 0 <= dispatch_send_shard(tenant, dispatch) < 64
-    assert dispatch_send_shard(tenant, dispatch) != dispatch_send_shard(uuid4(), dispatch)
+    assert dispatch_send_shard(tenant, dispatch) == 38
+    assert dispatch_send_shard(other_tenant, dispatch) == 45
+    assert dispatch_send_shard(tenant, dispatch) != dispatch_send_shard(other_tenant, dispatch)
 
 
 def test_first_worker_claims_only_a_queued_tenant_dispatch():
