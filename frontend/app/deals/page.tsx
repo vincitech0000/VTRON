@@ -1,4 +1,5 @@
 "use client";
+import { apiFetch } from "../../lib/api";
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 
@@ -10,7 +11,7 @@ export default function DealsPage(){
  const [token,setToken]=useState("");const [items,setItems]=useState<Deal[]>([]);const [contacts,setContacts]=useState<Contact[]>([]);
  const [form,setForm]=useState(blank);const [editing,setEditing]=useState<string|null>(null);const [loading,setLoading]=useState(true);const [busy,setBusy]=useState(false);const [notice,setNotice]=useState("");
  const headers=useCallback(()=>({"Content-Type":"application/json",...(token?{Authorization:"Bearer "+token}:{})}),[token]);
- const call=useCallback(async(path:string,options:RequestInit={})=>{const r=await fetch(API+path,{...options,headers:{...headers(),...options.headers}});const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.detail||"Request failed ("+r.status+")");return d;},[headers]);
+ const call=useCallback(async(path:string,options:RequestInit={})=>{const r=await apiFetch(API+path,{...options,headers:{...headers(),...options.headers}});const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.detail||"Request failed ("+r.status+")");return d;},[headers]);
  const load=useCallback(async()=>{setLoading(true);try{const [d,c]=await Promise.all([call("/v1/deals?limit=200"),call("/v1/contacts?limit=200")]);setItems(d.items||[]);setContacts(c.items||[]);}catch(e){setNotice(e instanceof Error?e.message:"Unable to load deals.");}finally{setLoading(false);}},[call]);
  useEffect(()=>{const t=localStorage.getItem("vytron_token")||"";setToken(t);},[]);
  useEffect(()=>{if(token)void load();else setLoading(false);},[token,load]);
