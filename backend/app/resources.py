@@ -74,6 +74,16 @@ def _validate_contact(s, tid, cid):
     if not found:
         raise HTTPException(404, "Contact not found in this workspace")
 
+
+def _maintain_task_due_index(s, tid, task_id, data):
+    due_at = data.get("due_at")
+    status = str(data.get("status") or "open").casefold()
+    if due_at and status in {"open", "pending", "in_progress", "in progress"}:
+        s.execute(
+            "INSERT INTO tasks_due_by_shard (shard,due_at,tenant_id,task_id,contact_id,title,status) VALUES (%s,%s,%s,%s,%s,%s,%s)",
+            (tid.int % 16,due_at,tid,task_id,data.get("contact_id"),data.get("title"),status),
+        )
+
 def _enqueue_customer_index_event(s, tid, cid, resource, rid, action, updated_at, data=None):
     if resource not in ("deals", "tasks"):
         return
@@ -146,6 +156,8 @@ def create_resource(resource:str,body:ResourceInput,request:Request,user=Depends
         )
         publish_workflow_trigger(request,tid,"contact.created","contact",rid,now,{"contact_id":str(rid),"full_name":data.get("full_name"),"email":data.get("email"),"status":data.get("status")},uid)
     _maintain_customer_index(session,resource,tid,rid,prepared,now,uid,"created")
+    if resource == "tasks":
+        _maintain_task_due_index(session,tid,rid,prepared)
     if resource == "deals" and prepared.get("contact_id"):
         record_customer_lifecycle_event(
             session, tid, prepared["contact_id"], "deal_created", "deal", rid, now,
@@ -195,7 +207,16 @@ def update_resource(resource:str,resource_id:str,body:ResourceInput,request:Requ
             index_id="deal_id" if resource=="deals" else "task_id"
             _enqueue_customer_index_event(s, tid, old_contact, resource, rid, "delete", found.updated_at)
             s.execute(f"DELETE FROM {index_table} WHERE tenant_id=%s AND contact_id=%s AND updated_at=%s AND {index_id}=%s",(tid,old_contact,found.updated_at,rid))
+    if resource == "tasks" and getattr(found,"due_at",None):
+        s.execute(
+            "DELETE FROM tasks_due_by_shard WHERE shard=%s AND due_at=%s AND task_id=%s",
+            (tid.int % 16,found.due_at,rid),
+        )
     s.execute(f"UPDATE {table} SET {','.join(assignments)} WHERE tenant_id=%s AND {idcol}=%s",tuple(values))
+    if resource == "tasks":
+        merged_task = {key:getattr(found,key,None) for key in found._fields}
+        merged_task.update(prepared)
+        _maintain_task_due_index(s,tid,rid,merged_task)
     if resource in ("deals","tasks"):
         merged={key:getattr(found,key,None) for key in found._fields}
         merged.update(prepared)
@@ -227,6 +248,11 @@ def delete_resource(resource:str,resource_id:str,request:Request,user=Depends(cu
     tid=UUID(user["tenant_id"])
     found=s.execute(f"SELECT * FROM {table} WHERE tenant_id=%s AND {idcol}=%s",(tid,rid)).one()
     if not found: raise HTTPException(404,"Not found")
+    if resource == "tasks" and getattr(found,"due_at",None):
+        s.execute(
+            "DELETE FROM tasks_due_by_shard WHERE shard=%s AND due_at=%s AND task_id=%s",
+            (tid.int % 16,found.due_at,rid),
+        )
     if resource in ("deals","tasks") and getattr(found,"contact_id",None):
         index_table="deals_by_contact" if resource=="deals" else "tasks_by_contact"
         index_id="deal_id" if resource=="deals" else "task_id"
