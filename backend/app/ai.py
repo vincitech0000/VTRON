@@ -19,7 +19,7 @@ LOCAL_OLLAMA_HOSTS = {"localhost", "127.0.0.1", "::1", "host.docker.internal", "
 
 class SuggestionInput(BaseModel):
     conversation_id: str
-    tone: str = Field(default="friendly and professional", max_length=80)
+    tone: Literal["friendly and professional", "concise", "formal", "empathetic"] = "friendly and professional"
     redact_personal_data: bool = True
 
 
