@@ -7,7 +7,7 @@ from cassandra.cluster import ExecutionProfile, EXEC_PROFILE_DEFAULT
 from fastapi.responses import Response
 from cassandra.cluster import Cluster
 from cassandra.auth import PlainTextAuthProvider
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from .auth import router as auth_router
 from .team import router as team_router
@@ -244,7 +244,7 @@ def readiness():
 
 
 @app.get("/metrics")
-def prometheus_metrics(request):
+def prometheus_metrics(request: Request):
     if os.getenv("VYTRON_METRICS_ENABLED", "false").lower() not in {"1", "true", "yes"}:
         raise HTTPException(status_code=404, detail="Metrics endpoint is disabled")
     expected = os.getenv("VYTRON_METRICS_TOKEN", "")
