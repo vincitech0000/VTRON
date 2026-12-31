@@ -731,3 +731,37 @@ def test_delivery_event_claim_does_not_claim_terminal_rows():
         session, tenant, dispatch, "terminal-event", "worker-a", now=now
     ) is None
     assert len(session.calls) == 1
+
+
+def test_approved_email_template_requires_exact_approved_subject_and_body():
+    tenant,template_id=uuid4(),uuid4()
+    row=SimpleNamespace(channel="email",status="approved",subject="Welcome",body="Hello customer")
+    session=Session([row])
+    result=check_approved_template(session,tenant,"email",{
+        "template_id":str(template_id),"subject":"Welcome","body":"Hello customer"
+    })
+    assert result.eligible
+    assert result.template_id==template_id
+    assert result.subject=="Welcome"
+    assert result.body=="Hello customer"
+    assert "subject,body" in session.calls[0][0]
+
+
+def test_approved_email_template_rejects_content_that_differs_from_reviewed_version():
+    tenant,template_id=uuid4(),uuid4()
+    row=SimpleNamespace(channel="email",status="approved",subject="Approved",body="Approved body")
+    result=check_approved_template(Session([row]),tenant,"email",{
+        "template_id":str(template_id),"subject":"Changed","body":"Approved body"
+    })
+    assert not result.eligible
+    assert result.reason=="template_content_mismatch"
+
+
+def test_approved_email_template_requires_nonempty_subject_and_body():
+    tenant,template_id=uuid4(),uuid4()
+    row=SimpleNamespace(channel="email",status="approved",subject=None,body="Body")
+    result=check_approved_template(Session([row]),tenant,"email",{
+        "template_id":str(template_id),"subject":"Subject","body":"Body"
+    })
+    assert not result.eligible
+    assert result.reason=="approved_email_template_missing_subject_or_body"
