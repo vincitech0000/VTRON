@@ -12,9 +12,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install -r backend/requirements.txt pytest
+      - run: pip install -r backend/requirements.txt pytest pyyaml
       - run: python -m compileall -q backend/app
       - run: PYTHONPATH=backend pytest -q
+      - run: python scripts/validate_k8s_manifests.py
   frontend:
     runs-on: ubuntu-latest
     defaults:
