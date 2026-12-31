@@ -34,3 +34,12 @@ def test_sasl_ssl_returns_supported_client_config(monkeypatch):
     config = kafka_client_config()
     assert config["security_protocol"] == "SASL_SSL"
     assert config["sasl_mechanism"] == "SCRAM-SHA-512"
+
+
+def test_background_worker_modules_import_shared_connection_helpers():
+    from app import analytics_report_worker, campaign_sender_worker, workflow_worker
+    assert callable(analytics_report_worker.create_cassandra_cluster)
+    assert callable(campaign_sender_worker.create_cassandra_cluster)
+    assert callable(campaign_sender_worker.kafka_client_config)
+    assert callable(workflow_worker.create_cassandra_cluster)
+    assert callable(workflow_worker.kafka_client_config)
