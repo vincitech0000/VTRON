@@ -22,3 +22,23 @@ def test_task_sla_must_be_nonnegative():
 def test_iso_timestamp_is_parsed():
     value = _coerce("scheduled_at", "2026-12-30T12:00:00Z")
     assert value.tzinfo is not None
+
+
+def test_approved_template_content_edit_requires_new_approval():
+    from types import SimpleNamespace
+    from app.resources import _template_update_requires_reapproval
+
+    approved = SimpleNamespace(
+        status="approved",name="Welcome",channel="email",category="campaign",
+        subject="Old subject",body="Old body",
+    )
+    assert _template_update_requires_reapproval(approved,{"body":"New body"}) is True
+    assert _template_update_requires_reapproval(approved,{"subject":"Old subject"}) is False
+    assert _template_update_requires_reapproval(approved,{"body":"New body","status":"approved"}) is False
+    approved.status="draft"
+    assert _template_update_requires_reapproval(approved,{"body":"New body"}) is False
+
+
+def test_template_resource_registration_accepts_email_subject_field():
+    from app.resources import RESOURCE
+    assert {"name","channel","category","subject","body","status"} <= RESOURCE["templates"][2]
