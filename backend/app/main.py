@@ -139,7 +139,15 @@ async def lifespan(app: FastAPI):
         app.state.redis = None
         if redis_url:
             from redis.asyncio import Redis
-            redis_client = Redis.from_url(redis_url, decode_responses=True, socket_connect_timeout=3, socket_timeout=3)
+            redis_ca = os.getenv("REDIS_SSL_CA_FILE", "").strip()
+            redis_options = {
+                "decode_responses": True,
+                "socket_connect_timeout": 3,
+                "socket_timeout": 3,
+            }
+            if redis_ca:
+                redis_options.update({"ssl_ca_certs": redis_ca, "ssl_cert_reqs": "required"})
+            redis_client = Redis.from_url(redis_url, **redis_options)
             try:
                 await redis_client.ping()
                 app.state.redis = redis_client
