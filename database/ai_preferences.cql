@@ -39,3 +39,18 @@ CREATE TABLE IF NOT EXISTS vytron.ai_knowledge_documents_by_tenant (
   updated_at timestamp,
   PRIMARY KEY ((tenant_id), document_id)
 );
+
+
+-- Transient Customer 360 summary audit: metadata only, never the generated summary text.
+CREATE TABLE IF NOT EXISTS vytron.ai_contact_summary_audit_by_tenant_day (
+  tenant_id uuid,
+  event_day date,
+  created_at timestamp,
+  event_id uuid,
+  contact_id uuid,
+  actor_id uuid,
+  model text,
+  redacted boolean,
+  status text,
+  PRIMARY KEY ((tenant_id,event_day), created_at, event_id)
+) WITH CLUSTERING ORDER BY (created_at DESC, event_id ASC);
