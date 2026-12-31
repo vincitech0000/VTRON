@@ -1,5 +1,6 @@
 """Kafka consumer for durable VYTRON workflow runs.
 
+from app.cassandra_connection import create_cassandra_cluster, kafka_client_config
 Actions use deterministic IDs so a Kafka redelivery cannot create duplicate tasks
 or notifications. Wait steps are persisted in Cassandra and resumed by a scheduler
 thread after their due time; the worker never sleeps for the duration of a wait.
@@ -13,8 +14,6 @@ from uuid import NAMESPACE_URL, UUID, uuid1, uuid4, uuid5
 import socket
 from .workflow_events import enqueue_workflow_event
 
-from cassandra.auth import PlainTextAuthProvider
-from cassandra.cluster import Cluster
 from kafka import KafkaConsumer, KafkaProducer
 from kafka.structs import TopicPartition
 
@@ -450,14 +449,12 @@ def scheduler_loop(session, producer):
 
 def main():
     logging.basicConfig(level=os.getenv("LOG_LEVEL","INFO"))
-    hosts=[x.strip() for x in os.getenv("CASSANDRA_HOSTS","cassandra").split(",") if x.strip()]
-    username,password=os.getenv("CASSANDRA_USERNAME"),os.getenv("CASSANDRA_PASSWORD")
-    auth=PlainTextAuthProvider(username=username,password=password) if username and password else None
-    cluster=Cluster(hosts,port=int(os.getenv("CASSANDRA_PORT","9042")),auth_provider=auth)
+    cluster=create_cassandra_cluster()
     session=cluster.connect(os.getenv("CASSANDRA_KEYSPACE","vytron"))
     brokers=[x.strip() for x in os.getenv("KAFKA_BOOTSTRAP_SERVERS","kafka:9092").split(",") if x.strip()]
     producer=KafkaProducer(
         bootstrap_servers=brokers,
+        **kafka_client_config(),
         key_serializer=lambda value:value.encode("utf-8"),
         value_serializer=lambda value:json.dumps(value).encode("utf-8"),
         acks="all",
@@ -466,6 +463,7 @@ def main():
     consumer=KafkaConsumer(
         TOPIC,
         bootstrap_servers=brokers,
+        **kafka_client_config(),
         group_id="vytron-workflow-workers",
         enable_auto_commit=False,
         auto_offset_reset="earliest",
