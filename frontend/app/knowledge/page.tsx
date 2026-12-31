@@ -58,11 +58,16 @@ export default function KnowledgePage(){
     }catch(e){setError(e instanceof Error?e.message:"Could not save knowledge document.");}
     finally{setBusy(false);}
   }
-  function edit(doc:KnowledgeDoc){
-    setEditing(doc.document_id);setTitle(doc.title);setBody("");
-    setTags(doc.tags.join(", "));
-    setNotice("To edit the content, paste the full replacement text below.");
-    window.scrollTo({top:0,behavior:"smooth"});
+  async function edit(doc:KnowledgeDoc){
+    setBusy(true);setError("");
+    try{
+      const full=await call("/v1/ai/knowledge/"+doc.document_id);
+      setEditing(doc.document_id);setTitle(full.title||doc.title);setBody(full.body||"");
+      setTags((full.tags||doc.tags).join(", "));
+      setNotice("Editing "+doc.title+". Save to replace the workspace document.");
+      window.scrollTo({top:0,behavior:"smooth"});
+    }catch(e){setError(e instanceof Error?e.message:"Could not load knowledge document.");}
+    finally{setBusy(false);}
   }
   async function remove(doc:KnowledgeDoc){
     if(!window.confirm("Delete “"+doc.title+"” from the workspace knowledge library?"))return;
@@ -106,7 +111,7 @@ export default function KnowledgePage(){
       {loading?<p>Loading workspace documents…</p>:items.length===0?<p>No knowledge documents added yet.</p>:items.map(doc=><article className="customer-record" key={doc.document_id}>
         <strong>{doc.title}</strong><span>{doc.tags.length?doc.tags.join(" · "):"No tags"} · {doc.status}</span>
         <small>Updated {doc.updated_at?new Date(doc.updated_at).toLocaleString():"—"}</small>
-        <div className="campaign-actions"><button type="button" onClick={()=>edit(doc)}>Replace content</button><button type="button" disabled={busy} onClick={()=>void remove(doc)}>Delete</button></div>
+        <div className="campaign-actions"><button type="button" disabled={busy} onClick={()=>void edit(doc)}>Edit</button><button type="button" disabled={busy} onClick={()=>void remove(doc)}>Delete</button></div>
       </article>)}
     </section>}
     <p className="analytics-note">Knowledge is not used automatically. In Team Inbox, an agent must explicitly enable “Use workspace knowledge” before relevant excerpts are included in a local Ollama prompt. Search is tenant-scoped and limited to 300 documents.</p>
