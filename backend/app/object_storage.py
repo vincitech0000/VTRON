@@ -62,12 +62,21 @@ def get_object_storage():
     if not (endpoint and access_key and secret_key):
         return None
     from minio import Minio
+    client_options = {}
+    ca_file = os.getenv("MINIO_CA_CERT", "").strip()
+    if ca_file:
+        import urllib3
+        client_options["http_client"] = urllib3.PoolManager(
+            cert_reqs="CERT_REQUIRED",
+            ca_certs=ca_file,
+        )
     client = Minio(
         endpoint,
         access_key=access_key,
         secret_key=secret_key,
         secure=os.getenv("MINIO_SECURE", "false").lower() in {"1", "true", "yes"},
         region=os.getenv("MINIO_REGION", "us-east-1"),
+        **client_options,
     )
     bucket = os.getenv("MINIO_BUCKET", "vytron-artifacts")
     return ObjectStorage(client, bucket)
