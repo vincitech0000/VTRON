@@ -1,6 +1,7 @@
 import csv
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, time as time_of_day, timedelta, timezone
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from io import StringIO
 from uuid import UUID, uuid4
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -53,6 +54,14 @@ class CampaignCreate(BaseModel):
     channel: str = Field(pattern="^(whatsapp|telegram|email|sms)$")
     audience: dict = Field(default_factory=dict)
     content: dict = Field(default_factory=dict)
+
+
+class CampaignSendWindowInput(BaseModel):
+    enabled: bool = False
+    timezone: str = Field(default="Asia/Kolkata", min_length=1, max_length=80)
+    start_time: str = Field(default="09:00", pattern=r"^([01]\\d|2[0-3]):[0-5]\\d$")
+    end_time: str = Field(default="17:00", pattern=r"^([01]\\d|2[0-3]):[0-5]\\d$")
+    weekdays: list[int] = Field(default_factory=lambda: [1,2,3,4,5], min_length=1, max_length=7)
 
 
 class CampaignApprovalDecisionInput(BaseModel):
@@ -196,6 +205,96 @@ def preview_campaign(campaign_id: str, request: Request, user=Depends(current_us
     }
 
 
+
+
+def _campaign_send_window(session, tenant_id):
+    row=session.execute(
+        "SELECT enabled,timezone,start_time,end_time,weekdays_json "
+        "FROM campaign_send_windows_by_tenant WHERE tenant_id=%s",
+        (tenant_id,),
+    ).one()
+    if not row:
+        return {"enabled":False,"timezone":"Asia/Kolkata","start_time":"09:00","end_time":"17:00","weekdays":[1,2,3,4,5]}
+    try:
+        weekdays=json.loads(getattr(row,"weekdays_json","[1,2,3,4,5]") or "[1,2,3,4,5]")
+        if not isinstance(weekdays,list) or not weekdays or any(type(day) is not int or day not in range(7) for day in weekdays):
+            raise ValueError("invalid weekdays")
+        config={
+            "enabled":bool(getattr(row,"enabled",False)),
+            "timezone":str(getattr(row,"timezone","Asia/Kolkata") or "Asia/Kolkata"),
+            "start_time":str(getattr(row,"start_time","09:00") or "09:00"),
+            "end_time":str(getattr(row,"end_time","17:00") or "17:00"),
+            "weekdays":sorted(set(weekdays)),
+        }
+        zone=ZoneInfo(config["timezone"])
+        start=time_of_day.fromisoformat(config["start_time"])
+        end=time_of_day.fromisoformat(config["end_time"])
+        if start>=end:
+            raise ValueError("send window end must follow start")
+        if not config["weekdays"]:
+            raise ValueError("no send weekdays")
+        config["_zone"]=zone
+        config["_start"]=start
+        config["_end"]=end
+        return config
+    except (ZoneInfoNotFoundError,ValueError,TypeError) as exc:
+        raise HTTPException(503,"Campaign send-window configuration is invalid; ask a workspace owner to correct it") from exc
+
+
+def _next_campaign_send_time(session, tenant_id, requested_at):
+    config=_campaign_send_window(session,tenant_id)
+    requested=requested_at.replace(tzinfo=timezone.utc) if requested_at.tzinfo is None else requested_at.astimezone(timezone.utc)
+    if not config["enabled"]:
+        return requested,config
+    zone=config["_zone"]
+    local=requested.astimezone(zone)
+    for day_offset in range(0,15):
+        target_date=local.date()+timedelta(days=day_offset)
+        if target_date.weekday() not in config["weekdays"]:
+            continue
+        opening=datetime.combine(target_date,config["_start"],tzinfo=zone)
+        closing=datetime.combine(target_date,config["_end"],tzinfo=zone)
+        if day_offset==0 and opening<=local<closing:
+            return requested,config
+        if local<opening:
+            return opening.astimezone(timezone.utc),config
+    raise HTTPException(503,"No permitted campaign send window was found in the next 14 days")
+
+
+@router.get("/campaign-send-window")
+def get_campaign_send_window(request:Request,user=Depends(current_user)):
+    if user.get("role") not in {"owner","admin"}:
+        raise HTTPException(403,"Workspace owner or admin role required")
+    config=_campaign_send_window(request.app.state.cassandra_session,_tenant(user))
+    return {key:value for key,value in config.items() if not key.startswith("_")}
+
+
+@router.put("/campaign-send-window")
+def update_campaign_send_window(body:CampaignSendWindowInput,request:Request,user=Depends(current_user)):
+    if user.get("role") not in {"owner","admin"}:
+        raise HTTPException(403,"Workspace owner or admin role required")
+    try:
+        ZoneInfo(body.timezone)
+        start=time_of_day.fromisoformat(body.start_time)
+        end=time_of_day.fromisoformat(body.end_time)
+    except (ZoneInfoNotFoundError,ValueError) as exc:
+        raise HTTPException(422,"Use a valid IANA timezone and HH:MM send window times") from exc
+    weekdays=sorted(set(body.weekdays))
+    if any(type(day) is not int or day not in range(7) for day in weekdays):
+        raise HTTPException(422,"Weekdays must use 0=Sunday? No: use 0=Monday through 6=Sunday")
+    if not weekdays or start>=end:
+        raise HTTPException(422,"Choose at least one weekday and an end time later than the start time")
+    now=datetime.now(timezone.utc)
+    tenant_id=_tenant(user)
+    request.app.state.cassandra_session.execute(
+        "INSERT INTO campaign_send_windows_by_tenant "
+        "(tenant_id,enabled,timezone,start_time,end_time,weekdays_json,updated_at,updated_by) "
+        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s)",
+        (tenant_id,body.enabled,body.timezone,body.start_time,body.end_time,json.dumps(weekdays),now,UUID(user["user_id"])),
+    )
+    return {"enabled":body.enabled,"timezone":body.timezone,"start_time":body.start_time,"end_time":body.end_time,"weekdays":weekdays,"updated":True}
+
+
 @router.post("/campaigns/{campaign_id}/schedule")
 def schedule_campaign(campaign_id: str, body: ScheduleInput, request: Request, user=Depends(current_user)):
     try:
@@ -226,6 +325,10 @@ def schedule_campaign(campaign_id: str, body: ScheduleInput, request: Request, u
     if row.status not in ("draft", "paused", "scheduled"):
         raise HTTPException(409, "Only draft, paused or scheduled campaigns can be scheduled")
     now=datetime.now(timezone.utc)
+    requested_schedule=scheduled
+    scheduled,send_window=_next_campaign_send_time(session,tid,scheduled)
+    if scheduled<=now:
+        raise HTTPException(422,"The next permitted send-window opening must be in the future")
     if row.status == "scheduled" and row.scheduled_at is not None:
         old_scheduled = row.scheduled_at
         if old_scheduled.tzinfo is None:
@@ -244,7 +347,7 @@ def schedule_campaign(campaign_id: str, body: ScheduleInput, request: Request, u
         (cid.int % 16,scheduled,cid,tid),
     )
     record_analytics_event(session,tid,"campaigns_scheduled","campaign.scheduled","campaign",cid,now,UUID(user["user_id"]))
-    return {"campaign_id": str(cid), "status": "scheduled", "scheduled_at": scheduled.isoformat(), "dispatch_status": "not_dispatched"}
+    return {"campaign_id": str(cid), "status": "scheduled", "scheduled_at": scheduled.isoformat(), "requested_at": requested_schedule.isoformat(), "deferred_by_send_window": scheduled>requested_schedule, "dispatch_status": "not_dispatched"}
 
 
 @router.post("/campaigns/{campaign_id}/pause")
@@ -830,6 +933,27 @@ def launch_campaign(campaign_id: str, request: Request, user=Depends(current_use
     if status not in {"draft","scheduled","sending"}:
         raise HTTPException(409, "Only draft, scheduled or already-sending campaigns can be launched")
     scheduled_at = campaign.scheduled_at
+    if status != "sending":
+        next_allowed,window_config=_next_campaign_send_time(session,tid,now)
+        if window_config["enabled"] and next_allowed>now:
+            if status=="scheduled":
+                existing_time=scheduled_at or now
+                if existing_time.tzinfo is None:
+                    existing_time=existing_time.replace(tzinfo=timezone.utc)
+                session.execute(
+                    "DELETE FROM campaign_schedule_due_by_shard WHERE shard=%s AND scheduled_at=%s AND campaign_id=%s",
+                    (cid.int % 16,existing_time,cid),
+                )
+                session.execute(
+                    "UPDATE campaigns_by_tenant SET scheduled_at=%s,updated_at=%s WHERE tenant_id=%s AND campaign_id=%s IF status=%s",
+                    (next_allowed,now,tid,cid,"scheduled"),
+                )
+                session.execute(
+                    "INSERT INTO campaign_schedule_due_by_shard (shard,scheduled_at,campaign_id,tenant_id) VALUES (%s,%s,%s,%s)",
+                    (cid.int % 16,next_allowed,cid,tid),
+                )
+                raise HTTPException(409,"Campaign deferred to the next permitted send window: "+next_allowed.isoformat())
+            raise HTTPException(409,"Campaign send window is closed. Next permitted time: "+next_allowed.isoformat())
     if status == "scheduled" and scheduled_at is not None:
         if scheduled_at.tzinfo is None:
             scheduled_at = scheduled_at.replace(tzinfo=timezone.utc)
