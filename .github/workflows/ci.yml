@@ -29,3 +29,34 @@ jobs:
           cache-dependency-path: frontend/package.json
       - run: npm install
       - run: npm run build
+
+  production-images:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Create non-secret Compose validation environment
+        run: |
+          cp .env.production.example .env.production
+          cat > .env <<'EOF'
+          VYTRON_DOMAIN=vytron.example
+          ACME_EMAIL=ops@vytron.example
+          CASSANDRA_SSL_CA_FILE_HOST=/tmp/cassandra-ca.pem
+          KAFKA_SSL_CA_FILE_HOST=/tmp/kafka-ca.pem
+          REDIS_SSL_CA_FILE_HOST=/tmp/redis-ca.pem
+          MINIO_CA_FILE_HOST=/tmp/minio-ca.pem
+          EOF
+      - name: Validate production Compose configuration
+        run: docker compose --env-file .env -f docker-compose.production.yml config --quiet
+      - name: Build production API and frontend images
+        run: docker compose --env-file .env -f docker-compose.production.yml build --pull api frontend
+      - name: Verify application containers are non-root
+        run: |
+          test "$(docker image inspect --format '{{.Config.User}}' vytron-production-api)" = "10001:10001"
+          test "$(docker image inspect --format '{{.Config.User}}' vytron-production-frontend)" = "node"
+      - name: Validate Caddy production configuration
+        run: |
+          docker run --rm \
+            -e VYTRON_DOMAIN=vytron.example \
+            -e ACME_EMAIL=ops@vytron.example \
+            -v "$PWD/ops/Caddyfile:/etc/caddy/Caddyfile:ro" \
+            caddy:2-alpine caddy validate --config /etc/caddy/Caddyfile
