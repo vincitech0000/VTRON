@@ -243,3 +243,57 @@ def list_workflow_dead_letters(request:Request,limit:int=Query(100,ge=1,le=500),
         "attempts":r.attempts,"error":r.error_text,"payload":_json(r.payload_json),
         "status":r.status,"retry_count":r.retry_count,"resolved_at":r.resolved_at.isoformat() if r.resolved_at else None}
         for r in rows]}
+
+
+
+@router.get("/workflow-worker-status")
+def workflow_worker_status(request:Request,user=Depends(owner)):
+    """Expose the workflow scheduler lease and heartbeat to workspace owners."""
+    session=_session(request)
+    environment_id=os.getenv("VYTRON_ENVIRONMENT_ID","default")[:80]
+    heartbeat=session.execute(
+        "SELECT worker_id,last_seen_at,last_success_at,last_error_code "
+        "FROM workflow_worker_heartbeat_by_environment WHERE environment_id=%s",
+        (environment_id,),
+    ).one()
+    lease=session.execute(
+        "SELECT worker_id,lease_until,updated_at FROM workflow_scheduler_leases_by_name WHERE lease_name=%s",
+        ("workflow-scheduler",),
+    ).one()
+    now=datetime.now(timezone.utc)
+    stale_after=min(max(int(os.getenv("VYTRON_WORKFLOW_HEARTBEAT_STALE_SECONDS","60")),15),600)
+
+    last_seen=getattr(heartbeat,"last_seen_at",None) if heartbeat else None
+    if last_seen and last_seen.tzinfo is None:
+        last_seen=last_seen.replace(tzinfo=timezone.utc)
+    lease_until=getattr(lease,"lease_until",None) if lease else None
+    if lease_until and lease_until.tzinfo is None:
+        lease_until=lease_until.replace(tzinfo=timezone.utc)
+
+    age_seconds=(now-last_seen).total_seconds() if last_seen else None
+    heartbeat_fresh=age_seconds is not None and age_seconds <= stale_after
+    lease_active=lease_until is not None and lease_until > now
+    error_code=getattr(heartbeat,"last_error_code",None) if heartbeat else None
+    healthy=heartbeat_fresh and lease_active and not error_code
+    return {
+        "status":"ready" if healthy else "degraded",
+        "environment_id":environment_id,
+        "heartbeat":{
+            "worker_id":getattr(heartbeat,"worker_id",None) if heartbeat else None,
+            "last_seen_at":last_seen.isoformat() if last_seen else None,
+            "last_success_at":getattr(heartbeat,"last_success_at",None).isoformat()
+                if heartbeat and getattr(heartbeat,"last_success_at",None) else None,
+            "age_seconds":round(age_seconds,1) if age_seconds is not None else None,
+            "stale_after_seconds":stale_after,
+            "last_error_code":error_code,
+            "fresh":heartbeat_fresh,
+        },
+        "scheduler_lease":{
+            "worker_id":getattr(lease,"worker_id",None) if lease else None,
+            "lease_until":lease_until.isoformat() if lease_until else None,
+            "updated_at":getattr(lease,"updated_at",None).isoformat()
+                if lease and getattr(lease,"updated_at",None) else None,
+            "active":lease_active,
+        },
+        "checked_at":now.isoformat(),
+    }
