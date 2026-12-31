@@ -38,8 +38,11 @@ def test_unsubscribe_token_is_signed_and_contains_only_tenant_contact_ids(monkey
     import base64,json
     payload=json.loads(base64.urlsafe_b64decode(encoded+"="*(-len(encoded)%4)))
     assert payload=={"v":1,"tenant_id":str(tenant_id),"contact_id":str(contact_id),"channel":"email"}
+    altered=token.split(".",1)
+    signature=altered[1]
+    altered[1]=("A" if signature[0]!="A" else "B")+signature[1:]
     with pytest.raises(ValueError):
-        verify_unsubscribe_token(token[:-1]+"A")
+        verify_unsubscribe_token(".".join(altered))
 
 
 def test_unsubscribe_url_requires_https_in_production(monkeypatch):
