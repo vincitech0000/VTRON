@@ -1,4 +1,5 @@
 "use client";
+import { apiFetch } from "../../lib/api";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { AlertCircle, ArrowDown, Check, ChevronRight, CircleUserRound, Filter, Inbox, Loader2, Mail, MessageSquare, RefreshCw, Send, ShieldCheck, Tag, UserRound, Users } from "lucide-react";
@@ -36,7 +37,7 @@ export default function InboxPage() {
     setLoading(true); setNotice("");
     try {
       const query = filter === "all" ? "" : "&status="+encodeURIComponent(filter);
-      const r = await fetch(API+"/v1/inbox/conversations?bucket="+new Date().toISOString().slice(0,7)+query+"&limit=100",{headers:headers(),cache:"no-store"});
+      const r = await apiFetch(API+"/v1/inbox/conversations?bucket="+new Date().toISOString().slice(0,7)+query+"&limit=100",{headers:headers(),cache:"no-store"});
       const data = await r.json();
       if (!r.ok) throw new Error(data.detail || (r.status===401 ? "Sign in to open your inbox." : "Could not load conversations."));
       const next:Conversation[] = data.items || [];
@@ -49,7 +50,7 @@ export default function InboxPage() {
 
   const loadMessages = useCallback(async (id:string) => {
     try {
-      const r=await fetch(API+"/v1/inbox/conversations/"+id+"/messages?limit=200",{headers:headers(),cache:"no-store"});
+      const r=await apiFetch(API+"/v1/inbox/conversations/"+id+"/messages?limit=200",{headers:headers(),cache:"no-store"});
       const data=await r.json();
       if(!r.ok) throw new Error(data.detail || "Could not load messages.");
       setMessages((data.items || []).slice().reverse());
@@ -57,7 +58,7 @@ export default function InboxPage() {
   },[headers]);
 
   useEffect(()=>{ void load(); },[filter]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(()=>{ if(token()) fetch(API+"/v1/contacts?limit=200",{headers:headers(),cache:"no-store"}).then(r=>r.ok?r.json():{items:[]}).then(d=>setContacts(d.items||[])).catch(()=>setContacts([])); },[headers,token]);
+  useEffect(()=>{ if(token()) apiFetch(API+"/v1/contacts?limit=200",{headers:headers(),cache:"no-store"}).then(r=>r.ok?r.json():{items:[]}).then(d=>setContacts(d.items||[])).catch(()=>setContacts([])); },[headers,token]);
   useEffect(()=>{ if(selected?.conversation_id) { void loadMessages(selected.conversation_id); setAssignee(selected.assignee_id || ""); } else setMessages([]); },[selected?.conversation_id,loadMessages]);
 
   const counts=useMemo(()=>({all:items.length,open:items.filter(x=>x.status==="open").length,pending:items.filter(x=>x.status==="pending").length,resolved:items.filter(x=>x.status==="resolved").length}),[items]);
@@ -65,7 +66,7 @@ export default function InboxPage() {
   const update = async (patch:Record<string,unknown>) => {
     if(!selected) return;
     try {
-      const r=await fetch(API+"/v1/inbox/conversations/"+selected.conversation_id,{method:"PATCH",headers:headers(),body:JSON.stringify(patch)});
+      const r=await apiFetch(API+"/v1/inbox/conversations/"+selected.conversation_id,{method:"PATCH",headers:headers(),body:JSON.stringify(patch)});
       const data=await r.json(); if(!r.ok) throw new Error(data.detail || "Update failed.");
       await load(selected.conversation_id);
     } catch(e) { setNotice(e instanceof Error ? e.message : "Update failed."); }
@@ -74,7 +75,7 @@ export default function InboxPage() {
     if(!selected) return;
     setSuggesting(true); setSuggestion(""); setNotice("");
     try {
-      const r=await fetch(API+"/v1/ai/reply-suggestion",{method:"POST",headers:headers(),body:JSON.stringify({conversation_id:selected.conversation_id,tone:"friendly and professional"})});
+      const r=await apiFetch(API+"/v1/ai/reply-suggestion",{method:"POST",headers:headers(),body:JSON.stringify({conversation_id:selected.conversation_id,tone:"friendly and professional"})});
       const data=await r.json(); if(!r.ok) throw new Error(data.detail || "AI suggestion failed.");
       setSuggestion(data.suggestion || "");
     } catch(e) { setNotice(e instanceof Error ? e.message : "AI suggestion failed."); }
@@ -84,7 +85,7 @@ export default function InboxPage() {
   const syncEmail = async () => {
     setSyncingEmail(true); setNotice("");
     try {
-      const r = await fetch(API+"/v1/inbox/email/sync", { method:"POST", headers:headers(), cache:"no-store" });
+      const r = await apiFetch(API+"/v1/inbox/email/sync", { method:"POST", headers:headers(), cache:"no-store" });
       const data = await r.json();
       if(!r.ok) throw new Error(data.detail || "Email synchronization failed.");
       setNotice("Email sync complete · " + data.processed_messages + " new messages imported" + (data.errors ? " · " + data.errors + " mailbox errors" : "") + ".");
@@ -98,7 +99,7 @@ export default function InboxPage() {
     if(!selected || !draft.trim()) return;
     setSending(true); setNotice("");
     try {
-      const r=await fetch(API+"/v1/inbox/conversations/"+selected.conversation_id+"/messages",{method:"POST",headers:headers(),body:JSON.stringify({direction:"internal",content:draft.trim(),message_type:"text",metadata:{visibility:"team"}})});
+      const r=await apiFetch(API+"/v1/inbox/conversations/"+selected.conversation_id+"/messages",{method:"POST",headers:headers(),body:JSON.stringify({direction:"internal",content:draft.trim(),message_type:"text",metadata:{visibility:"team"}})});
       const data=await r.json(); if(!r.ok) throw new Error(data.detail || "Could not add note.");
       setDraft(""); await loadMessages(selected.conversation_id); await load(selected.conversation_id);
     } catch(e) { setNotice(e instanceof Error ? e.message : "Could not add note."); }
