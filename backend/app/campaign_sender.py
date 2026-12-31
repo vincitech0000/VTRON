@@ -20,7 +20,7 @@ from .campaign_dispatch import (
     check_approved_template,
 )
 from .campaign_provider_config import load_tenant_provider_config
-from .campaign_unsubscribe import create_unsubscribe_url
+from .campaign_unsubscribe import create_unsubscribe_page_url, create_unsubscribe_url
 from .campaign_send_claims import (
     DispatchSendClaim,
     dispatch_send_shard,
@@ -127,8 +127,10 @@ def prepare_campaign_dispatch_attempt(
     if dispatch.channel == "email":
         try:
             variables["unsubscribe_url"] = create_unsubscribe_url(tenant_id, dispatch.contact_id)
+            variables["unsubscribe_page_url"] = create_unsubscribe_page_url(tenant_id, dispatch.contact_id)
         except Exception:
             variables.pop("unsubscribe_url", None)
+            variables.pop("unsubscribe_page_url", None)
 
     request = ProviderSendRequest(
         tenant_id=tenant_id,
