@@ -15,7 +15,7 @@ Multi-tenant customer engagement platform. Cassandra is the operational source o
 - Owner-managed UPI QR payments: upload/replace a PNG, JPEG or WebP QR (2 MB max), configure UPI ID/payee/instructions, collect payment references, and manually verify or reject submissions.
 - Local-only Ollama reply suggestions for Team Inbox; the API rejects remote model hosts and never sends a suggestion.
 - Tenant/day analytics event ledger and live analytics overview API with 7/14/30-day charts; only events recorded after instrumentation are counted.
-- Campaign Studio API/UI for tenant-scoped drafts, reusable dynamic audience segments, consent-filtered campaign preview, timezone-aware scheduling, pause and resume. Launch is intentionally blocked until provider dispatch and delivery webhooks are ready.
+- Campaign Studio API/UI for tenant-scoped drafts, reusable dynamic audience segments, consent-filtered campaign preview, timezone-aware scheduling and pause/resume. Launch queues approved, consented Email recipients through Resend's idempotent sender and verified webhook pipeline; WhatsApp, Telegram and SMS remain blocked until their provider-safe adapters are installed.
 - Per-channel contact consent management for WhatsApp, Telegram, Email and SMS; one channel's consent is never inferred from another.
 - Visual workflow builder at `/app/automations` backed by a Cassandra outbox, Kafka topic and separate worker container. Supported contact/inbox/deal triggers, create-task, add-tag, in-app notification, durable wait and nested condition steps, deterministic action IDs and bounded retries.
 
@@ -43,8 +43,8 @@ UPI payment API: Owner `PUT/GET/DELETE /v1/billing/upi/settings`, authenticated 
 
 Inbox API: `GET/POST /v1/inbox/conversations`, `GET/PATCH /v1/inbox/conversations/{id}`, `GET/POST /v1/inbox/conversations/{id}/messages`. Conversation list queries use a `bucket=YYYY-MM` month and optional `status` filter. Message history is partitioned by tenant and conversation. Provider delivery, inbound webhooks and attachments are not yet connected.
 
-## Not production-certified / remaining
-Remaining production work includes channel provider callbacks and outbound dispatch, approved campaign templates and provider dispatch, Customer 360 index outbox/reconciliation, workflow dead-letter dashboard/leases and scheduled/overdue triggers, complete deal/task frontend workflows, rate limiting, token refresh/revocation, invitations and full RBAC, Redis/MinIO integration, observability, backups/restore drills, TLS and production Cassandra NetworkTopologyStrategy. Meta/Telegram/email provider credentials and approvals are external prerequisites. Dev Compose uses SimpleStrategy/RF=1; never expose it publicly or use it for production records.
+## Production readiness boundary
+The repository includes a separate production Compose profile, Caddy HTTPS ingress, non-root API/frontend images, Cassandra/Kafka TLS clients, Redis/MinIO integrations, rate limiting, authenticated metrics, refresh-session revocation, route-aware RBAC, invitations, Customer 360 outbox/reconciliation, workflow scheduler/dead letters, and backup/restore tooling. CI verifies the backend tests and frontend production build. This is not a live deployment certification: the target Cassandra/Kafka/Redis/MinIO infrastructure, DNS/TLS, SMTP account, secrets, backup replication and restore drill must be configured and tested on the production environment. Resend Email campaign dispatch is implemented behind explicit tenant configuration and an opt-in sender worker. WhatsApp/Telegram/SMS provider dispatch remains fail-closed pending approved provider integrations and safe idempotency. Dev Compose uses SimpleStrategy/RF=1; never expose it publicly or use it for production records.
 
 ## VYTRON brand assets
 
@@ -55,7 +55,7 @@ Remaining production work includes channel provider callbacks and outbound dispa
 The PNG assets are also served by the Next.js frontend at `/app/images/vytron-hero.png` and `/app/images/vytron-brand-lockup.png`.
 
 
-Campaign Studio: `/app/campaigns` supports draft creation, dynamic audience segments, consent-filtered preview of up to 500 recipients, scheduling, pause/resume and tenant-scoped delivery reports at `GET /v1/campaigns/{campaign_id}/report`. Delivery reports summarize queued/sending/sent/delivered/failed/suppressed dispatches and recorded attempts (up to 5,000 dispatch rows). Campaign launch remains HTTP 503: the durable Cassandra outbox, webhook verification primitives, callback deduplication, delivery-state worker, capped retry scheduling and owner-managed tenant-scoped provider configuration are implemented, but an opt-in tenant-scoped SMTP adapter exists, but no WhatsApp/Telegram/SMS adapters, Vault integration, public webhook receiver or outbound sender is enabled. A tenant-bound environment-variable resolver is available for explicit `env://<tenant-uuid>/<alias>` references. See `docs/CAMPAIGN_DISPATCH.md` and apply the campaign migrations in order before testing against an existing Cassandra installation.
+Campaign Studio: `/app/campaigns` supports draft creation, dynamic audience segments, consent-filtered preview of up to 500 recipients, scheduling, pause/resume and tenant-scoped delivery reports at `GET /v1/campaigns/{campaign_id}/report`. Delivery reports summarize queued/sending/sent/delivered/failed/suppressed dispatches and recorded attempts (up to 5,000 dispatch rows). Email campaign launch is available through an opt-in Resend sender when the tenant has an approved Email template, explicit recipient consent, a tenant-bound Resend secret and a configured signed webhook. The durable Cassandra outbox, callback deduplication, delivery-state worker, capped retry scheduling and owner-managed tenant-scoped provider configuration are implemented. SMTP is not used for automatic retry-safe campaigns. WhatsApp/Telegram/SMS dispatch remains blocked until their provider idempotency and callback adapters are installed. A tenant-bound environment-variable resolver is available for explicit `env://<tenant-uuid>/<alias>` references. See `docs/CAMPAIGN_DISPATCH.md` and apply the campaign migrations in order before testing against an existing Cassandra installation.
 
 Local AI: set `OLLAMA_BASE_URL=http://host.docker.internal:11434` and `OLLAMA_MODEL=qwen2.5:7b` for Docker Desktop with Ollama running on the Windows host. The endpoint only permits local Ollama hostnames, and reply suggestions are never sent automatically.
 
@@ -82,7 +82,7 @@ Fresh installations receive these tables from `database/schema.cql`. The Custome
 Campaign dispatch migrations for existing installations: apply `database/campaign_dispatch.cql`, then `database/campaign_dispatch_queue.cql`, then `database/campaign_delivery_state.cql` after a verified backup and staging validation. Fresh installs receive the corresponding tables from `database/schema.cql`. The delivery-state migration includes provider-message correlation, callback processing deduplication and the sharded retry schedule. Apply `database/campaign_retry_leases.cql` afterward for conditional multi-worker retry claims. Apply `database/campaign_provider_config.cql` afterward to add owner-managed provider settings for existing installations. The `campaign-delivery-worker` relays the Cassandra outbox to Kafka and processes verified callback envelopes; `schedule_dispatch_retry()` records capped exponential retries for classified transient provider failures. These are not a complete outbound delivery system: no provider adapter or Vault/secret-manager integration is installed, there is no active sender/retry consumer, and campaign launch remains HTTP 503. Conditional retry lease claim/release primitives prevent duplicate claims once a retry consumer is added. Provider settings APIs are owner-only at `GET /v1/campaign-providers`, `PUT /v1/campaign-providers/{channel}` and `DELETE /v1/campaign-providers/{channel}`; they persist external secret references only and never return the reference. See `docs/CAMPAIGN_DISPATCH.md` for current limits.
 
 
-Campaign sender preflight now revalidates active campaign state, dispatch ownership, channel consent, approved templates, tenant provider configuration and recipient routing. External sends remain disabled unless an adapter explicitly supports provider-side idempotency; the current SMTP adapter is not eligible for automatic retry-safe sending.
+Campaign sender preflight revalidates active campaign state, dispatch ownership, channel consent, approved templates, tenant provider configuration and recipient routing. Resend is the only enabled campaign sender with provider-side idempotency. SMTP is not eligible for automatic retry-safe sending.
 
 
 ## Stalwart mail hosting
@@ -111,3 +111,16 @@ Campaign sender preflight now revalidates active campaign state, dispatch owners
 - New mailboxes enable shared Inbox sync during provisioning. Existing mailboxes can be enabled from Mail hosting settings or `POST /v1/mailboxes/{mailbox_id}/enable-inbox-sync`.
 - The single-replica `email-inbox-sync-worker` polls Stalwart JMAP changes. Team Inbox has a manual `Sync email` action at `POST /v1/inbox/email/sync`. Replies sent from the separate `/app/mail` workspace are imported from Sent into the same shared conversation.
 - Apply `database/mail_shared_inbox_sync.cql` as part of the combined `database/schema.cql` (or standalone alongside `database/stalwart_mail_admin.cql`). Configure a dedicated Fernet key shared by API and worker. See `docs/SHARED_EMAIL_INBOX.md`.
+
+
+## Production deployment
+
+Production deployment configuration is maintained separately from the development stack:
+
+- `docker-compose.production.yml` runs the app behind Caddy; only HTTPS ingress is published.
+- `docs/PRODUCTION_RUNBOOK.md` contains infrastructure requirements, schema rollout, provider onboarding, backup and restore procedures.
+- `.env.production.example` is the non-secret environment template.
+- `database/production_keyspace.cql` sets NetworkTopologyStrategy RF=3 after the operator replaces the DC name with the actual datacenter name.
+- `ops/backup/` provides node-local Cassandra snapshot and MinIO copy/checksum utilities.
+
+The development `docker-compose.yml` remains RF=1 and is not an upgrade target for production data.
