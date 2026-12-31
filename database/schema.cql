@@ -678,3 +678,16 @@ CREATE TABLE IF NOT EXISTS vytron.campaign_approval_events_by_tenant (
   note text,
   PRIMARY KEY ((tenant_id,campaign_id), created_at, event_id)
 ) WITH CLUSTERING ORDER BY (created_at DESC, event_id ASC);
+
+
+-- One tenant-owned, timezone-aware send window for Campaign Studio.
+CREATE TABLE IF NOT EXISTS vytron.campaign_send_windows_by_tenant (
+  tenant_id uuid PRIMARY KEY,
+  enabled boolean,
+  timezone text,
+  start_time text,
+  end_time text,
+  weekdays_json text,
+  updated_at timestamp,
+  updated_by uuid
+);
