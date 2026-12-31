@@ -175,11 +175,13 @@ def schedule_campaign(campaign_id: str, body: ScheduleInput, request: Request, u
         raise HTTPException(422, "scheduled_at must be in the future")
     session, tid = request.app.state.cassandra_session, _tenant(user)
     row = session.execute(
-        "SELECT status,scheduled_at FROM campaigns_by_tenant WHERE tenant_id=%s AND campaign_id=%s",
+        "SELECT status,scheduled_at,channel FROM campaigns_by_tenant WHERE tenant_id=%s AND campaign_id=%s",
         (tid, cid),
     ).one()
     if not row:
         raise HTTPException(404, "Campaign not found")
+    if str(getattr(row,"channel","email") or "").casefold() != "email":
+        raise HTTPException(503, "Only Email campaigns can be scheduled until safe idempotent provider adapters are available for other channels")
     if row.status not in ("draft", "paused", "scheduled"):
         raise HTTPException(409, "Only draft, paused or scheduled campaigns can be scheduled")
     now=datetime.now(timezone.utc)
