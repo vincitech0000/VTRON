@@ -146,6 +146,32 @@ def create_knowledge_document(body: KnowledgeDocumentInput, request: Request, us
     return {"document_id": str(document_id), "title": title, "tags": tags, "status": "active"}
 
 
+@router.get("/ai/knowledge/{document_id}")
+def get_knowledge_document(document_id: str, request: Request, user=Depends(current_user)):
+    try:
+        did = UUID(document_id)
+    except ValueError:
+        raise HTTPException(400, "Invalid knowledge document ID")
+    row = request.app.state.cassandra_session.execute(
+        "SELECT document_id,title,body,tags_json,status,created_at,updated_at "
+        "FROM ai_knowledge_documents_by_tenant WHERE tenant_id=%s AND document_id=%s",
+        (UUID(user["tenant_id"]),did),
+    ).one()
+    if not row:
+        raise HTTPException(404, "Knowledge document not found")
+    try:
+        tags = json.loads(getattr(row, "tags_json", "[]") or "[]")
+    except (TypeError, ValueError):
+        tags = []
+    return {
+        "document_id": str(row.document_id),
+        "title": row.title,
+        "body": row.body,
+        "tags": tags if isinstance(tags, list) else [],
+        "status": getattr(row, "status", "active") or "active",
+    }
+
+
 @router.put("/ai/knowledge/{document_id}")
 def update_knowledge_document(document_id: str, body: KnowledgeDocumentInput, request: Request, user=Depends(current_user)):
     _require_manager(user)
