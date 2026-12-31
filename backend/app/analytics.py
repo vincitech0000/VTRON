@@ -8,7 +8,7 @@ from pathlib import Path
 from datetime import date, datetime, timedelta, timezone
 from uuid import UUID, uuid4
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse, Response
 from .auth import current_user, owner
 
 router = APIRouter()
@@ -1190,8 +1190,13 @@ def _report_storage_root():
 
 
 def _write_report_artifact(tenant_id, download_id, extension, content):
-    root = _report_storage_root()
     relative_key = f"{tenant_id}/{download_id}.{extension}"
+    from .object_storage import put_report_object
+    content_type = "text/csv; charset=utf-8" if extension == "csv" else "application/pdf"
+    object_uri = put_report_object(relative_key, content, content_type)
+    if object_uri:
+        return object_uri
+    root = _report_storage_root()
     target = (root / relative_key).resolve()
     if root not in target.parents:
         raise RuntimeError("Invalid report artifact storage key")
@@ -1368,13 +1373,7 @@ def download_retained_report_file(
         expires_at = expires_at.replace(tzinfo=timezone.utc)
     if expires_at and expires_at <= datetime.now(timezone.utc):
         raise HTTPException(410, "Report file has expired")
-    root = _report_storage_root()
-    file_path = (root / str(row.storage_key)).resolve()
-    if root not in file_path.parents or not file_path.is_file():
-        raise HTTPException(410, "Report file is no longer available")
-    extension = file_path.suffix.lower()
-    media_type = "text/csv; charset=utf-8" if extension == ".csv" else "application/pdf"
-    return FileResponse(file_path, media_type=media_type, filename=row.file_name)
+    return _report_artifact_response(row.storage_key, row.file_name, "Report file is no longer available")
 
 
 @router.get("/analytics/report-downloads")
@@ -2071,14 +2070,30 @@ def get_custom_analytics_chart_data(chart_id: str, request: Request, user=Depend
     }
 
 
-def _shared_report_file_response(storage_key, file_name):
-    root = _report_storage_root()
-    file_path = (root / str(storage_key)).resolve()
-    if root not in file_path.parents or not file_path.is_file():
-        raise HTTPException(410, "Shared report file is no longer available")
-    extension = file_path.suffix.lower()
+def _report_artifact_response(storage_key, file_name, missing_message):
+    from .object_storage import get_object_bytes
+    key = str(storage_key)
+    extension = Path(file_name).suffix.lower()
     media_type = "text/csv; charset=utf-8" if extension == ".csv" else "application/pdf"
+    if key.startswith("minio://"):
+        try:
+            content = get_object_bytes(key)
+        except Exception as exc:
+            raise HTTPException(410, missing_message) from exc
+        return Response(
+            content=content,
+            media_type=media_type,
+            headers={"Content-Disposition": f'attachment; filename="{file_name.replace(chr(34), "")}"'},
+        )
+    root = _report_storage_root()
+    file_path = (root / key).resolve()
+    if root not in file_path.parents or not file_path.is_file():
+        raise HTTPException(410, missing_message)
     return FileResponse(file_path, media_type=media_type, filename=file_name)
+
+
+def _shared_report_file_response(storage_key, file_name):
+    return _report_artifact_response(storage_key, file_name, "Shared report file is no longer available")
 
 
 @router.post("/analytics/shared-reports", status_code=201)
@@ -2107,10 +2122,15 @@ def create_shared_analytics_report(request: Request, body: dict, user=Depends(ow
         artifact_expiry = artifact_expiry.replace(tzinfo=timezone.utc)
     if artifact_expiry and artifact_expiry <= now:
         raise HTTPException(410, "Archived report has expired")
-    root = _report_storage_root()
-    path = (root / str(artifact.storage_key)).resolve()
-    if root not in path.parents or not path.is_file():
-        raise HTTPException(410, "Archived report file is no longer available")
+    if str(artifact.storage_key).startswith("minio://"):
+        from .object_storage import object_exists
+        if not object_exists(artifact.storage_key):
+            raise HTTPException(410, "Archived report file is no longer available")
+    else:
+        root = _report_storage_root()
+        path = (root / str(artifact.storage_key)).resolve()
+        if root not in path.parents or not path.is_file():
+            raise HTTPException(410, "Archived report file is no longer available")
 
     share_id = uuid4()
     token = secrets.token_urlsafe(32)
