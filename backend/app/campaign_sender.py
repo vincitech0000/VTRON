@@ -20,6 +20,7 @@ from .campaign_dispatch import (
     check_approved_template,
 )
 from .campaign_provider_config import load_tenant_provider_config
+from .campaign_unsubscribe import create_unsubscribe_url
 from .campaign_send_claims import (
     DispatchSendClaim,
     dispatch_send_shard,
@@ -115,6 +116,20 @@ def prepare_campaign_dispatch_attempt(
     if not recipient:
         raise DispatchBlocked("Recipient address is unavailable for this channel")
 
+    variables = (
+        {"subject": template.subject, "body": template.body}
+        if dispatch.channel == "email"
+        else {"body": template.body}
+    )
+    # Add a signed unsubscribe URL when configured. The Resend adapter fails
+    # closed if it is absent, preventing marketing Email from going out without
+    # both a visible link and RFC 8058 one-click headers.
+    if dispatch.channel == "email":
+        try:
+            variables["unsubscribe_url"] = create_unsubscribe_url(tenant_id, dispatch.contact_id)
+        except Exception:
+            variables.pop("unsubscribe_url", None)
+
     request = ProviderSendRequest(
         tenant_id=tenant_id,
         campaign_id=dispatch.campaign_id,
@@ -123,11 +138,7 @@ def prepare_campaign_dispatch_attempt(
         channel=dispatch.channel,
         template_id=template.template_id,
         recipient=recipient,
-        variables=(
-            {"subject": template.subject, "body": template.body}
-            if dispatch.channel == "email"
-            else {"body": template.body}
-        ),
+        variables=variables,
     )
     return PreparedCampaignDispatch(
         request=request,
