@@ -96,3 +96,27 @@ def test_send_otp_requires_username_and_password_together(monkeypatch):
     monkeypatch.delenv("SMTP_PASSWORD", raising=False)
     with pytest.raises(HTTPException, match="configured together"):
         auth._send_otp("user@example.test", "123456")
+
+
+def test_route_aware_rbac_limits_agent_writes_to_customer_work():
+    from app.auth import role_can_access
+    assert role_can_access("agent", "GET", "/v1/inbox/conversations")
+    assert role_can_access("agent", "POST", "/v1/inbox/conversations/abc/messages")
+    assert role_can_access("agent", "PATCH", "/v1/tasks/abc")
+    assert not role_can_access("agent", "DELETE", "/v1/tasks/abc")
+    assert not role_can_access("agent", "POST", "/v1/campaigns/abc/launch")
+    assert not role_can_access("agent", "POST", "/v1/team/invitations")
+
+
+def test_read_only_roles_can_end_their_own_session_and_change_password():
+    from app.auth import role_can_access
+    for role in ("agent", "viewer"):
+        assert role_can_access(role, "POST", "/v1/auth/logout")
+        assert role_can_access(role, "POST", "/v1/auth/password")
+
+
+def test_manager_cannot_manage_workspace_access_or_provider_secrets():
+    from app.auth import role_can_access
+    assert role_can_access("manager", "POST", "/v1/tasks")
+    assert not role_can_access("manager", "PATCH", "/v1/team/members/abc/role")
+    assert not role_can_access("manager", "PUT", "/v1/campaign-providers/email")
