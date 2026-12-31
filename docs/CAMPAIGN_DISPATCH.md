@@ -1,7 +1,16 @@
 # Campaign dispatch queue and provider contract
 
-This increment adds the first durable queue reservation primitive. It does not
-activate sending.
+The repository now supports guarded, tenant-scoped Resend Email campaign dispatch.
+Only Resend Email is enabled for outbound campaigns, and only after tenant
+provider configuration, an approved Email template, recipient consent, an
+external tenant-bound secret, a valid Svix signing secret, and the optional
+campaign sender worker are configured. WhatsApp, Telegram and SMS remain
+fail-closed until provider-specific send idempotency and callback adapters are
+implemented and verified.
+
+The historical sections below describe how the dispatch pipeline was added;
+the current operational procedure is in the Resend and scheduled-campaign
+sections near the end of this document and in docs/PRODUCTION_RUNBOOK.md.
 
 ## Existing installations
 
@@ -16,21 +25,23 @@ batch. Both tables share the same deterministic shard partition. The LWT
 ensures only the first request for a tenant/campaign/contact/channel key
 appends an outbox event; duplicate requests receive the original dispatch ID.
 
-The outbox is a durable handoff, not proof of delivery. A consumer and
-reconciliation process must materialize dispatch ledger rows and publish
-Kafka events. No worker is enabled by this change.
+The outbox is a durable handoff, not proof of delivery. The campaign sender
+consumer materializes missing dispatch projections, claims each dispatch and
+submits only through an installed adapter that declares provider-side
+idempotency. The worker is opt-in and is not started by the default Compose
+profile.
 
 ## Provider contract
 
 CampaignProviderAdapter defines send() and verify_webhook(). Adapters must be
 registered explicitly at application startup. Configuration alone cannot
 activate a provider: the matching adapter must also be installed. There are
-no production adapters registered in this increment.
+the Resend Email adapter is installed for the Email channel. WhatsApp, Telegram
+and SMS adapters are not installed.
 
-The next increment will add authenticated webhook verification, provider-event
-deduplication, and a delivery-state transition service. Campaign launch remains
-HTTP 503 until the full worker, provider approval, credential isolation,
-dispatch-time checks and webhook path are implemented.
+The Resend webhook path is implemented using Svix signature verification,
+provider-event deduplication, dispatch correlation and the delivery-state
+worker. Campaign launch remains unavailable for WhatsApp, Telegram and SMS.
 
 ## Webhook verification and intake primitives
 
@@ -47,11 +58,12 @@ VerifiedDeliveryEvent and call reserve_verified_webhook_event(). The verified
 event row and a generic outbox event are appended in one Cassandra conditional
 batch. Repeated provider event IDs do not create another outbox event.
 
-No public webhook route is enabled yet. Tenant/provider secret resolution,
-provider-message-to-dispatch correlation, state transition processing, and
-provider-specific signature adapters are still required before callbacks can
-change delivery status. Never accept a callback based only on its JSON body or
-provider message ID.
+The public Resend webhook route is enabled at
+`POST /v1/webhooks/resend/{tenant_id}`. It resolves the tenant's configured
+webhook secret, verifies the raw body and Svix headers, normalizes the event
+and reserves it in the Cassandra callback inbox/outbox. Unsupported signature
+schemes and uncorrelated provider messages fail closed. Never accept a callback
+based only on its JSON body or provider message ID.
 
 
 ## Delivery-state processor and worker
@@ -77,8 +89,8 @@ callback cannot replace `delivered`, while a later `delivered` callback can
 correct a prior provider `failed` state.
 
 The Docker Compose service is `campaign-delivery-worker`. It is isolated from
-the API and workflow worker. The worker does not send messages; no provider
-adapter or real outbound sender is included. Unrecognized outbox events are
+the API and workflow worker. The delivery worker does not send messages; the separate campaign sender
+worker performs Resend submissions. Unrecognized outbox events are
 published for other Kafka consumer groups and ignored by this delivery
 processor.
 
@@ -106,12 +118,12 @@ rate. It reads only the campaign partition belonging to the authenticated
 tenant and currently caps reports at 5,000 dispatch records. Campaign Studio
 now exposes a Report action and displays these metrics.
 
-Retry scheduling is a durable primitive, not an active sender loop yet. No
-provider adapter is installed, tenant-specific credential resolution is not
-implemented, and campaign launch remains disabled. Therefore this increment
-does not send or retry real messages. Before enabling outbound sending, add
-tenant-scoped provider configuration/secret resolution, the provider send
-worker, lease-based retry claiming, and real Cassandra/Kafka integration tests.
+Retry scheduling is consumed by the opt-in sender worker. Resend is the only
+adapter that declares provider-side idempotency. The sender rechecks current
+campaign state, tenant/dispatch ownership, channel consent, approved template,
+tenant provider settings and recipient address before each attempt. Provider
+idempotency expiry is tracked; a retry is stopped once the provider's declared
+idempotency window has elapsed.
 
 
 ## Tenant-scoped provider settings
@@ -134,8 +146,10 @@ reference itself. The reference remains stored in Cassandra, so access to the
 Cassandra cluster and backups must be restricted accordingly.
 
 The environment resolver and injectable secret-resolver contract are available,
-but no Vault/secret-manager client or provider adapter is installed yet. A
-saved/enabled provider is not dispatch-ready. Campaign launch remains HTTP 503. Existing installations
+Vault/secret-manager references require an injected resolver; the built-in
+resolver only supports tenant-bound env references. A saved provider row alone
+is not dispatch-ready. Resend Email also requires its signed webhook and
+idempotency settings before a campaign can launch. Existing installations
 must apply `database/campaign_provider_config.cql`; fresh installs receive
 the table from `database/schema.cql`.
 
@@ -172,9 +186,10 @@ STARTTLS and implicit SSL are mutually exclusive. TLS is enabled by default
 for non-SSL SMTP. Message subject and body must be supplied by the caller in
 the request variables.
 
-This adapter is not globally registered and no sender worker calls it. It
-does not provide delivery webhooks, and therefore cannot mark a message
-delivered. Campaign launch remains disabled.
+This adapter is not used for automatic campaigns because ordinary SMTP
+submission does not provide the provider-side idempotency and verified delivery
+callback contract required by VYTRON. Resend Email is the supported retry-safe
+campaign provider.
 
 
 ## Sender preflight and idempotency gate
@@ -183,7 +198,12 @@ The sender preflight module re-reads the tenant dispatch row, campaign state, ch
 
 The send wrapper requires an adapter to explicitly declare provider-side idempotency and implement send_with_idempotency(request, idempotency_key). The stable tenant/campaign/contact/channel key is reused on retries. The existing SMTP adapter does not provide that guarantee and is therefore blocked from this send wrapper. The optional Resend Email adapter supplies provider-side idempotency for Email. The isolated sender worker consumes only `campaign.dispatch.queued` events through a separate consumer group, retries transient failures through the Cassandra retry queue, and marks permanent preflight failures without sending. It is dormant unless `VYTRON_CAMPAIGN_SENDER_ENABLED=true` is set and is added to Compose under the `campaign-sender` profile. It is not started by the default Compose profile.
 
-No tenant provider has been enabled, no actual sends have been performed, and no public webhook verifier for Resend has been installed. Campaign launch remains HTTP 503. Before activation, configure the tenant's Resend API key as an external tenant-bound secret, apply the documented schema migrations, verify Resend account/domain setup, and complete live Cassandra/Kafka integration and failure-recovery tests.
+Repository-side Resend integration is implemented; no tenant is pre-enabled
+and no real send is performed by CI. Before live activation, configure the
+tenant's Resend API key and signing secret as an external tenant-bound secret,
+apply the documented schema migrations, verify the Resend sender domain and
+webhook, run a test send, and complete live Cassandra/Kafka failure-recovery
+tests.
 
 
 ## Lease-backed claims for normal outbound sends
@@ -284,7 +304,7 @@ Docker Compose defines the worker under the optional `campaign-sender`
 profile. It additionally checks `VYTRON_CAMPAIGN_SENDER_ENABLED`, which
 defaults to false. Do not enable it until a tenant has explicitly configured
 Resend, the Cassandra migrations are applied and verified, and operational
-approval is given. No campaign launch route is enabled by this change.
+approval is given. Campaign launch is available only for approved, consented Resend Email.
 ### Optional campaign sender
 
 The sender is intentionally excluded from the default Compose profile. After
@@ -492,3 +512,52 @@ recipient's current state. Events begin accumulating after this migration
 and instrumentation are deployed; historical dispatch rows are not backfilled.
 The dashboard therefore shows a coverage note and should not be treated as a
 historical report for periods before instrumentation.
+
+
+## Current Resend Email launch procedure
+
+1. Verify the tenant owns an Email template whose status is `approved`. Campaign
+   content contains that `template_id`, a subject and a body.
+2. Capture explicit Email consent for every recipient. Consent for WhatsApp or
+   any other channel does not authorize Email.
+3. In Resend, verify the sending domain and create an API key. Create a webhook
+   for the delivery events supported by the adapter at
+   `https://<VYTRON_DOMAIN>/v1/webhooks/resend/<TENANT_UUID>`.
+4. Store a JSON object containing `api_key`, `from_email` and
+   `webhook_secret` in the backend's protected secret environment under
+   `VYTRON_TENANT_SECRET_<TENANT_UUID_HEX_UPPER>_RESEND_CONFIG`. Do not put
+   the credential material in Cassandra, the UI, or Git.
+5. As the workspace owner, save the provider reference with
+   `PUT /v1/campaign-providers/email`:
+   ```json
+   {"provider":"resend","credential_ref":"env://<TENANT_UUID>/RESEND_CONFIG","enabled":true}
+   ```
+6. Enable `VYTRON_CAMPAIGN_SENDER_ENABLED=true` in the deployment secret
+   environment and start the optional Compose profile:
+   ```bash
+   docker compose --env-file .env -f docker-compose.production.yml \
+     --profile campaign-sender up -d --build campaign-sender-worker
+   ```
+7. Preview the Email audience in Campaign Studio and queue the campaign. The API
+   appends one idempotent Cassandra reservation/outbox event per eligible
+   recipient; the separate worker submits it to Resend. The signed webhook
+   updates delivery state asynchronously.
+8. Confirm the queued/sent/delivered/failed counts and callback health before
+   scaling the audience. CI never performs live provider sends.
+
+## Scheduled Email campaigns
+
+The campaign scheduler worker reads the sharded
+`campaign_schedule_due_by_shard` index and launches due Email campaigns through
+the same tenant, consent, approved-template, provider-idempotency and webhook
+gates. Paused/unsupported stale rows are removed. Provider configuration or
+transient errors keep the due row available for the next poll. New schedule,
+reschedule, pause and resume operations maintain the index.
+
+Existing installations must apply `database/campaign_schedule.cql`. To backfill
+campaigns scheduled before that migration, pass explicit tenant UUIDs to
+`python -m app.backfill_campaign_schedules` using `VYTRON_TENANT_IDS`. The
+backfill is bounded per tenant and does not enumerate the tenant registry.
+Monitor `campaign_scheduler_worker_heartbeat_by_environment` for last success,
+launches, deferred due rows and errors. Non-Email campaign scheduling is
+rejected until the other channels have safe provider adapters.
