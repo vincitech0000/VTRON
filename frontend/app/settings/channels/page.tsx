@@ -9,7 +9,7 @@ const API = process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:8000";
 const CHANNELS = [
   { id: "whatsapp", label: "WhatsApp", provider: "" },
   { id: "telegram", label: "Telegram", provider: "" },
-  { id: "email", label: "Email", provider: "smtp" },
+  { id: "email", label: "Email", provider: "resend" },
   { id: "sms", label: "SMS", provider: "" },
 ] as const;
 type Channel = typeof CHANNELS[number]["id"];
@@ -22,7 +22,7 @@ export default function CampaignProviderSettingsPage() {
   const [drafts, setDrafts] = useState<Record<Channel, Draft>>({
     whatsapp: { provider: "", credential_ref: "", enabled: false },
     telegram: { provider: "", credential_ref: "", enabled: false },
-    email: { provider: "smtp", credential_ref: "", enabled: false },
+    email: { provider: "resend", credential_ref: "", enabled: false },
     sms: { provider: "", credential_ref: "", enabled: false },
   });
   const [notice, setNotice] = useState("");
@@ -97,7 +97,7 @@ export default function CampaignProviderSettingsPage() {
           enabled: draft.enabled,
         }),
       });
-      setNotice(channel + " provider settings saved. Outbound dispatch is still gated.");
+      setNotice(channel === "email" ? "Resend Email settings saved. Configure the tenant environment secret and signed webhook, then enable the sender worker." : channel + " provider settings saved. Outbound dispatch remains blocked until a safe adapter is installed.");
       setDrafts(current => ({
         ...current,
         [channel]: { ...current[channel], credential_ref: "" },
@@ -119,7 +119,7 @@ export default function CampaignProviderSettingsPage() {
       setItems(current => current.filter(item => item.channel !== channel));
       setDrafts(current => ({
         ...current,
-        [channel]: { provider: channel === "email" ? "smtp" : "", credential_ref: "", enabled: false },
+        [channel]: { provider: channel === "email" ? "resend" : "", credential_ref: "", enabled: false },
       }));
       setNotice(channel + " provider configuration removed.");
     } catch (e) {
@@ -156,7 +156,7 @@ export default function CampaignProviderSettingsPage() {
                   <div>
                     <h2 style={{ fontSize: 18, fontWeight: 700, margin: 0 }}>{channel.label}</h2>
                     <p style={{ color: "#64748b", fontSize: 13, margin: "4px 0 0" }}>
-                      {configured ? configured.provider + " · " + (configured.enabled ? "Enabled in settings" : "Disabled") : "Not configured"}
+                      {configured ? configured.provider + " · " + (configured.enabled ? "Enabled in settings" : "Disabled") : channel.id === "email" ? "Resend Email · Not configured" : "Not configured"}
                     </p>
                   </div>
                 </div>
@@ -168,7 +168,7 @@ export default function CampaignProviderSettingsPage() {
                   <input value={draft.provider} onChange={e => update(channel.id, "provider", e.target.value)} placeholder={channel.provider || "e.g. provider-name"} style={inputStyle} />
                 </label>
                 <label style={fieldStyle}>External credential reference
-                  <input value={draft.credential_ref} onChange={e => update(channel.id, "credential_ref", e.target.value)} placeholder={"vault://workspace/" + channel.id + " or env://<tenant-uuid>/ALIAS"} style={inputStyle} autoComplete="off" />
+                  <input value={draft.credential_ref} onChange={e => update(channel.id, "credential_ref", e.target.value)} placeholder={"env://<tenant-uuid>/" + (channel.id === "email" ? "RESEND_CONFIG" : "PROVIDER_CONFIG")} style={inputStyle} autoComplete="off" />
                 </label>
               </div>
 
@@ -190,9 +190,12 @@ export default function CampaignProviderSettingsPage() {
       <section style={{ ...cardStyle, marginTop: 20, background: "#f8fafc" }}>
         <h2 style={{ fontSize: 16, fontWeight: 700, margin: "0 0 8px" }}>Dispatch safety</h2>
         <p style={{ color: "#475467", fontSize: 14, lineHeight: 1.6, margin: 0 }}>
-          Saving or enabling a provider does not activate campaigns. Email has an SMTP adapter foundation;
-          WhatsApp, Telegram and SMS adapters, Vault integration, sender processing and delivery callbacks
-          are still required. Campaign launch remains blocked until those checks are complete.
+          Resend Email is the only campaign sender currently implemented with provider-side idempotency.
+          Save the tenant-bound reference env://<tenant-uuid>/RESEND_CONFIG, then define the corresponding
+          VYTRON_TENANT_SECRET_<TENANT_UUID_WITHOUT_HYPHENS_UPPER>_RESEND_CONFIG JSON secret in the backend
+          deployment environment. It must contain api_key, from_email and webhook_secret.
+          Configure the signed Resend callback and enable the opt-in campaign sender worker before launch.
+          WhatsApp, Telegram and SMS remain blocked until provider-specific idempotency and callback adapters exist.
         </p>
         <button type="button" disabled={busy || !token} onClick={() => void load()} style={{ ...secondaryButton, marginTop: 14 }}><RefreshCw size={15} /> Refresh settings</button>
       </section>
