@@ -55,7 +55,7 @@ def send_request(channel="email"):
         tenant_id=uuid4(), campaign_id=uuid4(), dispatch_id=uuid4(),
         contact_id=uuid4(), channel=channel, template_id=uuid4(),
         recipient="customer@example.com",
-        variables={"subject": "Hello", "body": "Campaign message"},
+        variables={"subject": "Hello", "body": "Campaign message", "unsubscribe_url": "https://app.example.test/v1/campaign-unsubscribe?token=signed", "unsubscribe_page_url": "https://app.example.test/unsubscribe?token=signed"},
     )
 
 
@@ -81,8 +81,21 @@ def test_resend_sends_email_with_idempotency_key_and_returns_provider_id():
     assert captured["headers"]["idempotency-key"] == "stable-key-123"
     assert captured["payload"]["to"] == ["customer@example.com"]
     assert captured["payload"]["subject"] == "Hello"
-    assert captured["payload"]["text"] == "Campaign message"
+    assert captured["payload"]["text"] == "Campaign message\\n\\nUnsubscribe: https://app.example.test/unsubscribe?token=signed"
+    assert captured["payload"]["headers"]["List-Unsubscribe"] == "<https://app.example.test/v1/campaign-unsubscribe?token=signed>"
+    assert captured["payload"]["headers"]["List-Unsubscribe-Post"] == "List-Unsubscribe=One-Click"
     assert captured["timeout"] == 10
+
+
+def test_resend_refuses_email_without_signed_unsubscribe_urls():
+    adapter=ResendEmailAdapter(
+        {"api_key":"re_test_key","from_email":"hello@example.test"},
+        opener=lambda *args,**kwargs:pytest.fail("must not call API"),
+    )
+    request=send_request()
+    request.variables["unsubscribe_url"]="https://app.example.test/v1/campaign-unsubscribe?token=signed"
+    with pytest.raises(DispatchBlocked,match="visible link"):
+        adapter.send_with_idempotency(request,"stable-key")
 
 
 def test_resend_refuses_non_idempotent_send_and_non_email_channel():
