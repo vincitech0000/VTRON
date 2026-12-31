@@ -89,7 +89,7 @@ def test_bulk_customer360_association_updates_canonical_and_outbox_in_one_batch(
     batch_statements = session.batches[0]._statements_and_parameters
     assert len(batch_statements) == 3  # canonical update + old-contact delete + new-contact upsert
     assert any("UPDATE deals_by_tenant" in str(item[0]) for item in batch_statements)
-    assert any("customer360_index_outbox_by_shard" in str(statement) for item in batch_statements)
+    assert any("customer360_index_outbox_by_shard" in str(item[0]) for item in batch_statements)
     assert any("DELETE FROM deals_by_contact" in query for query, _ in session.calls)
     assert any("INSERT INTO deals_by_contact" in query for query, _ in session.calls)
 
