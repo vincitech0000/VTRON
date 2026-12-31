@@ -241,6 +241,28 @@ services:
       - report_data:/data/reports
     networks: [vytron]
 
+  analytics-rollup-worker:
+    build:
+      context: ./backend
+    command: ["python", "-m", "app.analytics_rollup_worker"]
+    restart: unless-stopped
+    init: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    env_file: [.env.production]
+    environment:
+      VYTRON_ENVIRONMENT: production
+      VYTRON_ENVIRONMENT_ID: ${VYTRON_ENVIRONMENT_ID:-production}
+      CASSANDRA_SSL_ENABLED: "true"
+      CASSANDRA_SSL_CA_FILE: /run/secrets/cassandra-ca.pem
+      CASSANDRA_CONSISTENCY_LEVEL: LOCAL_QUORUM
+      VYTRON_ANALYTICS_ROLLUP_POLL_SECONDS: ${VYTRON_ANALYTICS_ROLLUP_POLL_SECONDS:-60}
+    volumes:
+      - ${CASSANDRA_SSL_CA_FILE_HOST:?Set CASSANDRA_SSL_CA_FILE_HOST}:/run/secrets/cassandra-ca.pem:ro
+    networks: [vytron]
+
   campaign-sender-worker:
     build:
       context: ./backend
