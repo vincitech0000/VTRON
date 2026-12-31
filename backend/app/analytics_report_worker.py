@@ -1,6 +1,5 @@
 """Durable scheduled analytics report delivery worker.
 
-from app.cassandra_connection import create_cassandra_cluster
 Run one replica per VYTRON environment. Delivery is at-least-once: a process
 crash after SMTP accepts a message but before the due row is removed can cause
 a duplicate on retry. The worker never sends to addresses outside the tenant.
@@ -14,6 +13,8 @@ from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 from pathlib import Path
 from uuid import UUID, uuid4
+
+from app.cassandra_connection import create_cassandra_cluster
 
 
 from app.analytics_alerts import (
