@@ -296,4 +296,18 @@ def deactivate_member(member_id: str, request: Request, user=Depends(current_use
         "UPDATE users_by_email SET status=%s WHERE email=%s",
         ("inactive",target.email),
     )
-    return {"user_id":member_id,"status":"inactive"}
+    now = datetime.now(timezone.utc)
+    refresh_rows = session.execute(
+        "SELECT created_at,token_hash FROM auth_refresh_sessions_by_user WHERE tenant_id=%s AND user_id=%s",
+        (tenant_id,target_id),
+    )
+    for refresh in refresh_rows:
+        session.execute(
+            "UPDATE auth_refresh_sessions_by_token_hash SET revoked_at=%s WHERE token_hash=%s IF revoked_at=null",
+            (now,refresh.token_hash),
+        )
+        session.execute(
+            "UPDATE auth_refresh_sessions_by_user SET revoked_at=%s WHERE tenant_id=%s AND user_id=%s AND created_at=%s AND token_hash=%s",
+            (now,tenant_id,target_id,refresh.created_at,refresh.token_hash),
+        )
+    return {"user_id":member_id,"status":"inactive","refresh_sessions_revoked":True}
