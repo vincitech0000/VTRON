@@ -308,3 +308,84 @@ def test_reply_suggestion_uses_opt_in_workspace_knowledge_and_masks_it(monkeypat
 def test_reply_suggestion_does_not_retrieve_knowledge_by_default():
     body = SuggestionInput(conversation_id=str(uuid4()))
     assert body.use_knowledge is False
+
+
+from app.ai import ContactSummaryInput, generate_contact_summary
+
+
+def test_contact_summary_uses_tenant_scoped_customer360_data_and_masks_pii(monkeypatch):
+    tenant_id, actor_id, contact_id, conversation_id = (uuid4() for _ in range(4))
+    contact = SimpleNamespace(
+        full_name="Jane Doe", email="jane@example.com", phone="+91 98765 43210",
+        company="Acme", title="Buyer", status="active", source="website",
+    )
+    deal = SimpleNamespace(
+        title="Annual renewal", pipeline="Sales", stage="Proposal",
+        value=25000, currency="INR", status="open", updated_at=None,
+    )
+    task = SimpleNamespace(
+        title="Send proposal", priority="high", status="open", due_at=None, updated_at=None,
+    )
+    conversation = SimpleNamespace(
+        conversation_id=conversation_id, channel="email", status="open",
+        priority="normal", subject="Renewal pricing", last_message_preview="Please send proposal details",
+        updated_at=None,
+    )
+    message = SimpleNamespace(direction="inbound", content="Please contact jane@example.com at +91 98765 43210.")
+    class Session:
+        def __init__(self): self.calls=[]; self.audit_updates=[]
+        def execute(self,query,params):
+            self.calls.append((query,params))
+            if "FROM contacts_by_tenant" in query: return SimpleNamespace(one=lambda:contact)
+            if "FROM deals_by_contact" in query: return [deal]
+            if "FROM tasks_by_contact" in query: return [task]
+            if "FROM conversations_by_contact" in query: return [conversation]
+            if "FROM messages_by_conversation" in query: return [message]
+            if "INSERT INTO ai_contact_summary_audit_by_tenant_day" in query: return None
+            if "UPDATE ai_contact_summary_audit_by_tenant_day" in query:
+                self.audit_updates.append(params); return None
+            raise AssertionError("Unexpected query: "+query)
+    session=Session()
+    request=SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(cassandra_session=session)))
+    monkeypatch.setattr("app.ai._tenant_model",lambda *_:"qwen2.5:7b")
+    monkeypatch.setattr("app.ai._installed_models",lambda:["qwen2.5:7b"])
+    captured={}
+    def fake_ollama(_path,payload=None,timeout=10):
+        captured["payload"]=payload
+        return {"message":{"content":"## Relationship\\nJane is discussing an annual renewal.\\n## Next step\\nSend the proposal."}}
+    monkeypatch.setattr("app.ai._ollama_request",fake_ollama)
+
+    result=generate_contact_summary(
+        ContactSummaryInput(contact_id=contact_id,redact_personal_data=True),
+        request,
+        user={"tenant_id":str(tenant_id),"user_id":str(actor_id)},
+    )
+    prompt=repr(captured["payload"]["messages"])
+    assert "jane@example.com" not in prompt
+    assert "+91 98765 43210" not in prompt
+    assert "[REDACTED_EMAIL]" in prompt
+    assert "[REDACTED_PHONE]" in prompt
+    assert "Annual renewal" in prompt
+    assert "Send proposal" in prompt
+    assert all(params[0]==tenant_id for query,params in session.calls if "WHERE tenant_id=%s" in query)
+    assert result["stored"] is False
+    assert result["sent"] is False
+    assert session.audit_updates[-1][0]=="generated"
+
+
+def test_contact_summary_rejects_contact_outside_workspace_before_ollama(monkeypatch):
+    tenant_id, actor_id, contact_id = uuid4(), uuid4(), uuid4()
+    class Session:
+        def execute(self,query,params):
+            assert "FROM contacts_by_tenant" in query
+            assert params==(tenant_id,contact_id)
+            return SimpleNamespace(one=lambda:None)
+    request=SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(cassandra_session=Session())))
+    monkeypatch.setattr("app.ai._ollama_request",lambda *a,**k:pytest.fail("Ollama must not be called"))
+    with pytest.raises(HTTPException) as exc:
+        generate_contact_summary(
+            ContactSummaryInput(contact_id=contact_id),
+            request,
+            user={"tenant_id":str(tenant_id),"user_id":str(actor_id)},
+        )
+    assert exc.value.status_code==404
