@@ -110,10 +110,30 @@ def reconcile_once(session, environment_id=None):
     repaired = 0
     errors = 0
     for shard in range(TENANT_SHARDS):
-        tenants = list(session.execute(
-            "SELECT tenant_id FROM tenant_registry_by_shard WHERE shard=%s LIMIT %s",
-            (shard,TENANTS_PER_SHARD),
-        ))
+        tenant_state = session.execute(
+            "SELECT paging_state FROM customer360_reconciliation_shard_state_by_shard WHERE shard=%s",
+            (shard,),
+        ).one()
+        tenant_paging_state = getattr(tenant_state,"paging_state",None) if tenant_state else None
+        tenant_statement = SimpleStatement(
+            "SELECT tenant_id FROM tenant_registry_by_shard WHERE shard=%s",
+            fetch_size=TENANTS_PER_SHARD,
+        )
+        tenant_result = session.execute(
+            tenant_statement,(shard,),paging_state=tenant_paging_state
+        )
+        tenants = list(tenant_result.current_rows or [])
+        if tenant_result.paging_state:
+            session.execute(
+                "INSERT INTO customer360_reconciliation_shard_state_by_shard "
+                "(shard,paging_state,updated_at) VALUES (%s,%s,%s)",
+                (shard,tenant_result.paging_state,now),
+            )
+        else:
+            session.execute(
+                "DELETE FROM customer360_reconciliation_shard_state_by_shard WHERE shard=%s",
+                (shard,),
+            )
         for tenant in tenants:
             tenants_seen += 1
             for resource_type in RESOURCES:
