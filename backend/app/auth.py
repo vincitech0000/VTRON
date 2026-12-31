@@ -156,6 +156,17 @@ def _validate_refresh_origin(request: Request):
     if not origin or origin not in allowed:
         raise HTTPException(403, "Refresh requests must originate from an approved VYTRON frontend")
 
+
+def _remaining_session_ttl(expires_at, now=None):
+    now = now or datetime.now(timezone.utc)
+    if expires_at is None:
+        return 0
+    if expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=timezone.utc)
+    remaining = int((expires_at - now).total_seconds())
+    return max(0, min(REFRESH_TOKEN_SECONDS, remaining))
+
+
 def _issue(user, session=None, response: Response | None = None):
     now = int(time.time())
     jti = str(uuid4())
@@ -297,6 +308,7 @@ def login(body: Login, request: Request):
 
 @router.post("/auth/verify-otp")
 def verify_otp(body: OtpVerify, request: Request, response: Response):
+    _validate_refresh_origin(request)
     email=str(body.email).lower()
     try: cid=UUID(body.challenge_id)
     except ValueError: raise HTTPException(400,"Invalid challenge id")
@@ -319,18 +331,26 @@ def change_password(body: PasswordChange, request: Request, user=Depends(current
     s.execute("UPDATE users_by_tenant SET password_hash=%s WHERE tenant_id=%s AND user_id=%s",(_hash(body.new_password),tenant_id,user_id))
     now = datetime.now(timezone.utc)
     sessions = s.execute(
-        "SELECT token_hash FROM auth_refresh_sessions_by_user WHERE tenant_id=%s AND user_id=%s",
+        "SELECT created_at,token_hash,expires_at FROM auth_refresh_sessions_by_user WHERE tenant_id=%s AND user_id=%s",
         (tenant_id,user_id),
     )
     for item in sessions:
-        s.execute(
-            "UPDATE auth_refresh_sessions_by_token_hash SET revoked_at=%s WHERE token_hash=%s IF revoked_at=null",
-            (now,item.token_hash),
-        )
-        s.execute(
-            "UPDATE auth_refresh_sessions_by_user SET revoked_at=%s WHERE tenant_id=%s AND user_id=%s AND created_at=%s AND token_hash=%s",
-            (now,tenant_id,user_id,item.created_at,item.token_hash),
-        )
+        ttl = _remaining_session_ttl(item.expires_at,now)
+        if ttl:
+            s.execute(
+                "UPDATE auth_refresh_sessions_by_token_hash USING TTL %s SET revoked_at=%s WHERE token_hash=%s IF revoked_at=null",
+                (ttl,now,item.token_hash),
+            )
+            s.execute(
+                "UPDATE auth_refresh_sessions_by_user USING TTL %s SET revoked_at=%s WHERE tenant_id=%s AND user_id=%s AND created_at=%s AND token_hash=%s",
+                (ttl,now,tenant_id,user_id,item.created_at,item.token_hash),
+            )
+        else:
+            s.execute("DELETE FROM auth_refresh_sessions_by_token_hash WHERE token_hash=%s",(item.token_hash,))
+            s.execute(
+                "DELETE FROM auth_refresh_sessions_by_user WHERE tenant_id=%s AND user_id=%s AND created_at=%s AND token_hash=%s",
+                (tenant_id,user_id,item.created_at,item.token_hash),
+            )
     return {"status":"updated","refresh_sessions_revoked":True}
 
 
@@ -360,17 +380,20 @@ def refresh_session(request: Request, response: Response, body: RefreshRequest |
         expiry = expiry.replace(tzinfo=timezone.utc)
     if not expiry or expiry <= now:
         raise HTTPException(401, "Refresh token has expired")
+    ttl = _remaining_session_ttl(expiry,now)
+    if not ttl:
+        raise HTTPException(401, "Refresh token has expired")
     rotated = s.execute(
-        "UPDATE auth_refresh_sessions_by_token_hash SET revoked_at=%s "
+        "UPDATE auth_refresh_sessions_by_token_hash USING TTL %s SET revoked_at=%s "
         "WHERE token_hash=%s IF revoked_at=null",
-        (now, token_hash),
+        (ttl,now,token_hash),
     ).one()
     if not bool(getattr(rotated, "applied", False)):
         raise HTTPException(401, "Refresh token has already been rotated")
     s.execute(
-        "UPDATE auth_refresh_sessions_by_user SET revoked_at=%s "
+        "UPDATE auth_refresh_sessions_by_user USING TTL %s SET revoked_at=%s "
         "WHERE tenant_id=%s AND user_id=%s AND created_at=%s AND token_hash=%s",
-        (now,row.tenant_id,row.user_id,row.created_at,token_hash),
+        (ttl,now,row.tenant_id,row.user_id,row.created_at,token_hash),
     )
     member = s.execute(
         "SELECT email,role,status FROM users_by_tenant WHERE tenant_id=%s AND user_id=%s",
@@ -398,23 +421,31 @@ def logout_session(request: Request, response: Response, user=Depends(current_us
         )
     tenant_id, user_id = UUID(user["tenant_id"]), UUID(user["user_id"])
     sessions = s.execute(
-        "SELECT created_at,token_hash FROM auth_refresh_sessions_by_user WHERE tenant_id=%s AND user_id=%s",
+        "SELECT created_at,token_hash,expires_at FROM auth_refresh_sessions_by_user WHERE tenant_id=%s AND user_id=%s",
         (tenant_id,user_id),
     )
     revoked_count = 0
     for item in sessions:
-        result = s.execute(
-            "UPDATE auth_refresh_sessions_by_token_hash SET revoked_at=%s "
-            "WHERE token_hash=%s IF revoked_at=null",
-            (now,item.token_hash),
-        ).one()
-        if bool(getattr(result, "applied", False)):
-            revoked_count += 1
-        s.execute(
-            "UPDATE auth_refresh_sessions_by_user SET revoked_at=%s "
-            "WHERE tenant_id=%s AND user_id=%s AND created_at=%s AND token_hash=%s",
-            (now,tenant_id,user_id,item.created_at,item.token_hash),
-        )
+        ttl = _remaining_session_ttl(item.expires_at,now)
+        if ttl:
+            result = s.execute(
+                "UPDATE auth_refresh_sessions_by_token_hash USING TTL %s SET revoked_at=%s "
+                "WHERE token_hash=%s IF revoked_at=null",
+                (ttl,now,item.token_hash),
+            ).one()
+            if bool(getattr(result, "applied", False)):
+                revoked_count += 1
+            s.execute(
+                "UPDATE auth_refresh_sessions_by_user USING TTL %s SET revoked_at=%s "
+                "WHERE tenant_id=%s AND user_id=%s AND created_at=%s AND token_hash=%s",
+                (ttl,now,tenant_id,user_id,item.created_at,item.token_hash),
+            )
+        else:
+            s.execute("DELETE FROM auth_refresh_sessions_by_token_hash WHERE token_hash=%s",(item.token_hash,))
+            s.execute(
+                "DELETE FROM auth_refresh_sessions_by_user WHERE tenant_id=%s AND user_id=%s AND created_at=%s AND token_hash=%s",
+                (tenant_id,user_id,item.created_at,item.token_hash),
+            )
     response.delete_cookie(
         key="vytron_refresh",
         path="/v1/auth",
