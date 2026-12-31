@@ -114,9 +114,9 @@ def test_missing_consent_fails_closed():
 
 def test_template_must_be_tenant_owned_channel_matched_and_approved():
     tenant, template = uuid4(), uuid4()
-    session = Session([SimpleNamespace(channel="email", status="approved")])
+    session = Session([SimpleNamespace(channel="email", status="approved", subject="Approved subject", body="Approved body")])
     result = check_approved_template(
-        session, tenant, "email", {"template_id": str(template)}
+        session, tenant, "email", {"template_id": str(template), "subject":"Approved subject", "body":"Approved body"}
     )
     assert result.eligible is True
     assert result.template_id == template
