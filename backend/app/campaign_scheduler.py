@@ -6,6 +6,7 @@ idempotency reservations make duplicate scheduler attempts safe.
 """
 import logging
 import os
+import socket
 import time
 from datetime import datetime, timezone
 from types import SimpleNamespace
@@ -103,16 +104,30 @@ def main():
     cluster = create_cassandra_cluster()
     session = cluster.connect(os.getenv("CASSANDRA_KEYSPACE","vytron"))
     poll_seconds = min(max(int(os.getenv("VYTRON_CAMPAIGN_SCHEDULER_POLL_SECONDS","30")),5),300)
-    log.info("VYTRON campaign scheduler started (poll=%ss)",poll_seconds)
+    environment_id = os.getenv("VYTRON_ENVIRONMENT_ID","default")[:80]
+    worker_id = os.getenv("VYTRON_CAMPAIGN_SCHEDULER_WORKER_ID") or f"{socket.gethostname()}:{os.getpid()}"
+    log.info("VYTRON campaign scheduler started as %s (poll=%ss)",worker_id,poll_seconds)
     try:
         while True:
             started = time.monotonic()
+            now = datetime.now(timezone.utc)
+            error_code = None
+            counts = {"launched":0,"deferred":0,"removed":0}
             try:
-                result = process_due_campaigns_once(session)
-                if any(result.values()):
-                    log.info("Campaign scheduler cycle: %s",result)
+                counts = process_due_campaigns_once(session,now)
+                if any(counts.values()):
+                    log.info("Campaign scheduler cycle: %s",counts)
             except Exception:
+                error_code = "scheduler_cycle_error"
                 log.exception("Campaign scheduler cycle failed; due rows remain available")
+            heartbeat = datetime.now(timezone.utc)
+            session.execute(
+                "INSERT INTO campaign_scheduler_worker_heartbeat_by_environment "
+                "(environment_id,worker_id,last_seen_at,last_success_at,last_error_code,launched_count,deferred_count,removed_count) "
+                "VALUES (%s,%s,%s,%s,%s,%s,%s,%s)",
+                (environment_id,worker_id,heartbeat,None if error_code else heartbeat,
+                 error_code,counts["launched"],counts["deferred"],counts["removed"]),
+            )
             time.sleep(max(1,poll_seconds-(time.monotonic()-started)))
     finally:
         cluster.shutdown()
