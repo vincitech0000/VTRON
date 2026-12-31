@@ -1,0 +1,75 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vytron-campaign-sender-worker
+  namespace: vytron
+  labels:
+    app.kubernetes.io/name: vytron-campaign-sender-worker
+    app.kubernetes.io/part-of: vytron
+spec:
+  replicas: 0
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: vytron-campaign-sender-worker
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: vytron-campaign-sender-worker
+        app.kubernetes.io/part-of: vytron
+    spec:
+      serviceAccountName: vytron-app
+      automountServiceAccountToken: false
+      imagePullSecrets:
+        - name: vytron-registry
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: worker
+          image: ghcr.io/vincitech0000/vtron-api:REPLACE_WITH_RELEASE_TAG
+          imagePullPolicy: IfNotPresent
+          command: ["python","-m","app.campaign_sender_worker"]
+          envFrom:
+            - secretRef:
+                name: vytron-secrets
+          env:
+            - name: VYTRON_ENVIRONMENT
+              value: production
+            - name: VYTRON_CAMPAIGN_SENDER_ENABLED
+              value: "true"
+            - name: CASSANDRA_SSL_ENABLED
+              value: "true"
+            - name: CASSANDRA_SSL_CA_FILE
+              value: /etc/vytron/ca/cassandra-ca.pem
+            - name: CASSANDRA_CONSISTENCY_LEVEL
+              value: LOCAL_QUORUM
+            - name: KAFKA_SECURITY_PROTOCOL
+              value: SASL_SSL
+            - name: KAFKA_SSL_CA_FILE
+              value: /etc/vytron/ca/kafka-ca.pem
+          volumeMounts:
+            - name: trust-roots
+              mountPath: /etc/vytron/ca
+              readOnly: true
+          resources:
+            requests:
+              cpu: 100m
+              memory: 192Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+      volumes:
+        - name: trust-roots
+          secret:
+            secretName: vytron-ca-bundle
+            defaultMode: 0440
