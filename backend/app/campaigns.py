@@ -59,7 +59,7 @@ class CampaignCreate(BaseModel):
 class CampaignSendWindowInput(BaseModel):
     enabled: bool = False
     timezone: str = Field(default="Asia/Kolkata", min_length=1, max_length=80)
-    start_time: str = Field(default="09:00", pattern=r"^([01]\\d|2[0-3]):[0-5]\\d$")
+    start_time: str = Field(default="09:00", pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
     end_time: str = Field(default="17:00", pattern=r"^([01]\\d|2[0-3]):[0-5]\\d$")
     weekdays: list[int] = Field(default_factory=lambda: [1,2,3,4,5], min_length=1, max_length=7)
 
@@ -281,7 +281,7 @@ def update_campaign_send_window(body:CampaignSendWindowInput,request:Request,use
         raise HTTPException(422,"Use a valid IANA timezone and HH:MM send window times") from exc
     weekdays=sorted(set(body.weekdays))
     if any(type(day) is not int or day not in range(7) for day in weekdays):
-        raise HTTPException(422,"Weekdays must use 0=Sunday? No: use 0=Monday through 6=Sunday")
+        raise HTTPException(422,"Weekdays must use 0=Monday through 6=Sunday")
     if not weekdays or start>=end:
         raise HTTPException(422,"Choose at least one weekday and an end time later than the start time")
     now=datetime.now(timezone.utc)
