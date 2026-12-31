@@ -127,3 +127,26 @@ def test_knowledge_update_and_delete_require_tenant_owned_existing_document():
 def test_knowledge_search_rejects_invalid_request_length():
     with pytest.raises(Exception):
         KnowledgeSearchInput(query="x")
+
+
+
+def test_knowledge_search_does_not_cross_tenant_partition():
+    tenant_id = uuid4()
+    session = KnowledgeSession([])
+    results = search_knowledge_documents(session, tenant_id, "refund", 3)
+    assert results == []
+    assert session.calls[0][1][0] == tenant_id
+
+
+def test_knowledge_manager_rejects_missing_or_other_tenant_document():
+    tenant_id, actor_id, document_id = uuid4(), uuid4(), uuid4()
+    session = KnowledgeSession(existing=False)
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(cassandra_session=session)))
+    with pytest.raises(HTTPException) as exc:
+        update_knowledge_document(
+            str(document_id),
+            KnowledgeDocumentInput(title="Policy", body="This is a sufficiently long policy replacement body."),
+            request,
+            user={"tenant_id": str(tenant_id), "user_id": str(actor_id), "role": "owner"},
+        )
+    assert exc.value.status_code == 404
