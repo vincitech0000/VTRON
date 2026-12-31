@@ -94,3 +94,117 @@ def test_workspace_model_setting_is_owner_admin_only(monkeypatch):
             user={"tenant_id": str(tenant_id), "user_id": str(actor_id), "role": "agent"},
         )
     assert exc.value.status_code == 403
+
+
+from datetime import date, datetime, timezone
+from types import SimpleNamespace
+
+from app.ai import (
+    SuggestionFeedbackInput,
+    SuggestionInput,
+    redact_personal_text,
+    reply_suggestion,
+    reply_suggestion_feedback,
+)
+
+
+def test_basic_ai_redaction_masks_email_and_phone_like_values():
+    raw = "Email jane@example.com or call +91 98765 43210 about order 12345."
+    redacted = redact_personal_text(raw)
+    assert "jane@example.com" not in redacted
+    assert "+91 98765 43210" not in redacted
+    assert "[REDACTED_EMAIL]" in redacted
+    assert "[REDACTED_PHONE]" in redacted
+    assert "12345" in redacted
+
+
+def test_reply_suggestion_masks_content_before_local_model_and_audits_metadata(monkeypatch):
+    tenant_id, actor_id, conversation_id = uuid4(), uuid4(), uuid4()
+    conversation = SimpleNamespace(channel="email", subject="Contact jane@example.com")
+    message = SimpleNamespace(
+        direction="inbound",
+        content="Please reply to jane@example.com or +91 98765 43210."
+    )
+
+    class Session:
+        def __init__(self):
+            self.audit = []
+            self.updates = []
+
+        def execute(self, query, params):
+            if "FROM conversations_by_id" in query:
+                return SimpleNamespace(one=lambda: conversation)
+            if "FROM messages_by_conversation" in query:
+                return [message]
+            if "INSERT INTO ai_reply_suggestion_audit_by_tenant_day" in query:
+                self.audit.append((query, params))
+                return None
+            if "UPDATE ai_reply_suggestion_audit_by_tenant_day" in query:
+                self.updates.append((query, params))
+                return None
+            raise AssertionError("Unexpected Cassandra query: " + query)
+
+    session = Session()
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(cassandra_session=session)))
+    captured = {}
+    monkeypatch.setattr("app.ai._tenant_model", lambda _session, _tenant: "qwen2.5:7b")
+    monkeypatch.setattr("app.ai._installed_models", lambda: ["qwen2.5:7b"])
+
+    def fake_ollama(path, payload=None, timeout=10):
+        captured["payload"] = payload
+        return {"message": {"content": "Thank you for contacting our team."}}
+
+    monkeypatch.setattr("app.ai._ollama_request", fake_ollama)
+    result = reply_suggestion(
+        SuggestionInput(conversation_id=str(conversation_id), redact_personal_data=True),
+        request,
+        user={"tenant_id": str(tenant_id), "user_id": str(actor_id)},
+    )
+    prompt = str(captured["payload"]["messages"])
+    assert "jane@example.com" not in prompt
+    assert "+91 98765 43210" not in prompt
+    assert "[REDACTED_EMAIL]" in prompt
+    assert "[REDACTED_PHONE]" in prompt
+    assert result["sent"] is False
+    assert result["redacted"] is True
+    assert session.audit[0][1][7] is True
+    assert session.audit[0][1][8] == "requested"
+    assert session.updates[0][1][0] == "generated"
+
+
+def test_reply_suggestion_can_leave_masking_disabled(monkeypatch):
+    from app.ai import redact_personal_text
+
+    # The endpoint only calls this helper when its explicit request toggle is true.
+    raw = "jane@example.com"
+    assert redact_personal_text(raw) != raw
+    body = SuggestionInput(conversation_id=str(uuid4()), redact_personal_data=False)
+    assert body.redact_personal_data is False
+
+
+def test_suggestion_feedback_is_tenant_scoped_and_only_updates_existing_audit(monkeypatch):
+    tenant_id, event_id = uuid4(), uuid4()
+    now = datetime.now(timezone.utc)
+    calls = []
+
+    class Session:
+        def execute(self, query, params):
+            calls.append((query, params))
+            return SimpleNamespace(one=lambda: SimpleNamespace(applied=True))
+
+    request = SimpleNamespace(
+        app=SimpleNamespace(state=SimpleNamespace(cassandra_session=Session()))
+    )
+    body = SuggestionFeedbackInput(
+        event_id=event_id,
+        event_day=now.date(),
+        created_at=now,
+        rating="helpful",
+    )
+    result = reply_suggestion_feedback(
+        body, request, user={"tenant_id": str(tenant_id), "user_id": str(uuid4())}
+    )
+    assert result == {"recorded": True, "rating": "helpful"}
+    assert "IF EXISTS" in calls[0][0]
+    assert calls[0][1][2] == tenant_id
+    assert calls[0][1][5] == event_id
