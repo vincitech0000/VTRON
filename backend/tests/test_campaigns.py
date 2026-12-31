@@ -170,3 +170,111 @@ def test_delivery_replay_cannot_access_campaign_outside_tenant():
             {"tenant_id": str(uuid4()), "user_id": str(uuid4())},
         )
     assert exc.value.status_code == 404
+
+
+def _launch_session(campaign,contacts):
+    class LaunchSession:
+        def __init__(self):
+            self.calls=[]
+        def execute(self,query,params):
+            self.calls.append((str(query),params))
+            if "FROM campaigns_by_tenant" in str(query) and "SELECT" in str(query):
+                return Result(campaign)
+            if "FROM contacts_by_tenant" in str(query):
+                return Result(contacts.get(params[1]))
+            if "UPDATE campaigns_by_tenant" in str(query):
+                return Result(SimpleNamespace(applied=True))
+            raise AssertionError("Unexpected launch query: "+str(query))
+    return LaunchSession()
+
+
+def test_launch_queues_only_approved_consented_resend_email(monkeypatch):
+    from app import campaigns
+    from app.campaign_dispatch import DispatchReservation, DispatchEligibility
+    tid,cid,contact_id,template_id=uuid4(),uuid4(),uuid4(),uuid4()
+    campaign=SimpleNamespace(
+        name="Launch",channel="email",status="draft",scheduled_at=None,
+        audience_json=json.dumps({"contact_ids":[str(contact_id),str(contact_id)]}),
+        content_json=json.dumps({"template_id":str(template_id),"subject":"Hello","body":"Welcome"}),
+    )
+    contact=SimpleNamespace(contact_id=contact_id,full_name="A",email="a@example.test",phone=None)
+    session=_launch_session(campaign,{contact_id:contact})
+    request=SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(cassandra_session=session)))
+    queued=[]
+    monkeypatch.setattr(campaigns,"load_tenant_provider_config",
+                        lambda *args:{"provider":"resend","enabled":True,"credential_ref":f"env://{tid}/RESEND"})
+    monkeypatch.setattr(campaigns,"create_tenant_resend_email_adapter",
+                        lambda *args:SimpleNamespace(supports_idempotency=True,webhook_secret="whsec_test"))
+    monkeypatch.setattr(campaigns,"check_approved_template",
+                        lambda *args:DispatchEligibility(True,template_id=template_id))
+    monkeypatch.setattr(campaigns,"check_recipient_consent",
+                        lambda *args:DispatchEligibility(True))
+    monkeypatch.setattr(campaigns,"reserve_dispatch",
+                        lambda *args:queued.append(args) or DispatchReservation(uuid4(),uuid4(),"key",True))
+    monkeypatch.setattr(campaigns,"record_analytics_event",lambda *args:None)
+    result=campaigns.launch_campaign(
+        str(cid),request,{"tenant_id":str(tid),"user_id":str(uuid4())}
+    )
+    assert result["status"]=="sending"
+    assert result["provider"]=="resend"
+    assert result["audience_count"]==1
+    assert result["queued_count"]==1
+    assert len(queued)==1
+    assert queued[0][1:5]==(tid,cid,contact_id,"email")
+    assert any("UPDATE campaigns_by_tenant" in query for query,_ in session.calls)
+
+
+def test_launch_blocks_whatsapp_until_provider_idempotency_adapter_exists(monkeypatch):
+    from app import campaigns
+    tid,cid=uuid4(),uuid4()
+    campaign=SimpleNamespace(
+        channel="whatsapp",status="draft",scheduled_at=None,
+        audience_json="{}",content_json="{}",
+    )
+    session=_launch_session(campaign,{})
+    request=SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(cassandra_session=session)))
+    with pytest.raises(HTTPException) as exc:
+        campaigns.launch_campaign(str(cid),request,{"tenant_id":str(tid)})
+    assert exc.value.status_code==503
+    assert "WhatsApp, Telegram and SMS remain blocked" in exc.value.detail
+    assert not any("UPDATE campaigns_by_tenant" in query for query,_ in session.calls)
+
+
+def test_launch_rejects_resend_without_verified_webhook_secret(monkeypatch):
+    from app import campaigns
+    from app.campaign_dispatch import DispatchEligibility
+    tid,cid,contact_id,template_id=uuid4(),uuid4(),uuid4(),uuid4()
+    campaign=SimpleNamespace(
+        channel="email",status="draft",scheduled_at=None,
+        audience_json=json.dumps({"contact_ids":[str(contact_id)]}),
+        content_json=json.dumps({"template_id":str(template_id),"subject":"Hello","body":"Welcome"}),
+    )
+    contact=SimpleNamespace(contact_id=contact_id,email="a@example.test")
+    session=_launch_session(campaign,{contact_id:contact})
+    request=SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(cassandra_session=session)))
+    monkeypatch.setattr(campaigns,"load_tenant_provider_config",
+                        lambda *args:{"provider":"resend","enabled":True,"credential_ref":f"env://{tid}/RESEND"})
+    monkeypatch.setattr(campaigns,"create_tenant_resend_email_adapter",
+                        lambda *args:SimpleNamespace(supports_idempotency=True,webhook_secret=""))
+    monkeypatch.setattr(campaigns,"check_approved_template",
+                        lambda *args:DispatchEligibility(True,template_id=template_id))
+    with pytest.raises(HTTPException) as exc:
+        campaigns.launch_campaign(str(cid),request,{"tenant_id":str(tid)})
+    assert exc.value.status_code==503
+    assert "webhook signing secret" in exc.value.detail
+    assert not any("UPDATE campaigns_by_tenant" in query for query,_ in session.calls)
+
+
+def test_launch_rejects_future_scheduled_campaign(monkeypatch):
+    from app import campaigns
+    tid,cid=uuid4(),uuid4()
+    campaign=SimpleNamespace(
+        channel="email",status="scheduled",scheduled_at=datetime.now(timezone.utc)+timedelta(hours=1),
+        audience_json="{}",content_json="{}",
+    )
+    session=_launch_session(campaign,{})
+    request=SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(cassandra_session=session)))
+    with pytest.raises(HTTPException) as exc:
+        campaigns.launch_campaign(str(cid),request,{"tenant_id":str(tid)})
+    assert exc.value.status_code==409
+    assert "future time" in exc.value.detail
