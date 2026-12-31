@@ -2,7 +2,7 @@ import base64, hashlib, hmac, json, os, secrets, smtplib, ssl, time
 from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 from uuid import uuid4, UUID
-from fastapi import APIRouter, Depends, Header, HTTPException, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
 from pydantic import BaseModel, EmailStr, Field
 
 router = APIRouter()
@@ -141,7 +141,22 @@ def _check(password, stored):
         salt=base64.urlsafe_b64decode(salt+"="*((4-len(salt)%4)%4))
         return hmac.compare_digest(_hash(password,salt).split(":")[1],expected)
     except Exception: return False
-def _issue(user, session=None):
+
+
+def _validate_refresh_origin(request: Request):
+    origin = (request.headers.get("origin") or "").rstrip("/")
+    allowed = {
+        value.strip().rstrip("/")
+        for value in os.getenv(
+            "VYTRON_CORS_ORIGINS",
+            "http://localhost:3000,http://127.0.0.1:3000",
+        ).split(",")
+        if value.strip()
+    }
+    if not origin or origin not in allowed:
+        raise HTTPException(403, "Refresh requests must originate from an approved VYTRON frontend")
+
+def _issue(user, session=None, response: Response | None = None):
     now = int(time.time())
     jti = str(uuid4())
     result = {
@@ -173,7 +188,18 @@ def _issue(user, session=None):
             "VALUES (%s,%s,%s,%s,%s,%s) USING TTL %s",
             (tenant_id,user_id,created,token_hash,expires_at,None,REFRESH_TOKEN_SECONDS),
         )
-        result["refresh_token"] = refresh_token
+        if response is not None:
+            response.set_cookie(
+                key="vytron_refresh",
+                value=refresh_token,
+                max_age=REFRESH_TOKEN_SECONDS,
+                httponly=True,
+                secure=os.getenv("VYTRON_MAIL_COOKIE_SECURE", "false").lower() in {"1", "true", "yes"},
+                samesite="strict",
+                path="/v1/auth",
+            )
+        else:
+            result["refresh_token"] = refresh_token
     return result
 def _send_otp(email, code):
     host=os.getenv("SMTP_HOST", "").strip()
@@ -268,7 +294,7 @@ def login(body: Login, request: Request):
     return {"challenge_id":str(challenge_id),"expires_in":600,"message":"Verification code sent"}
 
 @router.post("/auth/verify-otp")
-def verify_otp(body: OtpVerify, request: Request):
+def verify_otp(body: OtpVerify, request: Request, response: Response):
     email=str(body.email).lower()
     try: cid=UUID(body.challenge_id)
     except ValueError: raise HTTPException(400,"Invalid challenge id")
@@ -278,7 +304,7 @@ def verify_otp(body: OtpVerify, request: Request):
     if not _check(body.code,row.code_hash): raise HTTPException(401,"Incorrect OTP")
     s.execute("UPDATE otp_challenges_by_email SET consumed=true WHERE email=%s AND challenge_id=%s",(email,cid))
     user=s.execute("SELECT role FROM users_by_tenant WHERE tenant_id=%s AND user_id=%s",(row.tenant_id,row.user_id)).one()
-    return _issue({"tenant_id":row.tenant_id,"user_id":row.user_id,"email":email,"role":user.role}, s)
+    return _issue({"tenant_id":row.tenant_id,"user_id":row.user_id,"email":email,"role":user.role}, s, response)
 
 @router.get("/auth/me")
 def me(user=Depends(current_user)): return user
@@ -312,10 +338,14 @@ class RefreshRequest(BaseModel):
 
 
 @router.post("/auth/refresh")
-def refresh_session(body: RefreshRequest, request: Request):
+def refresh_session(request: Request, response: Response, body: RefreshRequest | None = None):
     """Rotate a one-time opaque refresh token and issue a new short-lived access token."""
+    _validate_refresh_origin(request)
     s = db(request)
-    token_hash = hashlib.sha256(body.refresh_token.encode("utf-8")).hexdigest()
+    raw_refresh_token = request.cookies.get("vytron_refresh") or (body.refresh_token if body else "")
+    if not raw_refresh_token:
+        raise HTTPException(401, "Refresh token is required")
+    token_hash = hashlib.sha256(raw_refresh_token.encode("utf-8")).hexdigest()
     row = s.execute(
         "SELECT tenant_id,user_id,created_at,expires_at,revoked_at FROM auth_refresh_sessions_by_token_hash "
         "WHERE token_hash=%s", (token_hash,),
@@ -335,7 +365,7 @@ def refresh_session(body: RefreshRequest, request: Request):
     ).one()
     if not bool(getattr(rotated, "applied", False)):
         raise HTTPException(401, "Refresh token has already been rotated")
-    session_owner = s.execute(
+    s.execute(
         "UPDATE auth_refresh_sessions_by_user SET revoked_at=%s "
         "WHERE tenant_id=%s AND user_id=%s AND created_at=%s AND token_hash=%s",
         (now,row.tenant_id,row.user_id,row.created_at,token_hash),
@@ -349,12 +379,13 @@ def refresh_session(body: RefreshRequest, request: Request):
     return _issue({
         "tenant_id": row.tenant_id, "user_id": row.user_id,
         "email": member.email, "role": member.role,
-    }, s)
+    }, s, response)
 
 
 @router.post("/auth/logout")
-def logout_session(request: Request, user=Depends(current_user), body: RefreshRequest | None = None):
+def logout_session(request: Request, response: Response, user=Depends(current_user)):
     """Revoke the current access token and optionally the supplied refresh token."""
+    _validate_refresh_origin(request)
     s = db(request)
     now = datetime.now(timezone.utc)
     if user.get("jti"):
@@ -382,4 +413,11 @@ def logout_session(request: Request, user=Depends(current_user), body: RefreshRe
             "WHERE tenant_id=%s AND user_id=%s AND created_at=%s AND token_hash=%s",
             (now,tenant_id,user_id,item.created_at,item.token_hash),
         )
+    response.delete_cookie(
+        key="vytron_refresh",
+        path="/v1/auth",
+        secure=os.getenv("VYTRON_MAIL_COOKIE_SECURE", "false").lower() in {"1", "true", "yes"},
+        httponly=True,
+        samesite="strict",
+    )
     return {"revoked": True, "refresh_sessions_revoked": revoked_count}
