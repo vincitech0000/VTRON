@@ -212,6 +212,24 @@ services:
       schema-init:
         condition: service_completed_successfully
 
+  campaign-scheduler-worker:
+    build:
+      context: ./backend
+    container_name: vytron-campaign-scheduler-worker
+    restart: unless-stopped
+    command: ["python", "-m", "app.campaign_scheduler"]
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      CASSANDRA_HOSTS: cassandra
+      CASSANDRA_PORT: 9042
+      CASSANDRA_KEYSPACE: vytron
+      VYTRON_CAMPAIGN_SCHEDULER_POLL_SECONDS: ${VYTRON_CAMPAIGN_SCHEDULER_POLL_SECONDS:-30}
+    depends_on:
+      schema-init:
+        condition: service_completed_successfully
+
   campaign-delivery-worker:
     build:
       context: ./backend
