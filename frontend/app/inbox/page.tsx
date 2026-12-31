@@ -29,9 +29,65 @@ export default function InboxPage() {
   const [assignee,setAssignee] = useState("");
   const [suggestion,setSuggestion] = useState("");
   const [suggesting,setSuggesting] = useState(false);
+  const [aiModels,setAiModels] = useState<string[]>([]);
+  const [aiModel,setAiModel] = useState("");
+  const [aiCanManage,setAiCanManage] = useState(false);
+  const [savingAiModel,setSavingAiModel] = useState(false);
+  const [aiStatus,setAiStatus] = useState("Checking local Ollama…");
   const [syncingEmail,setSyncingEmail] = useState(false);
   const token = useCallback(() => typeof window !== "undefined" ? localStorage.getItem("vytron_token") : null, []);
   const headers = useCallback(() => ({ "Content-Type":"application/json", ...(token() ? { Authorization:"Bearer "+token() } : {}) }),[token]);
+
+
+  useEffect(() => {
+    let active = true;
+    if (!token()) return () => { active = false; };
+    const loadAiConfig = async () => {
+      try {
+        const [modelsResponse, settingsResponse, healthResponse] = await Promise.all([
+          apiFetch(API+"/v1/ai/models",{headers:headers(),cache:"no-store"}),
+          apiFetch(API+"/v1/ai/settings",{headers:headers(),cache:"no-store"}),
+          apiFetch(API+"/v1/ai/health",{headers:headers(),cache:"no-store"}),
+        ]);
+        if (!modelsResponse.ok || !settingsResponse.ok) {
+          throw new Error("Local AI settings are unavailable.");
+        }
+        const [modelsData, settingsData, healthData] = await Promise.all([
+          modelsResponse.json(), settingsResponse.json(),
+          healthResponse.ok ? healthResponse.json() : Promise.resolve({status:"unavailable"}),
+        ]);
+        if (!active) return;
+        const names = (modelsData.items||[]).map((item:{name:string})=>item.name).filter(Boolean);
+        setAiModels(names);
+        setAiModel(settingsData.model||"");
+        setAiCanManage(Boolean(settingsData.can_manage));
+        setAiStatus(healthData.status==="ready"
+          ? (healthData.model_available ? "Local Ollama ready" : "Selected model is not installed")
+          : "Local Ollama unavailable");
+      } catch {
+        if (active) setAiStatus("Local AI settings unavailable");
+      }
+    };
+    void loadAiConfig();
+    return () => { active = false; };
+  },[headers,token]);
+
+  const saveAiModel = async (model:string) => {
+    if (!model || !aiCanManage) return;
+    setSavingAiModel(true);
+    try {
+      const r=await apiFetch(API+"/v1/ai/settings",{
+        method:"PUT",headers:headers(),body:JSON.stringify({model})
+      });
+      const data=await r.json();
+      if(!r.ok) throw new Error(data.detail||"Could not save the local AI model.");
+      setAiModel(data.model);
+      setAiStatus("Local model saved for this workspace");
+      setNotice("Workspace AI model updated.");
+    } catch(e) {
+      setNotice(e instanceof Error?e.message:"Could not save the local AI model.");
+    } finally { setSavingAiModel(false); }
+  };
 
   const load = useCallback(async (keepId?:string) => {
     setLoading(true); setNotice("");
@@ -123,7 +179,7 @@ export default function InboxPage() {
       <section className="vy-thread-panel">
         {selected ? <>
           <div className="vy-thread-head"><div className="vy-customer-avatar"><UserRound size={19}/></div><div className="vy-thread-customer"><b>{selected.subject || selected.external_contact_id || "Customer conversation"}</b><small>{channelName[selected.channel]||selected.channel} · {selected.contact_id ? <a href={"/app/contacts/"+selected.contact_id} className="vy-customer-link">Open Customer 360 ↗</a> : "Contact not linked"}</small></div><label className="vy-status-select">Status<select value={selected.status} onChange={e=>void update({status:e.target.value})}><option value="open">Open</option><option value="pending">Pending</option><option value="resolved">Resolved</option><option value="closed">Closed</option></select></label></div>
-          <div className="vy-thread-toolbar"><span><ShieldCheck size={14}/> Team workspace</span><label className="vy-contact-picker">Contact<select value={selected.contact_id||""} onChange={e=>void update({contact_id:e.target.value||null})}><option value="">Not linked</option>{contacts.map(contact=><option key={contact.contact_id} value={contact.contact_id}>{contact.full_name||contact.email||contact.contact_id}</option>)}</select></label><button className="vy-ai-suggest" onClick={()=>void suggestReply()} disabled={suggesting}>{suggesting?<Loader2 className="spin" size={14}/>:<MessageSquare size={14}/>} {suggesting?"Generating…":"Suggest AI reply"}</button><label>Priority<select value={selected.priority} onChange={e=>void update({priority:e.target.value})}><option value="low">Low</option><option value="normal">Normal</option><option value="high">High</option><option value="urgent">Urgent</option></select></label><label className="vy-assignee">Assignee ID<input value={assignee} onChange={e=>setAssignee(e.target.value)} placeholder="Workspace member UUID"/><button onClick={()=>void update({assignee_id:assignee || null})}>Assign</button></label></div>
+          <div className="vy-thread-toolbar"><span><ShieldCheck size={14}/> Team workspace</span><label className="vy-contact-picker">Contact<select value={selected.contact_id||""} onChange={e=>void update({contact_id:e.target.value||null})}><option value="">Not linked</option>{contacts.map(contact=><option key={contact.contact_id} value={contact.contact_id}>{contact.full_name||contact.email||contact.contact_id}</option>)}</select></label><label className="vy-ai-model-picker" title={aiStatus}>Local model<select value={aiModel} onChange={e=>void saveAiModel(e.target.value)} disabled={!aiCanManage||savingAiModel||aiModels.length===0}><option value="">{aiModels.length===0?"No local models found":"Select model"}</option>{aiModels.map(name=><option key={name} value={name}>{name}</option>)}</select><small>{aiStatus}</small></label><button className="vy-ai-suggest" onClick={()=>void suggestReply()} disabled={suggesting||!aiModel||!aiModels.includes(aiModel)}>{suggesting?<Loader2 className="spin" size={14}/>:<MessageSquare size={14}/>} {suggesting?"Generating…":"Suggest AI reply"}</button><label>Priority<select value={selected.priority} onChange={e=>void update({priority:e.target.value})}><option value="low">Low</option><option value="normal">Normal</option><option value="high">High</option><option value="urgent">Urgent</option></select></label><label className="vy-assignee">Assignee ID<input value={assignee} onChange={e=>setAssignee(e.target.value)} placeholder="Workspace member UUID"/><button onClick={()=>void update({assignee_id:assignee || null})}>Assign</button></label></div>
           <div className="vy-messages">
             {messages.length===0 ? <div className="vy-empty"><MessageSquare size={22}/>No messages in this conversation.</div> : messages.map(m=><article key={m.message_id} className={"vy-message "+m.direction}><div className="vy-message-kind">{m.direction==="internal"?"Internal team note":m.direction==="inbound"?(selected.channel==="email"?"Email received":"Customer"):(selected.channel==="email"?"Sent email":"Outbound record")}</div><p>{m.content}</p><time>{stamp(m.created_at)}{m.direction==="outbound" && m.delivery_status==="not_dispatched" ? " · Not sent (provider not connected)" : ""}</time></article>)}
           </div>
