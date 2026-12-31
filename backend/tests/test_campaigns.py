@@ -206,7 +206,7 @@ def test_launch_queues_only_approved_consented_resend_email(monkeypatch):
     monkeypatch.setattr(campaigns,"create_tenant_resend_email_adapter",
                         lambda *args:SimpleNamespace(supports_idempotency=True,webhook_secret="whsec_test"))
     monkeypatch.setattr(campaigns,"check_approved_template",
-                        lambda *args:DispatchEligibility(True,template_id=template_id))
+                        lambda *args:DispatchEligibility(True,template_id=template_id,subject="Hello",body="Welcome"))
     monkeypatch.setattr(campaigns,"check_recipient_consent",
                         lambda *args:DispatchEligibility(True))
     monkeypatch.setattr(campaigns,"reserve_dispatch",
