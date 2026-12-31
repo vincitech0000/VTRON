@@ -527,3 +527,9 @@ CREATE TABLE IF NOT EXISTS vytron.team_invitations_by_tenant (
   status text, expires_at timestamp, created_by uuid,
   PRIMARY KEY ((tenant_id), created_at, token_hash)
 ) WITH CLUSTERING ORDER BY (created_at DESC, token_hash ASC);
+
+CREATE TABLE IF NOT EXISTS vytron.auth_refresh_sessions_by_user (
+  tenant_id uuid, user_id uuid, created_at timestamp, token_hash text,
+  expires_at timestamp, revoked_at timestamp,
+  PRIMARY KEY ((tenant_id,user_id), created_at, token_hash)
+) WITH CLUSTERING ORDER BY (created_at DESC, token_hash ASC);
