@@ -42,3 +42,14 @@ Take a verified backup and validate on staging before production. Run the worker
 The analytics API includes CSV exports for overview, alert logs, alert audit and report runs, XLSX alert-management export, and PDF aggregate reports. Owner-only report download history and tenant-configurable report retention are supported. The scheduled analytics report worker removes expired artifacts from local archive storage or MinIO and expires the associated download metadata.
 
 Report delivery via SMTP and MinIO archival still require live service configuration and acceptance testing. Export generation in CI does not verify external SMTP delivery or object-store durability.
+
+
+## Agent workload
+
+`GET /v1/analytics/agent-workload?days=30` groups recorded, actor-attributed CRM actions by actor UUID over a 1–30 day UTC window. The initial metric set is outbound messages, deals created and tasks created. Inbound customer messages are excluded; events without an actor are returned separately as unattributed. The endpoint has a hard 20,000-event scan budget and returns HTTP 413 when the request exceeds that budget. This is an operational activity count, not a productivity or quality score. It does not infer user names for deleted/deactivated accounts or actions that occurred before instrumentation.
+
+## Revenue and pipeline snapshot
+
+`GET /v1/analytics/revenue` reads the tenant's current CRM deals and groups won, open and lost opportunity values by currency. It never converts currencies or adds values across currencies. A deal is categorized using the normalized status/stage text; values whose decimal representation is invalid are counted separately and treated as zero for aggregation. The endpoint is bounded to 10,000 deal rows and returns HTTP 413 if the requested bound is exceeded.
+
+This is a CRM opportunity-value snapshot, not recognized accounting revenue, invoices issued, payments received or cash collected. The exact monetary semantics depend on how the workspace records deal values and statuses.
