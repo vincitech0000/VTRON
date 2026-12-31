@@ -30,7 +30,7 @@ class FakeSession:
 def test_scheduler_launches_due_email_campaign_and_removes_schedule(monkeypatch):
     tenant,campaign_id=uuid4(),uuid4()
     now=datetime.now(timezone.utc)
-    row=SimpleNamespace(shard=campaign_id.int%16,scheduled_at=now-timedelta(minutes=1),
+    row=SimpleNamespace(shard=0,scheduled_at=now-timedelta(minutes=1),
                         campaign_id=campaign_id,tenant_id=tenant)
     session=FakeSession({row.shard:[row]},SimpleNamespace(status="scheduled",scheduled_at=row.scheduled_at))
     launched=[]
@@ -47,7 +47,7 @@ def test_scheduler_launches_due_email_campaign_and_removes_schedule(monkeypatch)
 def test_scheduler_retains_schedule_when_provider_not_ready(monkeypatch):
     tenant,campaign_id=uuid4(),uuid4()
     now=datetime.now(timezone.utc)
-    row=SimpleNamespace(shard=campaign_id.int%16,scheduled_at=now-timedelta(minutes=1),
+    row=SimpleNamespace(shard=0,scheduled_at=now-timedelta(minutes=1),
                         campaign_id=campaign_id,tenant_id=tenant)
     session=FakeSession({row.shard:[row]},SimpleNamespace(status="scheduled",scheduled_at=row.scheduled_at))
     monkeypatch.setattr(campaign_scheduler,"SHARDS",1)
@@ -64,7 +64,7 @@ def test_scheduler_retains_schedule_when_provider_not_ready(monkeypatch):
 def test_scheduler_removes_paused_campaign_schedule(monkeypatch):
     tenant,campaign_id=uuid4(),uuid4()
     now=datetime.now(timezone.utc)
-    row=SimpleNamespace(shard=campaign_id.int%16,scheduled_at=now-timedelta(minutes=1),
+    row=SimpleNamespace(shard=0,scheduled_at=now-timedelta(minutes=1),
                         campaign_id=campaign_id,tenant_id=tenant)
     session=FakeSession({row.shard:[row]},SimpleNamespace(status="paused",scheduled_at=row.scheduled_at))
     monkeypatch.setattr(campaign_scheduler,"SHARDS",1)
