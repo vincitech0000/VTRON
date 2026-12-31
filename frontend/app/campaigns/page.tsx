@@ -33,6 +33,13 @@ export default function CampaignsPage(){
  const [operationsOffset,setOperationsOffset]=useState(0);
  const [operationsState,setOperationsState]=useState("all");
  const [scheduleAt,setScheduleAt]=useState("");
+ const [sendWindowEnabled,setSendWindowEnabled]=useState(false);
+ const [sendWindowTimezone,setSendWindowTimezone]=useState("Asia/Kolkata");
+ const [sendWindowStart,setSendWindowStart]=useState("09:00");
+ const [sendWindowEnd,setSendWindowEnd]=useState("17:00");
+ const [sendWindowWeekdays,setSendWindowWeekdays]=useState<number[]>([1,2,3,4,5]);
+ const [sendWindowNotice,setSendWindowNotice]=useState("");
+ const [sendWindowLoaded,setSendWindowLoaded]=useState(false);
  const [notice,setNotice]=useState("");
  const [busy,setBusy]=useState(false);
  const headers=useCallback(()=>({"Content-Type":"application/json",...(token?{Authorization:"Bearer "+token}:{})}),[token]);
@@ -40,6 +47,38 @@ export default function CampaignsPage(){
  const load=useCallback(async()=>{const [d,s,t]=await Promise.all([call("/v1/campaigns?limit=100"),call("/v1/segments?limit=100"),call("/v1/templates?limit=200")]);setItems(d.items||[]);setSegments(s.items||[]);setTemplates(t.items||[]);},[call]);
  useEffect(()=>{setToken(localStorage.getItem("vytron_token")||"");},[]);
  useEffect(()=>{if(token)load().catch(e=>setNotice(e.message));},[token,load]);
+ useEffect(()=>{
+  if(!token)return;
+  let active=true;
+  call("/v1/campaign-send-window").then((data)=>{
+   if(!active)return;
+   setSendWindowEnabled(Boolean(data.enabled));
+   setSendWindowTimezone(data.timezone||"Asia/Kolkata");
+   setSendWindowStart(data.start_time||"09:00");
+   setSendWindowEnd(data.end_time||"17:00");
+   setSendWindowWeekdays(Array.isArray(data.weekdays)?data.weekdays:[1,2,3,4,5]);
+   setSendWindowLoaded(true);
+  }).catch((e)=>{
+   if(active)setSendWindowNotice(e instanceof Error?e.message:"Send-window settings require owner/admin access.");
+  });
+  return ()=>{active=false;};
+ },[token,call]);
+ async function saveSendWindow(e:React.FormEvent){
+  e.preventDefault();setBusy(true);setSendWindowNotice("");
+  try{
+   const data=await call("/v1/campaign-send-window",{method:"PUT",body:JSON.stringify({
+    enabled:sendWindowEnabled,timezone:sendWindowTimezone,start_time:sendWindowStart,
+    end_time:sendWindowEnd,weekdays:sendWindowWeekdays
+   })});
+   setSendWindowEnabled(Boolean(data.enabled));setSendWindowTimezone(data.timezone);
+   setSendWindowStart(data.start_time);setSendWindowEnd(data.end_time);
+   setSendWindowWeekdays(data.weekdays||[]);setSendWindowNotice("Campaign send window saved.");
+  }catch(e){setSendWindowNotice(e instanceof Error?e.message:"Could not save campaign send window.");}
+  finally{setBusy(false);}
+ }
+ function toggleSendWeekday(day:number,checked:boolean){
+  setSendWindowWeekdays(current=>checked?[...new Set([...current,day])].sort():current.filter(x=>x!==day));
+ }
  async function create(e:React.FormEvent){e.preventDefault();setBusy(true);setNotice("");try{if(channel==="email"&&(!templateId||!subject.trim()||!message.trim()))throw new Error("Choose an approved Email template before saving this draft.");const ids=contactIds.split(/[\\s,]+/).filter(Boolean);const audience=segmentId?{segment_id:segmentId}:{contact_ids:ids};const content={type:"text",body:message,...(channel==="email"?{template_id:templateId,subject}:{})};const d=await call("/v1/campaigns",{method:"POST",body:JSON.stringify({name,channel,audience,content})});setName("");setMessage("");setSubject("");setTemplateId("");setSelected({campaign_id:d.campaign_id,name,channel,status:"draft"});await load();setNotice("Draft saved. Email subject and body are locked to the selected approved template.");}catch(e){setNotice(e instanceof Error?e.message:"Could not create campaign.");}finally{setBusy(false);}}
  async function createSegment(e:React.FormEvent){e.preventDefault();setBusy(true);try{const definition={match:"all",conditions:[{field:segmentField,op:segmentField==="tags"?"contains":"eq",value:segmentValue}]};const d=await call("/v1/segments",{method:"POST",body:JSON.stringify({name:segmentName,...definition})});setSegmentName("");setSegmentValue("");setSegmentId(d.segment_id);await load();setNotice("Dynamic audience segment saved.");}catch(e){setNotice(e instanceof Error?e.message:"Could not save segment.");}finally{setBusy(false);}}
  async function loadReport(c:Campaign){setBusy(true);setSelected(c);setNotice("");setOperations(null);try{setReport(await call("/v1/campaigns/"+c.campaign_id+"/report"));}catch(e){setNotice(e instanceof Error?e.message:"Could not load delivery report.");}finally{setBusy(false);}}
