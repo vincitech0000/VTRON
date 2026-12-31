@@ -1,5 +1,6 @@
 import json
 import os
+from datetime import datetime, timezone
 from urllib.parse import urlparse
 from urllib.request import Request as URLRequest, urlopen
 from urllib.error import URLError, HTTPError
@@ -130,7 +131,7 @@ def update_ai_settings(body: ModelSettingsInput, request: Request, user=Depends(
     models = _installed_models()
     if body.model not in models:
         raise HTTPException(422, "Select a model that is already installed on the local Ollama host")
-    now = __import__("datetime").datetime.now(__import__("datetime").timezone.utc)
+    now = datetime.now(timezone.utc)
     request.app.state.cassandra_session.execute(
         "INSERT INTO ai_preferences_by_tenant (tenant_id,model,updated_at,updated_by) VALUES (%s,%s,%s,%s)",
         (UUID(user["tenant_id"]), body.model, now, UUID(user["user_id"])),
