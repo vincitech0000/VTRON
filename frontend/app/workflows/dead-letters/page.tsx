@@ -1,5 +1,5 @@
 "use client";
-import { apiFetch } from "../../lib/api";
+import { apiFetch } from "../../../lib/api";
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 const API=process.env.NEXT_PUBLIC_API_BASE_URL||"http://localhost:8000";
