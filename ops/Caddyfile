@@ -15,7 +15,9 @@
 
     @backend path /v1/* /health/*
     handle @backend {
-        reverse_proxy api:8000
+        reverse_proxy api:8000 {
+            header_up X-Forwarded-For {remote_host}
+        }
     }
 
     handle {
