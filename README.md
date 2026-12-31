@@ -124,3 +124,8 @@ Production deployment configuration is maintained separately from the developmen
 - `ops/backup/` provides node-local Cassandra snapshot and MinIO copy/checksum utilities.
 
 The development `docker-compose.yml` remains RF=1 and is not an upgrade target for production data.
+
+
+### Live production preflight
+
+Before opening public traffic, run `docker compose --env-file .env -f docker-compose.production.yml run --rm api python -m app.production_preflight`. It checks live Cassandra connectivity and per-DC RF, Kafka TLS metadata, Redis TLS/PING, MinIO bucket availability and SMTP authenticated TLS without sending email or publishing messages. See `docs/PRODUCTION_RUNBOOK.md` for datacenter placement and rollout requirements.
