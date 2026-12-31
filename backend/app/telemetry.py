@@ -15,13 +15,13 @@ def record_analytics_event(session, tenant_id: UUID, metric: str, event_type: st
                           resource_type: str, resource_id: UUID,
                           occurred_at: datetime, actor_id: UUID | None = None):
     """Insert a deterministic, tenant/day-scoped event; retries are idempotent."""
-    event_key = f"{tenant_id}:{metric}:{resource_type}:{resource_id}:{occurred_at.isoformat()}"
-    event_id = uuid5(NAMESPACE_URL, event_key)
     timestamp = (
         occurred_at.replace(tzinfo=timezone.utc)
         if occurred_at.tzinfo is None
         else occurred_at.astimezone(timezone.utc)
     )
+    event_key = f"{tenant_id}:{metric}:{resource_type}:{resource_id}:{timestamp.isoformat()}"
+    event_id = uuid5(NAMESPACE_URL, event_key)
     metric_day = timestamp.date()
     session.execute(
         "INSERT INTO analytics_events_by_tenant_day "
