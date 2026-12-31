@@ -191,9 +191,10 @@ export default function CampaignProviderSettingsPage() {
         <h2 style={{ fontSize: 16, fontWeight: 700, margin: "0 0 8px" }}>Dispatch safety</h2>
         <p style={{ color: "#475467", fontSize: 14, lineHeight: 1.6, margin: 0 }}>
           Resend Email is the only campaign sender currently implemented with provider-side idempotency.
-          Save the tenant-bound reference env://<tenant-uuid>/RESEND_CONFIG, then define the corresponding
-          VYTRON_TENANT_SECRET_<TENANT_UUID_WITHOUT_HYPHENS_UPPER>_RESEND_CONFIG JSON secret in the backend
-          deployment environment. It must contain api_key, from_email and webhook_secret.
+          Save the tenant-bound reference <code>env://&lt;tenant-uuid&gt;/RESEND_CONFIG</code>, then define the
+          corresponding <code>VYTRON_TENANT_SECRET_&lt;TENANT_UUID_WITHOUT_HYPHENS_UPPER&gt;_RESEND_CONFIG</code>
+          JSON secret in the backend deployment environment. It must contain <code>api_key</code>,
+          <code>from_email</code> and <code>webhook_secret</code>.
           Configure the signed Resend callback and enable the opt-in campaign sender worker before launch.
           WhatsApp, Telegram and SMS remain blocked until provider-specific idempotency and callback adapters exist.
         </p>
