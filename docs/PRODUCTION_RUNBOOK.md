@@ -55,9 +55,10 @@ First validate Compose expansion and the Caddy configuration. After dependencies
 ```bash
 docker compose --env-file .env -f docker-compose.production.yml config
 # Start the private dependency clients, then validate all live dependencies.
-docker compose --env-file .env -f docker-compose.production.yml up -d
+docker compose --env-file .env -f docker-compose.production.yml up -d api frontend workflow-worker customer360-index-worker customer360-reconciliation-worker email-inbox-sync-worker campaign-scheduler-worker campaign-delivery-worker analytics-report-worker
 docker compose --env-file .env -f docker-compose.production.yml run --rm api python -m app.production_preflight
-# Only continue to public DNS/firewall opening after all five preflight checks pass.
+# Only after all five private dependency checks pass, open public DNS/firewall 80/443 and start Caddy.
+docker compose --env-file .env -f docker-compose.production.yml up -d caddy
 docker compose --env-file .env -f docker-compose.production.yml ps
 ```
 
