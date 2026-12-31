@@ -516,3 +516,14 @@ CREATE TABLE IF NOT EXISTS vytron.auth_refresh_sessions_by_token_hash (
 CREATE TABLE IF NOT EXISTS vytron.auth_revoked_access_tokens_by_jti (
   jti text PRIMARY KEY, revoked_at timestamp
 );
+
+-- Tenant-scoped invitations with single-use hashes; raw tokens are never stored.
+CREATE TABLE IF NOT EXISTS vytron.team_invitations_by_token_hash (
+  token_hash text PRIMARY KEY, tenant_id uuid, email text, role text, status text,
+  created_by uuid, created_at timestamp, expires_at timestamp, accepted_by uuid, accepted_at timestamp
+);
+CREATE TABLE IF NOT EXISTS vytron.team_invitations_by_tenant (
+  tenant_id uuid, created_at timestamp, token_hash text, email text, role text,
+  status text, expires_at timestamp, created_by uuid,
+  PRIMARY KEY ((tenant_id), created_at, token_hash)
+) WITH CLUSTERING ORDER BY (created_at DESC, token_hash ASC);
