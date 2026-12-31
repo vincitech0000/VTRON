@@ -20,7 +20,7 @@ export default function LoginPage() {
     event.preventDefault(); setBusy(true); setError(""); setNotice("");
     try {
       const response=await fetch(API+"/v1/auth/login",{
-        method:"POST",headers:{"Content-Type":"application/json"},
+        method:"POST",headers:{"Content-Type":"application/json"},credentials:"include",
         body:JSON.stringify({email,password}),cache:"no-store",
       });
       const data=await response.json().catch(()=>({}));
@@ -35,12 +35,12 @@ export default function LoginPage() {
     event.preventDefault();setBusy(true);setError("");setNotice("");
     try {
       const response=await fetch(API+"/v1/auth/verify-otp",{
-        method:"POST",headers:{"Content-Type":"application/json"},
+        method:"POST",headers:{"Content-Type":"application/json"},credentials:"include",
         body:JSON.stringify({email,challenge_id:challengeId,code}),cache:"no-store",
       });
       const data=await response.json().catch(()=>({}));
       if(!response.ok)throw new Error(data.detail||"Verification failed.");
-      if(!data.access_token||!data.refresh_token)throw new Error("The server did not return a complete session.");
+      if(!data.access_token)throw new Error("The server did not return a complete session.");
       storeAuthTokens(data);
       window.location.assign("/app");
     } catch(e) { setError(e instanceof Error?e.message:"Could not verify the code."); }
