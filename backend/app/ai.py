@@ -207,6 +207,11 @@ def reply_suggestion(body: SuggestionInput, request: Request, user=Depends(curre
             "",
         )
         knowledge_items = search_knowledge_documents(session,tid,latest_customer_text,limit=3)
+        if redacted:
+            knowledge_items = [
+                {**item, "title": redact_personal_text(item["title"]), "excerpt": redact_personal_text(item["excerpt"])}
+                for item in knowledge_items
+            ]
 
     requested_at = datetime.now(timezone.utc)
     event_day = requested_at.date()
