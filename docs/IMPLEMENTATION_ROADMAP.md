@@ -31,7 +31,7 @@ Acceptance: a repeatable backfill produces the same profile cards after multiple
 - [ ] Add Kafka dispatch queue, rate limits, retries, idempotency, delivery webhooks and unsubscribe handling.
 - [x] Add campaign resume controls and campaign delivery analytics.
 - [x] Add tenant-scoped owner/admin campaign approval requests, compare-and-set decisions, immutable approval history and server-side schedule/launch gates.
-- [ ] Add configurable tenant sending windows and defer due campaigns outside allowed local time ranges.
+- [x] Add configurable tenant sending windows with IANA timezone, weekday rules, schedule deferral and due-worker rechecks.
 
 Acceptance: preview counts only eligible, consented recipients; a duplicate queue event cannot send twice; launch is enabled only when the selected provider and webhook are configured.
 
