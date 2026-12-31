@@ -81,7 +81,7 @@ def test_resend_sends_email_with_idempotency_key_and_returns_provider_id():
     assert captured["headers"]["idempotency-key"] == "stable-key-123"
     assert captured["payload"]["to"] == ["customer@example.com"]
     assert captured["payload"]["subject"] == "Hello"
-    assert captured["payload"]["text"] == "Campaign message\\n\\nUnsubscribe: https://app.example.test/unsubscribe?token=signed"
+    assert captured["payload"]["text"] == "Campaign message\n\nUnsubscribe: https://app.example.test/unsubscribe?token=signed"
     assert captured["payload"]["headers"]["List-Unsubscribe"] == "<https://app.example.test/v1/campaign-unsubscribe?token=signed>"
     assert captured["payload"]["headers"]["List-Unsubscribe-Post"] == "List-Unsubscribe=One-Click"
     assert captured["timeout"] == 10
