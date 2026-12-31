@@ -1,0 +1,533 @@
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vytron-workflow-worker
+  namespace: vytron
+  labels:
+    app.kubernetes.io/name: vytron-workflow-worker
+    app.kubernetes.io/part-of: vytron
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: vytron-workflow-worker
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: vytron-workflow-worker
+        app.kubernetes.io/part-of: vytron
+    spec:
+      serviceAccountName: vytron-app
+      automountServiceAccountToken: false
+      imagePullSecrets:
+        - name: vytron-registry
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: worker
+          image: ghcr.io/vincitech0000/vtron-api:REPLACE_WITH_RELEASE_TAG
+          imagePullPolicy: IfNotPresent
+          command: ["python","-m","app.workflow_worker"]
+          envFrom:
+            - secretRef:
+                name: vytron-secrets
+          env:
+            - name: VYTRON_ENVIRONMENT
+              value: production
+            - name: CASSANDRA_SSL_ENABLED
+              value: "true"
+            - name: CASSANDRA_SSL_CA_FILE
+              value: /etc/vytron/ca/cassandra-ca.pem
+            - name: CASSANDRA_CONSISTENCY_LEVEL
+              value: LOCAL_QUORUM
+            - name: KAFKA_SECURITY_PROTOCOL
+              value: SASL_SSL
+            - name: KAFKA_SSL_CA_FILE
+              value: /etc/vytron/ca/kafka-ca.pem
+          volumeMounts:
+            - name: trust-roots
+              mountPath: /etc/vytron/ca
+              readOnly: true
+            - name: report-tmp
+              mountPath: /data/reports
+          resources:
+            requests:
+              cpu: 100m
+              memory: 192Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+      volumes:
+        - name: trust-roots
+          secret:
+            secretName: vytron-ca-bundle
+            defaultMode: 0440
+        - name: report-tmp
+          emptyDir:
+            sizeLimit: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vytron-customer360-index-worker
+  namespace: vytron
+  labels:
+    app.kubernetes.io/name: vytron-customer360-index-worker
+    app.kubernetes.io/part-of: vytron
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: vytron-customer360-index-worker
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: vytron-customer360-index-worker
+        app.kubernetes.io/part-of: vytron
+    spec:
+      serviceAccountName: vytron-app
+      automountServiceAccountToken: false
+      imagePullSecrets:
+        - name: vytron-registry
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: worker
+          image: ghcr.io/vincitech0000/vtron-api:REPLACE_WITH_RELEASE_TAG
+          imagePullPolicy: IfNotPresent
+          command: ["python","-m","app.customer360_index_worker"]
+          envFrom:
+            - secretRef:
+                name: vytron-secrets
+          env:
+            - name: VYTRON_ENVIRONMENT
+              value: production
+            - name: CASSANDRA_SSL_ENABLED
+              value: "true"
+            - name: CASSANDRA_SSL_CA_FILE
+              value: /etc/vytron/ca/cassandra-ca.pem
+            - name: CASSANDRA_CONSISTENCY_LEVEL
+              value: LOCAL_QUORUM
+          volumeMounts:
+            - name: trust-roots
+              mountPath: /etc/vytron/ca
+              readOnly: true
+            - name: report-tmp
+              mountPath: /data/reports
+          resources:
+            requests:
+              cpu: 100m
+              memory: 192Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+      volumes:
+        - name: trust-roots
+          secret:
+            secretName: vytron-ca-bundle
+            defaultMode: 0440
+        - name: report-tmp
+          emptyDir:
+            sizeLimit: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vytron-customer360-reconciliation-worker
+  namespace: vytron
+  labels:
+    app.kubernetes.io/name: vytron-customer360-reconciliation-worker
+    app.kubernetes.io/part-of: vytron
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: vytron-customer360-reconciliation-worker
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: vytron-customer360-reconciliation-worker
+        app.kubernetes.io/part-of: vytron
+    spec:
+      serviceAccountName: vytron-app
+      automountServiceAccountToken: false
+      imagePullSecrets:
+        - name: vytron-registry
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: worker
+          image: ghcr.io/vincitech0000/vtron-api:REPLACE_WITH_RELEASE_TAG
+          imagePullPolicy: IfNotPresent
+          command: ["python","-m","app.customer360_reconciliation_worker"]
+          envFrom:
+            - secretRef:
+                name: vytron-secrets
+          env:
+            - name: VYTRON_ENVIRONMENT
+              value: production
+            - name: CASSANDRA_SSL_ENABLED
+              value: "true"
+            - name: CASSANDRA_SSL_CA_FILE
+              value: /etc/vytron/ca/cassandra-ca.pem
+            - name: CASSANDRA_CONSISTENCY_LEVEL
+              value: LOCAL_QUORUM
+          volumeMounts:
+            - name: trust-roots
+              mountPath: /etc/vytron/ca
+              readOnly: true
+            - name: report-tmp
+              mountPath: /data/reports
+          resources:
+            requests:
+              cpu: 100m
+              memory: 192Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+      volumes:
+        - name: trust-roots
+          secret:
+            secretName: vytron-ca-bundle
+            defaultMode: 0440
+        - name: report-tmp
+          emptyDir:
+            sizeLimit: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vytron-email-inbox-sync-worker
+  namespace: vytron
+  labels:
+    app.kubernetes.io/name: vytron-email-inbox-sync-worker
+    app.kubernetes.io/part-of: vytron
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: vytron-email-inbox-sync-worker
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: vytron-email-inbox-sync-worker
+        app.kubernetes.io/part-of: vytron
+    spec:
+      serviceAccountName: vytron-app
+      automountServiceAccountToken: false
+      imagePullSecrets:
+        - name: vytron-registry
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: worker
+          image: ghcr.io/vincitech0000/vtron-api:REPLACE_WITH_RELEASE_TAG
+          imagePullPolicy: IfNotPresent
+          command: ["python","-m","app.email_inbox_sync_worker"]
+          envFrom:
+            - secretRef:
+                name: vytron-secrets
+          env:
+            - name: VYTRON_ENVIRONMENT
+              value: production
+            - name: CASSANDRA_SSL_ENABLED
+              value: "true"
+            - name: CASSANDRA_SSL_CA_FILE
+              value: /etc/vytron/ca/cassandra-ca.pem
+            - name: CASSANDRA_CONSISTENCY_LEVEL
+              value: LOCAL_QUORUM
+          volumeMounts:
+            - name: trust-roots
+              mountPath: /etc/vytron/ca
+              readOnly: true
+            - name: report-tmp
+              mountPath: /data/reports
+          resources:
+            requests:
+              cpu: 100m
+              memory: 192Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+      volumes:
+        - name: trust-roots
+          secret:
+            secretName: vytron-ca-bundle
+            defaultMode: 0440
+        - name: report-tmp
+          emptyDir:
+            sizeLimit: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vytron-campaign-scheduler-worker
+  namespace: vytron
+  labels:
+    app.kubernetes.io/name: vytron-campaign-scheduler-worker
+    app.kubernetes.io/part-of: vytron
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: vytron-campaign-scheduler-worker
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: vytron-campaign-scheduler-worker
+        app.kubernetes.io/part-of: vytron
+    spec:
+      serviceAccountName: vytron-app
+      automountServiceAccountToken: false
+      imagePullSecrets:
+        - name: vytron-registry
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: worker
+          image: ghcr.io/vincitech0000/vtron-api:REPLACE_WITH_RELEASE_TAG
+          imagePullPolicy: IfNotPresent
+          command: ["python","-m","app.campaign_scheduler"]
+          envFrom:
+            - secretRef:
+                name: vytron-secrets
+          env:
+            - name: VYTRON_ENVIRONMENT
+              value: production
+            - name: CASSANDRA_SSL_ENABLED
+              value: "true"
+            - name: CASSANDRA_SSL_CA_FILE
+              value: /etc/vytron/ca/cassandra-ca.pem
+            - name: CASSANDRA_CONSISTENCY_LEVEL
+              value: LOCAL_QUORUM
+          volumeMounts:
+            - name: trust-roots
+              mountPath: /etc/vytron/ca
+              readOnly: true
+            - name: report-tmp
+              mountPath: /data/reports
+          resources:
+            requests:
+              cpu: 100m
+              memory: 192Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+      volumes:
+        - name: trust-roots
+          secret:
+            secretName: vytron-ca-bundle
+            defaultMode: 0440
+        - name: report-tmp
+          emptyDir:
+            sizeLimit: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vytron-campaign-delivery-worker
+  namespace: vytron
+  labels:
+    app.kubernetes.io/name: vytron-campaign-delivery-worker
+    app.kubernetes.io/part-of: vytron
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: vytron-campaign-delivery-worker
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: vytron-campaign-delivery-worker
+        app.kubernetes.io/part-of: vytron
+    spec:
+      serviceAccountName: vytron-app
+      automountServiceAccountToken: false
+      imagePullSecrets:
+        - name: vytron-registry
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: worker
+          image: ghcr.io/vincitech0000/vtron-api:REPLACE_WITH_RELEASE_TAG
+          imagePullPolicy: IfNotPresent
+          command: ["python","-m","app.campaign_delivery_worker"]
+          envFrom:
+            - secretRef:
+                name: vytron-secrets
+          env:
+            - name: VYTRON_ENVIRONMENT
+              value: production
+            - name: CASSANDRA_SSL_ENABLED
+              value: "true"
+            - name: CASSANDRA_SSL_CA_FILE
+              value: /etc/vytron/ca/cassandra-ca.pem
+            - name: CASSANDRA_CONSISTENCY_LEVEL
+              value: LOCAL_QUORUM
+            - name: KAFKA_SECURITY_PROTOCOL
+              value: SASL_SSL
+            - name: KAFKA_SSL_CA_FILE
+              value: /etc/vytron/ca/kafka-ca.pem
+          volumeMounts:
+            - name: trust-roots
+              mountPath: /etc/vytron/ca
+              readOnly: true
+            - name: report-tmp
+              mountPath: /data/reports
+          resources:
+            requests:
+              cpu: 100m
+              memory: 192Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+      volumes:
+        - name: trust-roots
+          secret:
+            secretName: vytron-ca-bundle
+            defaultMode: 0440
+        - name: report-tmp
+          emptyDir:
+            sizeLimit: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vytron-analytics-report-worker
+  namespace: vytron
+  labels:
+    app.kubernetes.io/name: vytron-analytics-report-worker
+    app.kubernetes.io/part-of: vytron
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: vytron-analytics-report-worker
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: vytron-analytics-report-worker
+        app.kubernetes.io/part-of: vytron
+    spec:
+      serviceAccountName: vytron-app
+      automountServiceAccountToken: false
+      imagePullSecrets:
+        - name: vytron-registry
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: worker
+          image: ghcr.io/vincitech0000/vtron-api:REPLACE_WITH_RELEASE_TAG
+          imagePullPolicy: IfNotPresent
+          command: ["python","-m","app.analytics_report_worker"]
+          envFrom:
+            - secretRef:
+                name: vytron-secrets
+          env:
+            - name: VYTRON_ENVIRONMENT
+              value: production
+            - name: CASSANDRA_SSL_ENABLED
+              value: "true"
+            - name: CASSANDRA_SSL_CA_FILE
+              value: /etc/vytron/ca/cassandra-ca.pem
+            - name: CASSANDRA_CONSISTENCY_LEVEL
+              value: LOCAL_QUORUM
+          volumeMounts:
+            - name: trust-roots
+              mountPath: /etc/vytron/ca
+              readOnly: true
+            - name: report-tmp
+              mountPath: /data/reports
+          resources:
+            requests:
+              cpu: 100m
+              memory: 192Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+      volumes:
+        - name: trust-roots
+          secret:
+            secretName: vytron-ca-bundle
+            defaultMode: 0440
+        - name: report-tmp
+          emptyDir:
+            sizeLimit: 1Gi
