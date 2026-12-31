@@ -39,7 +39,7 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
    FROM system_schema.keyspaces WHERE keyspace_name='vytron';
    ```
    Every DC must show RF 3 and the class must be NetworkTopologyStrategy.
-5. Apply `database/schema.cql` and each required additive migration under `database/` using the authenticated TLS CQL connection, including `database/customer360_index_outbox.cql`, `database/customer360_reconciliation.cql` and `database/campaign_schedule.cql`. Because the production keyspace already exists, the development-only `CREATE KEYSPACE IF NOT EXISTS ... SimpleStrategy` line in `schema.cql` does not replace its production replication settings. Never create the production keyspace by running the development schema first.
+5. Apply `database/schema.cql` and each required additive migration under `database/` using the authenticated TLS CQL connection, including `database/customer360_index_outbox.cql`, `database/customer360_reconciliation.cql` and `database/campaign_schedule.cql` (which includes the scheduler heartbeat table). Because the production keyspace already exists, the development-only `CREATE KEYSPACE IF NOT EXISTS ... SimpleStrategy` line in `schema.cql` does not replace its production replication settings. Never create the production keyspace by running the development schema first.
 6. Register all existing tenant UUIDs for bounded Customer 360 reconciliation. Supply explicit comma-separated IDs; the utility intentionally does not scan the whole Cassandra keyspace:
    ```bash
    VYTRON_ENVIRONMENT=production \
@@ -62,7 +62,12 @@ Caddy obtains and renews HTTPS certificates automatically after public DNS point
 
 ### Scheduled campaigns
 
-The production Compose stack includes a dedicated `campaign-scheduler-worker`. It checks due campaigns every `VYTRON_CAMPAIGN_SCHEDULER_POLL_SECONDS` seconds and queues due Email sends through the same approved-template, consent and Resend idempotency gates. Paused campaigns are removed from the due index; campaigns awaiting missing provider configuration remain queued for another attempt. Schedule/reschedule, pause and resume operations update the sharded due index. Apply `database/campaign_schedule.cql` on existing clusters.
+The production Compose stack includes a dedicated `campaign-scheduler-worker`. It checks due campaigns every `VYTRON_CAMPAIGN_SCHEDULER_POLL_SECONDS` seconds and queues due Email sends through the same approved-template, consent and Resend idempotency gates. Paused campaigns are removed from the due index; campaigns awaiting missing provider configuration remain queued for another attempt. Schedule/reschedule, pause and resume operations update the sharded due index. Apply `database/campaign_schedule.cql` on existing clusters. For campaigns already in `scheduled` state before the migration, populate the new due index using explicit tenant UUIDs (never a cluster-wide scan):
+```bash
+VYTRON_TENANT_IDS=<comma-separated-tenant-UUIDs> \\
+VYTRON_ENVIRONMENT=production \\
+python -m app.backfill_campaign_schedules
+``` The backfill is bounded to 100,000 campaign rows per tenant by default; an operator may explicitly raise the limit up to 500,000. New schedule/reschedule operations add their index row automatically. Monitor `campaign_scheduler_worker_heartbeat_by_environment` for last success, due launches and deferred items.
 
 ### Resend Email campaign dispatch
 
