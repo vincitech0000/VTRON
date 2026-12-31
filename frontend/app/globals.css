@@ -68,3 +68,5 @@
 
 
 .analytics-progress-track{height:10px;overflow:hidden;border-radius:999px;background:var(--muted,#e5e7eb);margin:10px 0}.analytics-progress-track i{display:block;height:100%;border-radius:inherit;background:var(--accent,#2563eb);transition:width .25s ease}
+
+.vy-ai-knowledge-sources{display:block;margin:8px 0;font-size:11px;color:#667085}
