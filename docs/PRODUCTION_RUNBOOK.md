@@ -106,6 +106,31 @@ Enable bucket versioning and server-side encryption on the primary object store.
 
 Redis is operational rate-limit state and may be rebuilt; it is not the canonical VYTRON data store. Kafka must use replicated topics and durable broker storage with documented retention. Back up configuration and secrets through the organization's secret-management process, never by copying them into a public artifact bucket.
 
+## Application rollback and Cassandra forward-fix strategy
+
+VYTRON uses additive Cassandra migrations. The release process does not promise automatic schema downgrades: dropping columns/tables or reversing data migrations can destroy data written by a newer version. Database rollback is therefore a controlled forward-fix unless a migration-specific, reviewed reversible procedure is documented and tested.
+
+### Before each release
+
+1. Record the deployed Git SHA and pin the API, frontend and worker image digests. Never deploy mutable `latest` tags.
+2. Take and verify the coordinated Cassandra snapshots and MinIO backup/replication checkpoint described above. Record Kafka topic retention/offset boundaries.
+3. Apply additive CQL migrations to staging first. Run the full backend/frontend CI suite and migration smoke tests against a disposable cluster.
+4. Confirm the previous application image digests remain available for a code-only rollback. Record schema compatibility of the previous release with every new column/table/query introduced by the candidate.
+
+### Roll back application code
+
+1. Stop campaign sender and scheduled campaign workers first. Do not blindly restart them against an older app during an in-flight send; provider-accepted messages cannot be recalled.
+2. Preserve logs, queue state, dispatch IDs, worker heartbeats, and the failed release SHA. Pause scheduled workflows/campaigns if their semantics changed.
+3. Roll API/frontend/worker services back together to the previous pinned image digests. Do not roll one worker independently if it shares a changed event/state contract.
+4. Keep additive Cassandra tables and columns in place. The old code must be verified to tolerate them. Do not run ad-hoc `DROP`, `TRUNCATE`, reverse CQL or destructive data edits.
+5. Verify readiness, auth, Inbox, Customer 360, workflow leases, campaign dispatch state, analytics and mail sync. Re-enable sender workers only after confirming no duplicate or ambiguous provider send can occur.
+
+### Data recovery / forward-fix
+
+If the release wrote incompatible or corrupt data, stop the affected writer and record the exact tenant, partition keys, timestamps and IDs. Restore into an isolated cluster first, compare records, then use a reviewed and tenant-scoped repair/forward migration. A production restore requires an explicit maintenance window, verified backup, approved RPO/RTO, a reconciliation plan for writes made after the backup, and sign-off by the database owner. Never overwrite a live cluster directly as a rollback shortcut.
+
+The rollback plan is documented but still requires change-board/operator approval and a witnessed rehearsal on the target topology. Until that is recorded, production release acceptance remains blocked.
+
 ## Restore drill (required before launch and quarterly)
 
 1. Provision an isolated Cassandra restore cluster on the same Cassandra major/minor version, with a matching schema and DC/rack configuration. Never restore over production as a drill.
@@ -132,14 +157,15 @@ Redis is operational rate-limit state and may be rebuilt; it is not the canonica
 - [ ] Backup artifacts uploaded, checksums verified and restore drill recorded.
 - [ ] Load, failover, worker restart, replay, tenant isolation and security tests pass.
 - [ ] Alerts, dashboards, log retention, paging ownership and incident runbooks assigned.
-- [ ] Rollback plan and database migration reversal/forward-fix procedures approved.
+- [x] Document code rollback and Cassandra forward-fix strategy; database downgrades are not assumed.
+- [ ] Obtain database-owner/change-board approval and rehearse rollback/forward-fix on the target topology.
 
 ## Operational commands
 
 ```bash
 # Inspect API and worker health
 docker compose --env-file .env -f docker-compose.production.yml ps
-docker compose --env-file .env -f docker-compose.production.yml logs --tail=200 api workflow-worker customer360-index-worker campaign-delivery-worker
+docker compose --env-file .env -f docker-compose.production.yml logs --tail=200 api workflow-worker customer360-index-worker customer360-reconciliation-worker analytics-rollup-worker campaign-delivery-worker
 
 # Verify public HTTPS and API readiness
 curl -fsS https://$VYTRON_DOMAIN/health/ready
