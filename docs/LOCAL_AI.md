@@ -30,11 +30,15 @@ The Team Inbox shows the installed local models and the currently configured mod
 - `PUT /v1/ai/settings` sets a tenant model and accepts only an installed model name.
 - `POST /v1/ai/reply-suggestion` creates a reply draft and returns `sent: false`.
 
+Before local inference, Team Inbox can mask email addresses and phone-like strings in the conversation subject and message text. Masking is enabled by default and can be disabled per suggestion. This is basic pattern-based masking, not complete anonymization: names, addresses, account identifiers and other indirect identifiers may remain. Keep the Ollama service on a trusted private network.
+
+Each suggestion writes a metadata-only audit record with tenant, user, conversation, model, timestamp, redaction state and generation status. The prompt and generated reply text are not persisted in that audit table. Users can submit a helpful/not-helpful rating; feedback is linked to that audit record and tenant-scoped.
+
 The model selector does not pull, install, or download models. A model must already appear in `ollama list`. If Ollama is unavailable, model selection and reply generation remain unavailable; no remote fallback is attempted.
 
 ## Cassandra migration
 
-Fresh installations include `ai_preferences_by_tenant` in `database/schema.cql`. Existing installations must apply the additive migration once:
+Fresh installations include `ai_preferences_by_tenant` and `ai_reply_suggestion_audit_by_tenant_day` in `database/schema.cql`. Existing installations must apply the additive migration once:
 
 ```bash
 cqlsh <CASSANDRA_HOST> <CASSANDRA_PORT> -u <CASSANDRA_USERNAME> -p '<CASSANDRA_PASSWORD>' -f database/ai_preferences.cql
