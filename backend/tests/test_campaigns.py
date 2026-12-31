@@ -182,6 +182,8 @@ def _launch_session(campaign,contacts):
                 return Result(campaign)
             if "FROM campaign_approval_by_campaign" in str(query):
                 return Result(SimpleNamespace(approval_status="approved",approved_by=uuid4()))
+            if "FROM campaign_send_windows_by_tenant" in str(query):
+                return Result(SimpleNamespace(enabled=False,timezone="Asia/Kolkata",start_time="09:00",end_time="17:00",weekdays_json="[1,2,3,4,5]"))
             if "FROM contacts_by_tenant" in str(query):
                 return Result(contacts.get(params[1]))
             if "UPDATE campaigns_by_tenant" in str(query):
@@ -383,3 +385,77 @@ def test_reject_campaign_persists_rejection_note():
         {"tenant_id":str(tid),"user_id":str(actor),"role":"admin"},
     )
     assert result["approval_status"]=="rejected"
+
+
+from app.campaigns import _next_campaign_send_time, CampaignSendWindowInput, update_campaign_send_window
+
+
+def test_campaign_send_window_leaves_time_unchanged_inside_allowed_local_window():
+    tenant_id=uuid4()
+    class Session:
+        def execute(self,query,params):
+            return Result(SimpleNamespace(
+                enabled=True,timezone="America/New_York",start_time="09:00",
+                end_time="17:00",weekdays_json="[0,1,2,3,4]",
+            ))
+    requested=datetime(2027,1,4,16,0,tzinfo=timezone.utc)  # Monday 11:00 EST
+    result,config=_next_campaign_send_time(Session(),tenant_id,requested)
+    assert result==requested
+    assert config["enabled"] is True
+
+
+def test_campaign_send_window_defers_before_opening_to_same_day_local_time():
+    tenant_id=uuid4()
+    class Session:
+        def execute(self,query,params):
+            return Result(SimpleNamespace(
+                enabled=True,timezone="America/New_York",start_time="09:00",
+                end_time="17:00",weekdays_json="[0,1,2,3,4]",
+            ))
+    requested=datetime(2027,1,4,12,0,tzinfo=timezone.utc)  # Monday 07:00 EST
+    result,_=_next_campaign_send_time(Session(),tenant_id,requested)
+    assert result==datetime(2027,1,4,14,0,tzinfo=timezone.utc)
+
+
+def test_campaign_send_window_defers_after_close_to_next_selected_weekday():
+    tenant_id=uuid4()
+    class Session:
+        def execute(self,query,params):
+            return Result(SimpleNamespace(
+                enabled=True,timezone="America/New_York",start_time="09:00",
+                end_time="17:00",weekdays_json="[0,1,2,3,4]",
+            ))
+    requested=datetime(2027,1,4,23,30,tzinfo=timezone.utc)  # Monday 18:30 EST
+    result,_=_next_campaign_send_time(Session(),tenant_id,requested)
+    assert result==datetime(2027,1,5,14,0,tzinfo=timezone.utc)
+
+
+def test_campaign_send_window_owner_setting_is_persisted_and_validated():
+    tid,actor=uuid4(),uuid4()
+    class SaveSession:
+        def __init__(self): self.calls=[]
+        def execute(self,query,params):
+            self.calls.append((query,params))
+            return None
+    session=SaveSession()
+    request=SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(cassandra_session=session)))
+    result=update_campaign_send_window(
+        CampaignSendWindowInput(enabled=True,timezone="Asia/Kolkata",start_time="10:00",end_time="18:00",weekdays=[0,1,2,3,4,5]),
+        request,{"tenant_id":str(tid),"user_id":str(actor),"role":"owner"},
+    )
+    assert result["updated"] is True
+    assert result["weekdays"]==[0,1,2,3,4,5]
+    query,params=session.calls[0]
+    assert "INSERT INTO campaign_send_windows_by_tenant" in query
+    assert params[0:3]==(tid,True,"Asia/Kolkata")
+
+
+def test_campaign_send_window_rejects_admin_write_when_time_range_is_invalid():
+    tid,actor=uuid4(),uuid4()
+    request=SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(cassandra_session=SimpleNamespace(execute=lambda *a:pytest.fail("invalid config must not write")))))
+    with pytest.raises(HTTPException) as exc:
+        update_campaign_send_window(
+            CampaignSendWindowInput(enabled=True,timezone="Asia/Kolkata",start_time="17:00",end_time="09:00",weekdays=[0]),
+            request,{"tenant_id":str(tid),"user_id":str(actor),"role":"admin"},
+        )
+    assert exc.value.status_code==422
