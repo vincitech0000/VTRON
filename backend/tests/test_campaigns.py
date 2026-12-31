@@ -22,7 +22,7 @@ class Session:
 
 def test_schedule_requires_future_timezone_aware_time():
     tid,cid=uuid4(),uuid4()
-    session=Session([SimpleNamespace(status="draft")])
+    session=Session([SimpleNamespace(status="draft",channel="email",scheduled_at=None)])
     request=SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(cassandra_session=session)))
     result=schedule_campaign(str(cid),SimpleNamespace(scheduled_at=datetime.now(timezone.utc)+timedelta(hours=1)),request,{"tenant_id":str(tid),"user_id":str(uuid4())})
     assert result["status"]=="scheduled"
@@ -278,3 +278,16 @@ def test_launch_rejects_future_scheduled_campaign(monkeypatch):
         campaigns.launch_campaign(str(cid),request,{"tenant_id":str(tid)})
     assert exc.value.status_code==409
     assert "future time" in exc.value.detail
+
+
+def test_schedule_rejects_unsupported_channel_before_writing_due_index():
+    tid,cid=uuid4(),uuid4()
+    session=Session([SimpleNamespace(status="draft",channel="whatsapp",scheduled_at=None)])
+    request=SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(cassandra_session=session)))
+    with pytest.raises(HTTPException) as exc:
+        schedule_campaign(
+            str(cid),SimpleNamespace(scheduled_at=datetime.now(timezone.utc)+timedelta(hours=1)),
+            request,{"tenant_id":str(tid),"user_id":str(uuid4())},
+        )
+    assert exc.value.status_code==503
+    assert not any("INSERT INTO campaign_schedule_due_by_shard" in q for q,_ in session.calls)
