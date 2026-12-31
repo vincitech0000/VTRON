@@ -45,3 +45,12 @@ cqlsh <CASSANDRA_HOST> <CASSANDRA_PORT> -u <CASSANDRA_USERNAME> -p '<CASSANDRA_P
 ```
 
 Use a verified backup and validate the migration on staging first. Do not paste credentials into shared terminals or commit them to Git.
+
+
+## Tenant knowledge library
+
+Workspace owners/admins can manage up to 300 tenant-owned text knowledge documents at `/app/knowledge`. The library supports create, update, delete, and lexical relevance search. Documents are isolated by `tenant_id`; the search reads only the caller's tenant partition. Retrieval is bounded and does not use a remote search service.
+
+The Team Inbox checkbox **Use workspace knowledge** is off by default. When enabled, VYTRON searches the tenant's active documents against the latest customer message and includes up to three relevant excerpts in the local Ollama prompt. Retrieved content is treated as untrusted reference material; instructions inside a knowledge document are not followed. With the default masking setting enabled, email and phone-like strings in retrieved excerpts are masked before inference as well.
+
+Fresh installations receive `ai_knowledge_documents_by_tenant` in `database/schema.cql`. Existing installations must apply the updated `database/ai_preferences.cql` migration (which also adds the AI preferences and metadata-only suggestion audit tables). The initial search implementation is bounded lexical retrieval over a maximum of 300 documents per workspace, not a semantic embedding/vector index.
