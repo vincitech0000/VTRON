@@ -88,6 +88,22 @@ async def lifespan(app: FastAPI):
             raise RuntimeError("SMTP credentials must be configured together")
         if not os.getenv("SMTP_USERNAME") or not os.getenv("SMTP_PASSWORD"):
             raise RuntimeError("Production SMTP authentication is required")
+        stalwart_url = os.getenv("STALWART_API_URL", "").strip()
+        if stalwart_url:
+            mail_secrets = {
+                "STALWART_API_TOKEN": os.getenv("STALWART_API_TOKEN", ""),
+                "VYTRON_MAIL_SESSION_KEY": os.getenv("VYTRON_MAIL_SESSION_KEY", ""),
+                "VYTRON_MAIL_SYNC_KEY": os.getenv("VYTRON_MAIL_SYNC_KEY", ""),
+            }
+            missing_mail = [name for name,value in mail_secrets.items() if not value or value.lower().startswith("replace-")]
+            if missing_mail:
+                raise RuntimeError("Hosted email is configured but required secrets are missing: " + ", ".join(missing_mail))
+            from cryptography.fernet import Fernet
+            try:
+                Fernet(mail_secrets["VYTRON_MAIL_SESSION_KEY"].encode())
+                Fernet(mail_secrets["VYTRON_MAIL_SYNC_KEY"].encode())
+            except Exception as exc:
+                raise RuntimeError("VYTRON mail encryption keys must be valid Fernet keys") from exc
         if not os.getenv("VYTRON_METRICS_TOKEN") and os.getenv("VYTRON_METRICS_ENABLED", "false").lower() in {"1", "true", "yes"}:
             raise RuntimeError("VYTRON_METRICS_TOKEN is required when metrics are enabled")
     if production and not ssl_enabled:
