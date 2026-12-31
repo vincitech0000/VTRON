@@ -295,3 +295,25 @@ def test_tenant_resend_builder_preserves_webhook_secret():
     }))
     adapter = create_tenant_resend_email_adapter(ConfigSession(row), tenant, resolver)
     assert adapter.webhook_secret == secret
+
+
+def test_resend_webhook_rejects_oversized_body_before_signature_verification():
+    secret = "whsec_" + base64.b64encode(b"tenant signing secret").decode("ascii")
+    adapter = ResendEmailAdapter({
+        "api_key": "re_test_key", "from_email": "hello@example.test",
+        "webhook_secret": secret,
+    })
+    with pytest.raises(DispatchBlocked, match="empty or too large"):
+        adapter.verify_webhook({}, b"x" * (1024 * 1024 + 1))
+
+
+def test_resend_webhook_rejects_non_utf8_body_before_signature_verification():
+    secret = "whsec_" + base64.b64encode(b"tenant signing secret").decode("ascii")
+    adapter = ResendEmailAdapter({
+        "api_key": "re_test_key", "from_email": "hello@example.test",
+        "webhook_secret": secret,
+    })
+    headers = {"svix-id": "evt-invalid-utf8", "svix-timestamp": str(int(time.time())),
+               "svix-signature": "v1,invalid"}
+    with pytest.raises(DispatchBlocked, match="must be UTF-8"):
+        adapter.verify_webhook(headers, b"\\xff")
