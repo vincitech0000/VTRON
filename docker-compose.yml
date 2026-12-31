@@ -132,6 +132,24 @@ services:
       kafka:
         condition: service_healthy
 
+  customer360-index-worker:
+    build:
+      context: ./backend
+    container_name: vytron-customer360-index-worker
+    restart: unless-stopped
+    command: ["python", "-m", "app.customer360_index_worker"]
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      CASSANDRA_HOSTS: cassandra
+      CASSANDRA_PORT: 9042
+      CASSANDRA_KEYSPACE: vytron
+      VYTRON_CUSTOMER360_INDEX_POLL_SECONDS: ${VYTRON_CUSTOMER360_INDEX_POLL_SECONDS:-5}
+    depends_on:
+      schema-init:
+        condition: service_completed_successfully
+
   email-inbox-sync-worker:
     build:
       context: ./backend
