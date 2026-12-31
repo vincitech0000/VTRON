@@ -432,8 +432,8 @@ def scheduler_loop(session, producer):
                                 session,row.tenant_id,row.workflow_id,workflow.version,row.due_at,row.interval_minutes
                             )
                         session.execute(
-                            "DELETE FROM workflow_schedule_due_by_shard WHERE shard=%s AND due_at=%s AND tenant_id=%s AND workflow_id=%s",
-                            (row.shard,row.due_at,row.tenant_id,row.workflow_id),
+                            "DELETE FROM workflow_schedule_due_by_shard WHERE shard=%s AND due_at=%s AND workflow_id=%s",
+                            (row.shard,row.due_at,row.workflow_id),
                         )
                     _scan_task_overdue(session,shard,now)
                 except Exception:
