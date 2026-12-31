@@ -1,4 +1,5 @@
 "use client";
+import { apiFetch } from "../../lib/api";
 import { useCallback, useEffect, useState } from "react";
 
 const API=process.env.NEXT_PUBLIC_API_BASE_URL||"http://localhost:8000";
@@ -31,7 +32,7 @@ export default function CampaignsPage(){
  const [notice,setNotice]=useState("");
  const [busy,setBusy]=useState(false);
  const headers=useCallback(()=>({"Content-Type":"application/json",...(token?{Authorization:"Bearer "+token}:{})}),[token]);
- const call=useCallback(async(path:string,options:RequestInit={})=>{const r=await fetch(API+path,{...options,headers:{...headers(),...options.headers}});const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.detail||"Request failed ("+r.status+")");return d;},[headers]);
+ const call=useCallback(async(path:string,options:RequestInit={})=>{const r=await apiFetch(API+path,{...options,headers:{...headers(),...options.headers}});const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.detail||"Request failed ("+r.status+")");return d;},[headers]);
  const load=useCallback(async()=>{const [d,s]=await Promise.all([call("/v1/campaigns?limit=100"),call("/v1/segments?limit=100")]);setItems(d.items||[]);setSegments(s.items||[]);},[call]);
  useEffect(()=>{setToken(localStorage.getItem("vytron_token")||"");},[]);
  useEffect(()=>{if(token)load().catch(e=>setNotice(e.message));},[token,load]);
@@ -46,7 +47,7 @@ export default function CampaignsPage(){
   setBusy(true);setNotice("");
   try{
    const params=new URLSearchParams({offset:String(currentOperations.offset),limit:String(currentOperations.limit),state:currentOperations.state_filter});
-   const response=await fetch(API+"/v1/campaigns/"+currentCampaign.campaign_id+"/delivery-operations.csv?"+params.toString(),{headers:headers()});
+   const response=await apiFetch(API+"/v1/campaigns/"+currentCampaign.campaign_id+"/delivery-operations.csv?"+params.toString(),{headers:headers()});
    if(!response.ok){const d=await response.json().catch(()=>({}));throw new Error(d.detail||"CSV export failed ("+response.status+")");}
    const blob=await response.blob();
    const disposition=response.headers.get("Content-Disposition")||"";
