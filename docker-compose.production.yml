@@ -6,6 +6,11 @@ services:
   caddy:
     image: caddy:2-alpine
     restart: unless-stopped
+    init: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     environment:
       VYTRON_DOMAIN: ${VYTRON_DOMAIN:?Set VYTRON_DOMAIN}
       ACME_EMAIL: ${ACME_EMAIL:?Set ACME_EMAIL}
@@ -28,6 +33,11 @@ services:
     build:
       context: ./backend
     restart: unless-stopped
+    init: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     env_file:
       - .env.production
     environment:
@@ -63,6 +73,11 @@ services:
       retries: 10
       start_period: 60s
     restart: unless-stopped
+    init: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     networks: [vytron]
 
   frontend:
@@ -71,6 +86,11 @@ services:
       args:
         NEXT_PUBLIC_API_BASE_URL: https://${VYTRON_DOMAIN:?Set VYTRON_DOMAIN}
     restart: unless-stopped
+    init: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     expose: ["3000"]
     networks: [vytron]
 
@@ -79,6 +99,11 @@ services:
       context: ./backend
     command: ["python", "-m", "app.workflow_worker"]
     restart: unless-stopped
+    init: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     env_file: [.env.production]
     environment:
       VYTRON_ENVIRONMENT: production
@@ -97,6 +122,11 @@ services:
       context: ./backend
     command: ["python", "-m", "app.customer360_index_worker"]
     restart: unless-stopped
+    init: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     env_file: [.env.production]
     environment:
       VYTRON_ENVIRONMENT: production
@@ -112,6 +142,11 @@ services:
       context: ./backend
     command: ["python", "-m", "app.customer360_reconciliation_worker"]
     restart: unless-stopped
+    init: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     env_file: [.env.production]
     environment:
       VYTRON_ENVIRONMENT: production
@@ -127,6 +162,11 @@ services:
       context: ./backend
     command: ["python", "-m", "app.email_inbox_sync_worker"]
     restart: unless-stopped
+    init: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     env_file: [.env.production]
     environment:
       VYTRON_ENVIRONMENT: production
@@ -142,6 +182,11 @@ services:
       context: ./backend
     command: ["python", "-m", "app.campaign_delivery_worker"]
     restart: unless-stopped
+    init: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     env_file: [.env.production]
     environment:
       VYTRON_ENVIRONMENT: production
@@ -160,6 +205,11 @@ services:
       context: ./backend
     command: ["python", "-m", "app.analytics_report_worker"]
     restart: unless-stopped
+    init: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     env_file: [.env.production]
     environment:
       VYTRON_ENVIRONMENT: production
@@ -180,6 +230,11 @@ services:
     command: ["python", "-m", "app.campaign_sender_worker"]
     profiles: ["campaign-sender"]
     restart: unless-stopped
+    init: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     env_file: [.env.production]
     environment:
       VYTRON_ENVIRONMENT: production
@@ -188,6 +243,7 @@ services:
       CASSANDRA_CONSISTENCY_LEVEL: LOCAL_QUORUM
       KAFKA_SECURITY_PROTOCOL: ${KAFKA_SECURITY_PROTOCOL:-SASL_SSL}
       KAFKA_SSL_CA_FILE: /run/secrets/kafka-ca.pem
+      VYTRON_CAMPAIGN_SENDER_ENABLED: ${VYTRON_CAMPAIGN_SENDER_ENABLED:-false}
     volumes:
       - ${CASSANDRA_SSL_CA_FILE_HOST:?Set CASSANDRA_SSL_CA_FILE_HOST}:/run/secrets/cassandra-ca.pem:ro
       - ${KAFKA_SSL_CA_FILE_HOST:?Set KAFKA_SSL_CA_FILE_HOST}:/run/secrets/kafka-ca.pem:ro
