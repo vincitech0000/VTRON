@@ -5,4 +5,3 @@ resources:
   - namespace.yaml
   - workloads.yaml
   - workers.yaml
-  - ingress.yaml
