@@ -120,3 +120,34 @@ def test_manager_cannot_manage_workspace_access_or_provider_secrets():
     assert role_can_access("manager", "POST", "/v1/tasks")
     assert not role_can_access("manager", "PATCH", "/v1/team/members/abc/role")
     assert not role_can_access("manager", "PUT", "/v1/campaign-providers/email")
+
+
+def test_issue_stores_refresh_token_in_httponly_cookie(monkeypatch):
+    from fastapi import Response
+    from uuid import uuid4
+    from app.auth import _issue
+    monkeypatch.setenv("VYTRON_TOKEN_SECRET", "z" * 64)
+    monkeypatch.setenv("VYTRON_MAIL_COOKIE_SECURE", "true")
+    session = type("Session", (), {"execute": lambda self, query, params: None})()
+    response = Response()
+    result = _issue({
+        "tenant_id": uuid4(), "user_id": uuid4(),
+        "email": "user@example.test", "role": "owner",
+    }, session, response)
+    assert result["access_token"]
+    assert "refresh_token" not in result
+    cookie = response.headers["set-cookie"].lower()
+    assert "vytron_refresh=" in cookie
+    assert "httponly" in cookie
+    assert "secure" in cookie
+    assert "samesite=strict" in cookie
+
+
+def test_refresh_origin_rejects_unapproved_frontend(monkeypatch):
+    from fastapi import HTTPException
+    from types import SimpleNamespace
+    from app.auth import _validate_refresh_origin
+    monkeypatch.setenv("VYTRON_CORS_ORIGINS", "https://app.example.com")
+    with pytest.raises(HTTPException) as exc:
+        _validate_refresh_origin(SimpleNamespace(headers={"origin":"https://evil.example"}))
+    assert exc.value.status_code == 403
