@@ -39,7 +39,7 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
    FROM system_schema.keyspaces WHERE keyspace_name='vytron';
    ```
    Every DC must show RF 3 and the class must be NetworkTopologyStrategy.
-5. Apply `database/schema.cql` and each required additive migration under `database/` using the authenticated TLS CQL connection, including `database/customer360_index_outbox.cql`, `database/customer360_reconciliation.cql` and `database/campaign_schedule.cql` (which includes the scheduler heartbeat table). Because the production keyspace already exists, the development-only `CREATE KEYSPACE IF NOT EXISTS ... SimpleStrategy` line in `schema.cql` does not replace its production replication settings. Never create the production keyspace by running the development schema first.
+5. Apply `database/schema.cql` and each required additive migration under `database/` using the authenticated TLS CQL connection, including `database/customer360_index_outbox.cql`, `database/customer360_reconciliation.cql`, `database/ai_preferences.cql` and `database/campaign_schedule.cql` (which includes the scheduler heartbeat table). Because the production keyspace already exists, the development-only `CREATE KEYSPACE IF NOT EXISTS ... SimpleStrategy` line in `schema.cql` does not replace its production replication settings. Never create the production keyspace by running the development schema first.
 6. Register all existing tenant UUIDs for bounded Customer 360 reconciliation. Supply explicit comma-separated IDs; the utility intentionally does not scan the whole Cassandra keyspace:
    ```bash
    VYTRON_ENVIRONMENT=production \
