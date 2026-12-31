@@ -10,8 +10,9 @@ This plan covers the complete next feature set requested for VYTRON. Cassandra r
 - [x] Cassandra schema migration and fresh-install schema.
 - [x] Tenant-scoped, repeatable backfill for linked deals, tasks and conversations.
 - [x] Remove linked deal/task materialized rows when canonical records are deleted.
-- [ ] Add durable outbox writes and an idempotent index consumer.
-- [ ] Add periodic reconciliation metrics and failure repair.
+- [x] Add durable outbox writes and an idempotent index consumer.
+- [x] Add periodic tenant-scoped canonical reconciliation with paging state, registry shards and worker heartbeat.
+- [x] Add explicit legacy-tenant registration utility; no cluster-wide tenant scan.
 - [x] Add Cassandra paging-state pagination for activity.
 - [ ] Define historical activity backfill policy.
 - [ ] Add contact linking controls to existing deals/tasks and bulk association.
@@ -25,8 +26,8 @@ Acceptance: a repeatable backfill produces the same profile cards after multiple
 - [x] Add explicit consent records independently for WhatsApp, Telegram, Email and SMS.
 - [x] Exclude non-consented contacts from campaign audience previews.
 - [x] Add dynamic audience segments with tenant-scoped create/list/preview and campaign preview integration.
-- [ ] Add approved template eligibility validation.
-- [ ] Add approved template eligibility validation and provider adapters.
+- [x] Add approved template eligibility validation and per-channel consent gating.
+- [ ] Complete WhatsApp/Telegram provider adapters and live provider dispatch/callback acceptance.
 - [ ] Add Kafka dispatch queue, rate limits, retries, idempotency, delivery webhooks and unsubscribe handling.
 - [ ] Add resume, approval workflow, send windows and campaign analytics.
 
@@ -87,3 +88,21 @@ Customer 360 includes a tenant-scoped profile, contacts directory, inbox linking
 - Never run a broad Cassandra scan for a tenant profile; backfill requires an explicit tenant UUID.
 - Do not enable campaign launch until consent, provider approvals, queue idempotency and delivery callbacks are implemented.
 - Do not expose Ollama or Cassandra publicly. Use private networking and TLS/authentication for production.
+
+
+## Production hardening additions
+
+- [x] Production-only Compose profile with HTTPS ingress; application API/frontend ports are private.
+- [x] Production startup guards for Cassandra NetworkTopologyStrategy RF>=3, Cassandra TLS/auth, LOCAL_QUORUM, Redis TLS, MinIO TLS, SMTP TLS, secure cookies, metrics authentication and explicit HTTPS CORS.
+- [x] Shared TLS/auth connection policy for Cassandra and Kafka workers; production Kafka blocks PLAINTEXT.
+- [x] Redis-backed shared rate limiting and authenticated low-cardinality Prometheus metrics.
+- [x] MinIO object storage for archived reports with custom CA trust and retention deletion.
+- [x] Short-lived access tokens, rotating opaque refresh credentials in HttpOnly cookies, logout/password revocation, route-aware RBAC and single-use invitations.
+- [x] Production deployment, backup and restore-drill runbook plus per-node Cassandra snapshot and MinIO mirror scripts.
+- [ ] Execute the production migrations on the target HA cluster and verify each DC/RF/repair operation.
+- [ ] Complete off-site backup replication and a witnessed restore drill with recorded RPO/RTO.
+- [ ] Install approved channel credentials/templates and validate signed callbacks and live test sends.
+- [ ] Complete provider-specific shared Inbox outbound dispatch and media/attachment workflows.
+- [ ] Run external TLS/firewall scans, load/failover testing and live alert routing.
+
+Production hardening in the codebase is not a production deployment certification. The dev Compose schema remains SimpleStrategy RF=1 and must never be exposed publicly or used as the production keyspace.
