@@ -219,9 +219,14 @@ def retry_workflow_run(workflow_id:str,run_id:str,request:Request,user=Depends(o
     s.execute("UPDATE workflow_runs_by_workflow SET status=%s,finished_at=%s,error_text=%s WHERE tenant_id=%s AND workflow_id=%s AND run_id=%s",("queued",None,None,tid,wid,rid))
     event={"kind":"manual_run","tenant_id":str(tid),"workflow_id":str(wid),"run_id":str(rid),"workflow_version":row.workflow_version,"payload":_json(state.payload_json),"actor_id":str(state.actor_id) if state.actor_id else None}
     enqueue_workflow_event(s,tid,event,f"retry:{tid}:{rid}:{now.isoformat()}",now)
+    dead_letter = s.execute(
+        "SELECT retry_count FROM workflow_dead_letters_by_tenant WHERE tenant_id=%s AND run_id=%s",
+        (tid,rid),
+    ).one()
+    retry_count = int(dead_letter.retry_count or 0) + 1 if dead_letter else 1
     s.execute(
-        "UPDATE workflow_dead_letters_by_tenant SET status=%s,retry_count=retry_count+1,resolved_at=%s WHERE tenant_id=%s AND run_id=%s",
-        ("requeued",None,tid,rid),
+        "UPDATE workflow_dead_letters_by_tenant SET status=%s,retry_count=%s,resolved_at=%s WHERE tenant_id=%s AND run_id=%s",
+        ("requeued",retry_count,None,tid,rid),
     )
     return {"run_id":run_id,"status":"queued","resumes_from_step":int(state.step_index or 0)}
 
