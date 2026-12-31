@@ -40,8 +40,9 @@ Acceptance: preview counts only eligible, consented recipients; a duplicate queu
 - [x] Add bounded retries, idempotent task/notification actions and execution history.
 - [x] Add user notification center for workflow-generated in-app notifications.
 - [x] Add owner-only workflow run pause/resume/cancel/retry controls.
-- [ ] Add operator-facing dead-letter queue dashboard and worker leases/heartbeat.
+- [x] Add owner-facing dead-letter queue dashboard, scheduler lease and worker heartbeat status.
 - [x] Emit supported domain events from contacts, inbox conversations and deal stage changes.
+- [x] Add interval-based scheduled and task-overdue triggers with a lease-elected Cassandra scheduler.
 - [x] Add user notification center for workflow-generated in-app notifications.
 - [x] Add pause/resume/cancel controls and immutable published workflow version snapshots.
 
@@ -79,7 +80,7 @@ Acceptance: every displayed metric has a defined event source, timezone, aggrega
 
 ## Current implemented scope
 
-Customer 360 includes a tenant-scoped profile, contacts directory, inbox linking, channel consent controls, paged activity, a repeatable tenant backfill, and bulk link/unlink controls for existing deals and tasks. Historical activity is deliberately not fabricated; an attributable source import remains a future feature. Campaign Studio supports drafts, consent-filtered explicit-contact preview, schedule, pause and resume; it does not dispatch messages. Local Ollama reply suggestions are available and never send; owners/admins can inspect Ollama health and choose among locally installed models per workspace. The Kafka worker supports manual and selected domain triggers, durable waits, idempotent actions and in-app notifications. Analytics includes an idempotent tenant/day event ledger and live 7/14/30-day reporting. Provider dispatch outside Resend Email, analytics rollups, additional workflow scheduling/worker orchestration, and live production certification remain pending. Customer 360 index outbox/reconciliation and the current dead-letter UI are implemented in the repository but still require failure-injection and live-cluster acceptance.
+Customer 360 includes a tenant-scoped profile, contacts directory, inbox linking, channel consent controls, paged activity, a repeatable tenant backfill, and bulk link/unlink controls for existing deals and tasks. Historical activity is deliberately not fabricated; an attributable source import remains a future feature. Campaign Studio supports drafts, consent-filtered explicit-contact preview, schedule, pause and resume; it does not dispatch messages. Local Ollama reply suggestions are available and never send; owners/admins can inspect Ollama health and choose among locally installed models per workspace. The Kafka worker supports manual, domain, scheduled and task-overdue triggers, durable waits, a lease-elected scheduler, dead-letter requeueing, heartbeat/lease status and idempotent actions with in-app notifications. Analytics includes an idempotent tenant/day event ledger and live 7/14/30-day reporting. Provider dispatch outside Resend Email, analytics rollups, additional workflow scheduling/worker orchestration, and live production certification remain pending. Customer 360 index outbox/reconciliation and the current dead-letter UI are implemented in the repository but still require failure-injection and live-cluster acceptance.
 
 ## Safety and rollout constraints
 
