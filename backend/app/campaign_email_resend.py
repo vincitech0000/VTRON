@@ -98,7 +98,7 @@ class ResendEmailAdapter:
             parsed_unsubscribe = urlparse(candidate)
             if parsed_unsubscribe.scheme != "https" or not parsed_unsubscribe.netloc:
                 raise DispatchBlocked("Campaign unsubscribe URLs must use HTTPS")
-        visible_body = body.rstrip() + "\\n\\nUnsubscribe: " + unsubscribe_page_url
+        visible_body = body.rstrip() + "\n\nUnsubscribe: " + unsubscribe_page_url
         payload = {
             "from": self.from_email,
             "to": [recipient],
