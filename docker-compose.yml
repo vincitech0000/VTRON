@@ -63,10 +63,10 @@ services:
     init: true
     restart: unless-stopped
     ports:
-      - "${STALWART_SMTP_PORT:-25}:25"
-      - "${STALWART_SUBMISSION_PORT:-465}:465"
-      - "${STALWART_IMAPS_PORT:-993}:993"
-      - "${STALWART_HTTPS_PORT:-8443}:443"
+      - "127.0.0.1:${STALWART_SMTP_PORT:-25}:25"
+      - "127.0.0.1:${STALWART_SUBMISSION_PORT:-465}:465"
+      - "127.0.0.1:${STALWART_IMAPS_PORT:-993}:993"
+      - "127.0.0.1:${STALWART_HTTPS_PORT:-8443}:443"
       - "127.0.0.1:${STALWART_SETUP_PORT:-8080}:8080"
     volumes:
       - stalwart_etc:/etc/stalwart
