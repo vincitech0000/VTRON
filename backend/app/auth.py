@@ -22,12 +22,59 @@ def _decode(token):
         if data["exp"]<int(time.time()): raise ValueError()
         return data
     except Exception: raise HTTPException(401,"Invalid or expired bearer token")
+ACCESS_TOKEN_SECONDS = 15 * 60
+REFRESH_TOKEN_SECONDS = 30 * 24 * 60 * 60
+ROLE_METHODS = {
+    "owner": {"GET", "POST", "PUT", "PATCH", "DELETE"},
+    "admin": {"GET", "POST", "PUT", "PATCH", "DELETE"},
+    "manager": {"GET", "POST", "PUT", "PATCH", "DELETE"},
+    "agent": {"GET", "POST", "PATCH"},
+    "viewer": {"GET"},
+}
+
+
 def current_user(request: Request, authorization: str|None=Header(default=None)):
-    if not authorization or not authorization.startswith("Bearer "): raise HTTPException(401,"Bearer token required")
-    data=_decode(authorization[7:])
-    return {"tenant_id":data["tid"],"user_id":data["uid"],"role":data["role"],"email":data["email"]}
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(401,"Bearer token required")
+    data = _decode(authorization[7:])
+    try:
+        tenant_id, user_id = UUID(data["tid"]), UUID(data["uid"])
+    except (KeyError, ValueError, TypeError):
+        raise HTTPException(401, "Invalid bearer identity")
+    session = db(request)
+    jti = data.get("jti")
+    if jti and session.execute(
+        "SELECT jti FROM auth_revoked_access_tokens_by_jti WHERE jti=%s", (str(jti),)
+    ).one():
+        raise HTTPException(401, "Access token has been revoked")
+    member = session.execute(
+        "SELECT role,status,email FROM users_by_tenant WHERE tenant_id=%s AND user_id=%s",
+        (tenant_id,user_id),
+    ).one()
+    if not member or str(member.status or "").casefold() != "active":
+        raise HTTPException(401, "Workspace membership is inactive")
+    role = str(member.role or "").casefold()
+    if role not in ROLE_METHODS:
+        raise HTTPException(403, "Workspace role is not recognized")
+    method = request.method.upper()
+    if method not in ROLE_METHODS[role] and method not in {"OPTIONS", "HEAD"}:
+        raise HTTPException(403, "Your workspace role cannot perform this action")
+    return {
+        "tenant_id": str(tenant_id), "user_id": str(user_id), "role": role,
+        "email": str(member.email or data.get("email") or ""),
+        "jti": str(jti) if jti else None, "expires_at": int(data["exp"]),
+    }
+
+
 def owner(user=Depends(current_user)):
-    if user["role"]!="owner": raise HTTPException(403,"Owner role required")
+    if user["role"]!="owner":
+        raise HTTPException(403,"Owner role required")
+    return user
+
+
+def workspace_admin(user=Depends(current_user)):
+    if user["role"] not in {"owner", "admin"}:
+        raise HTTPException(403, "Workspace owner or admin role required")
     return user
 
 class Bootstrap(BaseModel):
@@ -62,8 +109,33 @@ def _check(password, stored):
         salt=base64.urlsafe_b64decode(salt+"="*((4-len(salt)%4)%4))
         return hmac.compare_digest(_hash(password,salt).split(":")[1],expected)
     except Exception: return False
-def _issue(user):
-    return {"access_token":_token({"tid":str(user["tenant_id"]),"uid":str(user["user_id"]),"email":user["email"],"role":user["role"],"exp":int(time.time())+3600}),"token_type":"bearer","expires_in":3600}
+def _issue(user, session=None):
+    now = int(time.time())
+    jti = str(uuid4())
+    result = {
+        "access_token": _token({
+            "tid": str(user["tenant_id"]), "uid": str(user["user_id"]),
+            "email": str(user["email"]), "role": str(user["role"]),
+            "iat": now, "exp": now + ACCESS_TOKEN_SECONDS, "jti": jti,
+        }),
+        "token_type": "bearer",
+        "expires_in": ACCESS_TOKEN_SECONDS,
+        "refresh_expires_in": REFRESH_TOKEN_SECONDS,
+    }
+    if session is not None:
+        refresh_token = secrets.token_urlsafe(48)
+        token_hash = hashlib.sha256(refresh_token.encode("utf-8")).hexdigest()
+        created = datetime.now(timezone.utc)
+        session.execute(
+            "INSERT INTO auth_refresh_sessions_by_token_hash "
+            "(token_hash,tenant_id,user_id,created_at,expires_at,revoked_at) "
+            "VALUES (%s,%s,%s,%s,%s,%s) USING TTL %s",
+            (token_hash, UUID(str(user["tenant_id"])), UUID(str(user["user_id"])),
+             created, created + timedelta(seconds=REFRESH_TOKEN_SECONDS), None,
+             REFRESH_TOKEN_SECONDS),
+        )
+        result["refresh_token"] = refresh_token
+    return result
 def _send_otp(email, code):
     host=os.getenv("SMTP_HOST", "").strip()
     if not host: raise HTTPException(503,"Email delivery is not configured (SMTP_HOST)")
@@ -167,7 +239,7 @@ def verify_otp(body: OtpVerify, request: Request):
     if not _check(body.code,row.code_hash): raise HTTPException(401,"Incorrect OTP")
     s.execute("UPDATE otp_challenges_by_email SET consumed=true WHERE email=%s AND challenge_id=%s",(email,cid))
     user=s.execute("SELECT role FROM users_by_tenant WHERE tenant_id=%s AND user_id=%s",(row.tenant_id,row.user_id)).one()
-    return _issue({"tenant_id":row.tenant_id,"user_id":row.user_id,"email":email,"role":user.role})
+    return _issue({"tenant_id":row.tenant_id,"user_id":row.user_id,"email":email,"role":user.role}, s)
 
 @router.get("/auth/me")
 def me(user=Depends(current_user)): return user
@@ -178,3 +250,65 @@ def change_password(body: PasswordChange, request: Request, user=Depends(current
     if not row or not _check(body.current_password,row.password_hash): raise HTTPException(401,"Current password is incorrect")
     s.execute("UPDATE users_by_tenant SET password_hash=%s WHERE tenant_id=%s AND user_id=%s",(_hash(body.new_password),UUID(user["tenant_id"]),UUID(user["user_id"])))
     return {"status":"updated"}
+
+
+
+class RefreshRequest(BaseModel):
+    refresh_token: str = Field(min_length=32, max_length=256)
+
+
+@router.post("/auth/refresh")
+def refresh_session(body: RefreshRequest, request: Request):
+    """Rotate a one-time opaque refresh token and issue a new short-lived access token."""
+    s = db(request)
+    token_hash = hashlib.sha256(body.refresh_token.encode("utf-8")).hexdigest()
+    row = s.execute(
+        "SELECT tenant_id,user_id,expires_at,revoked_at FROM auth_refresh_sessions_by_token_hash "
+        "WHERE token_hash=%s", (token_hash,),
+    ).one()
+    now = datetime.now(timezone.utc)
+    if not row or row.revoked_at is not None:
+        raise HTTPException(401, "Refresh token is invalid or already used")
+    expiry = row.expires_at
+    if expiry and expiry.tzinfo is None:
+        expiry = expiry.replace(tzinfo=timezone.utc)
+    if not expiry or expiry <= now:
+        raise HTTPException(401, "Refresh token has expired")
+    rotated = s.execute(
+        "UPDATE auth_refresh_sessions_by_token_hash SET revoked_at=%s "
+        "WHERE token_hash=%s IF revoked_at=null",
+        (now, token_hash),
+    ).one()
+    if not bool(getattr(rotated, "applied", False)):
+        raise HTTPException(401, "Refresh token has already been rotated")
+    member = s.execute(
+        "SELECT email,role,status FROM users_by_tenant WHERE tenant_id=%s AND user_id=%s",
+        (row.tenant_id, row.user_id),
+    ).one()
+    if not member or str(member.status or "").casefold() != "active":
+        raise HTTPException(401, "Workspace membership is inactive")
+    return _issue({
+        "tenant_id": row.tenant_id, "user_id": row.user_id,
+        "email": member.email, "role": member.role,
+    }, s)
+
+
+@router.post("/auth/logout")
+def logout_session(request: Request, user=Depends(current_user), body: RefreshRequest | None = None):
+    """Revoke the current access token and optionally the supplied refresh token."""
+    s = db(request)
+    now = datetime.now(timezone.utc)
+    if user.get("jti"):
+        ttl = max(1, min(ACCESS_TOKEN_SECONDS, int(user["expires_at"] - time.time())))
+        s.execute(
+            "INSERT INTO auth_revoked_access_tokens_by_jti (jti,revoked_at) VALUES (%s,%s) USING TTL %s",
+            (user["jti"], now, ttl),
+        )
+    if body and body.refresh_token:
+        token_hash = hashlib.sha256(body.refresh_token.encode("utf-8")).hexdigest()
+        s.execute(
+            "UPDATE auth_refresh_sessions_by_token_hash SET revoked_at=%s "
+            "WHERE token_hash=%s IF revoked_at=null",
+            (now, token_hash),
+        )
+    return {"revoked": True}
