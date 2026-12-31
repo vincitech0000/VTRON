@@ -23,7 +23,7 @@ class FakeSession:
         if "FROM campaigns_by_tenant" in query and "SELECT status,scheduled_at" in query:
             return Result(self.campaign)
         if "FROM campaigns_by_tenant" in query:
-            return Result(SimpleNamespace(status="sending"))
+            return Result(SimpleNamespace(status=self.campaign.status))
         return Result()
 
 
