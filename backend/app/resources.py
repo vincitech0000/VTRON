@@ -47,6 +47,18 @@ def _coerce(key,value):
         return value
     return value
 
+def _template_update_requires_reapproval(found, prepared):
+    if str(getattr(found,"status","") or "").casefold() != "approved":
+        return False
+    if "status" in prepared:
+        return False
+    version_fields = ("name","channel","category","subject","body")
+    return any(
+        key in prepared and prepared[key] != getattr(found,key,None)
+        for key in version_fields
+    )
+
+
 class ResourceInput(BaseModel): data: dict=Field(default_factory=dict)
 def _serialize(row):
     result={}
@@ -210,6 +222,10 @@ def update_resource(resource:str,resource_id:str,body:ResourceInput,request:Requ
     found=s.execute(f"SELECT * FROM {table} WHERE tenant_id=%s AND {idcol}=%s",(UUID(user["tenant_id"]),rid)).one()
     if not found: raise HTTPException(404,"Not found")
     if resource == "templates":
+        if _template_update_requires_reapproval(found,prepared):
+            prepared["status"] = "draft"
+            assignments.append("status=%s")
+            values.insert(len(values), "draft")
         next_channel = prepared.get("channel",getattr(found,"channel",None))
         next_subject = prepared.get("subject",getattr(found,"subject",None))
         next_body = prepared.get("body",getattr(found,"body",None))
