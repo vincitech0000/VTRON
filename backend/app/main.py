@@ -17,6 +17,7 @@ from .workflows import router as workflows_router
 from .billing import router as billing_router
 from .customer360 import router as customer360_router
 from .campaigns import router as campaigns_router
+from .campaign_unsubscribe import router as campaign_unsubscribe_router
 from .campaign_provider_config import router as campaign_provider_config_router
 from .segments import router as segments_router
 from .ai import router as ai_router
@@ -224,6 +225,7 @@ app.include_router(ai_knowledge_router, prefix="/v1")
 app.include_router(campaigns_router, prefix="/v1")
 app.include_router(campaign_provider_config_router, prefix="/v1")
 app.include_router(campaign_webhooks_router, prefix="/v1")
+app.include_router(campaign_unsubscribe_router, prefix="/v1")
 app.include_router(stalwart_mail_admin_router, prefix="/v1")
 app.include_router(stalwart_mail_client_router, prefix="/v1")
 app.include_router(email_inbox_sync_router, prefix="/v1")
