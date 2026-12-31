@@ -1,4 +1,5 @@
 "use client";
+import { apiFetch } from "../../../lib/api";
 
 import { useCallback, useEffect, useState } from "react";
 import type { CSSProperties } from "react";
@@ -39,7 +40,7 @@ export default function MailHostingSettingsPage() {
   const [busy, setBusy] = useState(false);
 
   const call = useCallback(async (path: string, options: RequestInit = {}) => {
-    const response = await fetch(API + path, {
+    const response = await apiFetch(API + path, {
       ...options,
       headers: {
         "Content-Type": "application/json",
