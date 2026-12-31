@@ -123,7 +123,11 @@ def prepare_campaign_dispatch_attempt(
         channel=dispatch.channel,
         template_id=template.template_id,
         recipient=recipient,
-        variables={key: value for key, value in content.items() if key != "template_id"},
+        variables=(
+            {"subject": template.subject, "body": template.body}
+            if dispatch.channel == "email"
+            else {"body": template.body}
+        ),
     )
     return PreparedCampaignDispatch(
         request=request,
