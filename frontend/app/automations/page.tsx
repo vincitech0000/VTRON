@@ -9,7 +9,7 @@ const API = process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:8000";
 const triggers = [
   ["manual", "Run manually"], ["contact.created", "Contact created"], ["contact.updated", "Contact updated"],
   ["conversation.created", "New conversation"], ["conversation.resolved", "Conversation resolved"],
-  ["deal.stage_changed", "Deal stage changed"],
+  ["deal.stage_changed", "Deal stage changed"], ["task.overdue", "Task becomes overdue"], ["scheduled", "Scheduled interval"],
 ] as const;
 const stepTypes = [
   { type: "create_task", label: "Create task", icon: UserPlus, description: "Create a follow-up task" },
@@ -38,7 +38,7 @@ export default function AutomationsPage() {
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState("");
   const [runs, setRuns] = useState<any[]>([]);
-  const [isOwner, setIsOwner] = useState(false);
+  const [isOwner, setIsOwner] = useState(false);\n  const [scheduleIntervalMinutes, setScheduleIntervalMinutes] = useState("1440");
 
   const headers = useCallback(() => {
     const token = typeof window !== "undefined" ? localStorage.getItem("vytron_token") : null;
@@ -60,16 +60,16 @@ export default function AutomationsPage() {
 
   const choose = (flow: Flow) => {
     setSelected(flow); setName(flow.name); setDescription(flow.description || ""); setTrigger(flow.trigger_type);
-    setSteps(flow.steps || []); setNotice(""); setRuns([]);
+    setSteps(flow.steps || []); setScheduleIntervalMinutes(String(flow.trigger_config?.interval_minutes || 1440)); setNotice(""); setRuns([]);
     void fetch(API + "/v1/workflows/" + flow.workflow_id + "/runs", { headers: headers() })
       .then(r => r.ok ? r.json() : { items: [] }).then(d => setRuns(d.items || [])).catch(() => setRuns([]));
   };
-  const fresh = () => { setSelected(null); setName("New workflow"); setDescription(""); setTrigger("contact.created"); setSteps([{ type: "create_task", title: "Follow up with contact" }]); setRuns([]); setNotice(""); };
+  const fresh = () => { setSelected(null); setName("New workflow"); setDescription(""); setTrigger("contact.created"); setSteps([{ type: "create_task", title: "Follow up with contact" }]); setScheduleIntervalMinutes("1440"); setRuns([]); setNotice(""); };
 
   const save = async () => {
     setSaving(true); setNotice("");
     try {
-      const body = { name, description, trigger_type: trigger, trigger_config: {}, steps };
+      const body = { name, description, trigger_type: trigger, trigger_config: trigger === "scheduled" ? { interval_minutes: Number(scheduleIntervalMinutes) } : {}, steps };
       const response = await fetch(API + (selected ? "/v1/workflows/" + selected.workflow_id : "/v1/workflows"), {
         method: selected ? "PATCH" : "POST", headers: headers(), body: JSON.stringify(selected ? body : body),
       });
@@ -130,7 +130,7 @@ export default function AutomationsPage() {
   return <main className="min-h-screen bg-[#f6f7fb] text-slate-900">
     <div className="mx-auto max-w-[1440px] p-5 md:p-8">
       <header className="mb-7 flex flex-wrap items-center justify-between gap-4">
-        <div><div className="mb-2 flex items-center gap-2 text-xs font-semibold uppercase tracking-[.18em] text-indigo-600"><Workflow size={15}/> Automation studio</div><h1 className="text-3xl font-bold tracking-tight">Workflows</h1><p className="mt-1 text-sm text-slate-500">Build repeatable customer journeys across your workspace.</p></div>
+        <div><div className="mb-2 flex items-center gap-2 text-xs font-semibold uppercase tracking-[.18em] text-indigo-600"><Workflow size={15}/> Automation studio</div><h1 className="text-3xl font-bold tracking-tight">Workflows</h1><div className="mt-2"><a className="text-sm font-semibold text-indigo-600 underline" href="/app/workflows/dead-letters">Open dead-letter queue and worker failures</a></div><p className="mt-1 text-sm text-slate-500">Build repeatable customer journeys across your workspace.</p></div>
         <button onClick={fresh} className="flex items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-indigo-700"><Plus size={16}/> New workflow</button>
       </header>
       {notice && <div className="mb-5 rounded-xl border border-indigo-100 bg-indigo-50 px-4 py-3 text-sm text-indigo-800">{notice}</div>}
@@ -141,6 +141,7 @@ export default function AutomationsPage() {
         </aside>
         <section className="min-w-0 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm md:p-7">
           <div className="mb-6 flex flex-wrap items-start justify-between gap-3"><div><div className="flex items-center gap-2 text-sm font-semibold text-indigo-600"><Sparkles size={16}/> Workflow builder</div><p className="mt-1 text-xs text-slate-500">Define a trigger, add actions, then publish.</p></div>{selected && <span className="rounded-lg bg-slate-100 px-3 py-1.5 text-xs text-slate-600">Version {selected.version} · {selected.status}</span>}</div>
+          {trigger === "scheduled" && <label className="mt-4 block text-sm font-medium">Run every (minutes; 15–43200)<input type="number" min={15} max={43200} value={scheduleIntervalMinutes} onChange={e => setScheduleIntervalMinutes(e.target.value)} disabled={!canEdit} className="mt-1.5 w-full rounded-xl border border-slate-200 px-3 py-2.5"/></label>}
           <div className="grid gap-4 md:grid-cols-2">
             <label className="block text-sm font-medium">Workflow name<input disabled={!canEdit} value={name} onChange={e => setName(e.target.value)} className="mt-1.5 w-full rounded-xl border border-slate-200 px-3 py-2.5 outline-none focus:border-indigo-400"/></label>
             <label className="block text-sm font-medium">Trigger<select disabled={!canEdit} value={trigger} onChange={e => setTrigger(e.target.value)} className="mt-1.5 w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5">{triggers.map(([value,label]) => <option key={value} value={value}>{label}</option>)}</select></label>
