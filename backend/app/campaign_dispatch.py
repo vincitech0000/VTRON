@@ -268,8 +268,6 @@ def check_approved_template(
             return DispatchEligibility(False, "approved_email_template_missing_subject_or_body")
         if content.get("subject") != approved_subject or content.get("body") != approved_body:
             return DispatchEligibility(False, "template_content_mismatch")
-    elif content.get("body") != approved_body:
-        return DispatchEligibility(False, "template_content_mismatch")
     return DispatchEligibility(
         True, template_id=template_id, subject=approved_subject or None, body=approved_body or None
     )
