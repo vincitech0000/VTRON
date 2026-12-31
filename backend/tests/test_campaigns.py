@@ -293,3 +293,93 @@ def test_schedule_rejects_unsupported_channel_before_writing_due_index():
         )
     assert exc.value.status_code==503
     assert not any("INSERT INTO campaign_schedule_due_by_shard" in q for q,_ in session.calls)
+
+
+def test_launch_rejects_campaign_without_owner_approval_before_provider_checks():
+    tid,cid=uuid4(),uuid4()
+    campaign=SimpleNamespace(channel="email",status="draft",scheduled_at=None,audience_json="{}",content_json="{}")
+    class ApprovalSession:
+        def __init__(self): self.calls=[]
+        def execute(self,query,params):
+            self.calls.append((query,params))
+            if "FROM campaigns_by_tenant" in query: return Result(campaign)
+            if "FROM campaign_approval_by_campaign" in query: return Result(None)
+            raise AssertionError("No provider or campaign writes before approval")
+    session=ApprovalSession()
+    request=SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(cassandra_session=session)))
+    with pytest.raises(HTTPException) as exc:
+        campaigns.launch_campaign(str(cid),request,{"tenant_id":str(tid),"user_id":str(uuid4())})
+    assert exc.value.status_code==409
+    assert "approval is required" in exc.value.detail.lower()
+    assert not any("UPDATE campaigns_by_tenant" in query for query,_ in session.calls)
+
+
+def test_submit_campaign_for_approval_creates_pending_request_and_audit():
+    tid,cid,actor=uuid4(),uuid4(),uuid4()
+    class ApprovalSession:
+        def __init__(self): self.calls=[]
+        def execute(self,query,params):
+            self.calls.append((query,params))
+            if "FROM campaigns_by_tenant" in query: return Result(SimpleNamespace(status="draft"))
+            if "FROM campaign_approval_by_campaign" in query: return Result(None)
+            if "INSERT INTO campaign_approval_by_campaign" in query: return Result(SimpleNamespace(applied=True))
+            return Result(None)
+    session=ApprovalSession()
+    request=SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(cassandra_session=session)))
+    result=campaigns.submit_campaign_for_approval(
+        str(cid),campaigns.CampaignApprovalDecisionInput(note="Ready for review"),request,
+        {"tenant_id":str(tid),"user_id":str(actor),"role":"agent"},
+    )
+    assert result["approval_status"]=="pending"
+    insert=next(call for call in session.calls if "INSERT INTO campaign_approval_by_campaign" in call[0])
+    assert insert[1][0:3]==(tid,cid,"pending")
+    assert any("INSERT INTO campaign_approval_events_by_tenant" in q for q,_ in session.calls)
+
+
+def test_approve_campaign_is_owner_admin_only_and_uses_compare_and_set():
+    tid,cid,actor=uuid4(),uuid4(),uuid4()
+    class ApprovalSession:
+        def __init__(self): self.calls=[]
+        def execute(self,query,params):
+            self.calls.append((query,params))
+            if "FROM campaign_approval_by_campaign" in query:
+                return Result(SimpleNamespace(approval_status="pending"))
+            if "UPDATE campaign_approval_by_campaign" in query:
+                return Result(SimpleNamespace(applied=True))
+            return Result(None)
+    session=ApprovalSession()
+    request=SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(cassandra_session=session)))
+    with pytest.raises(HTTPException) as exc:
+        campaigns.approve_campaign(
+            str(cid),campaigns.CampaignApprovalDecisionInput(note="OK"),request,
+            {"tenant_id":str(tid),"user_id":str(actor),"role":"agent"},
+        )
+    assert exc.value.status_code==403
+    assert not any("UPDATE campaign_approval_by_campaign" in q for q,_ in session.calls)
+    result=campaigns.approve_campaign(
+        str(cid),campaigns.CampaignApprovalDecisionInput(note="OK"),request,
+        {"tenant_id":str(tid),"user_id":str(actor),"role":"owner"},
+    )
+    assert result["approval_status"]=="approved"
+    update=next(call for call in session.calls if "UPDATE campaign_approval_by_campaign" in call[0])
+    assert "IF approval_status=%s" in update[0]
+    assert update[1][-1]=="pending"
+
+
+def test_reject_campaign_persists_rejection_note():
+    tid,cid,actor=uuid4(),uuid4(),uuid4()
+    class ApprovalSession:
+        def execute(self,query,params):
+            if "FROM campaign_approval_by_campaign" in query:
+                return Result(SimpleNamespace(approval_status="pending"))
+            if "UPDATE campaign_approval_by_campaign" in query:
+                assert params[0]=="rejected"
+                assert params[3]=="Please revise the audience"
+                return Result(SimpleNamespace(applied=True))
+            return Result(None)
+    request=SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(cassandra_session=ApprovalSession())))
+    result=campaigns.reject_campaign(
+        str(cid),campaigns.CampaignApprovalDecisionInput(note="Please revise the audience"),request,
+        {"tenant_id":str(tid),"user_id":str(actor),"role":"admin"},
+    )
+    assert result["approval_status"]=="rejected"
