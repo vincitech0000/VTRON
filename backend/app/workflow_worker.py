@@ -9,7 +9,9 @@ import logging
 import os
 import time
 from datetime import datetime, timedelta, timezone
-from uuid import NAMESPACE_URL, UUID, uuid1, uuid5
+from uuid import NAMESPACE_URL, UUID, uuid1, uuid4, uuid5
+import socket
+from .workflow_events import enqueue_workflow_event
 
 from cassandra.auth import PlainTextAuthProvider
 from cassandra.cluster import Cluster
@@ -20,6 +22,8 @@ log = logging.getLogger("vytron.workflow_worker")
 SHARDS = 16
 MAX_ATTEMPTS = 5
 TOPIC = "vytron.workflow.events"
+SCHEDULER_LEASE_NAME = "workflow-scheduler"
+SCHEDULER_LEASE_SECONDS = 30
 
 
 def stable_id(run_id: UUID, step_key: str) -> UUID:
@@ -239,7 +243,16 @@ def process_run(session, event):
             ("failed" if failed else "queued",attempts,datetime.now(timezone.utc),str(exc)[:1000],tenant_id,run_id),
         )
         if failed:
-            _update_run(session,tenant_id,workflow_id,run_id,"failed",datetime.now(timezone.utc),str(exc)[:1000])
+            failed_at = datetime.now(timezone.utc)
+            error_text = str(exc)[:1000]
+            _update_run(session,tenant_id,workflow_id,run_id,"failed",failed_at,error_text)
+            session.execute(
+                "INSERT INTO workflow_dead_letters_by_tenant "
+                "(tenant_id,run_id,workflow_id,failed_at,trigger_source,attempts,error_text,payload_json,status,retry_count,resolved_at) "
+                "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+                (tenant_id,run_id,workflow_id,failed_at,event.get("trigger_type") or event.get("kind"),
+                 attempts,error_text,json.dumps(payload),"open",0,None),
+            )
             return
         raise
 
@@ -285,34 +298,153 @@ def process_trigger(session, event):
         })
 
 
+def acquire_workflow_scheduler_lease(session, worker_id, lease_token, now=None):
+    """Single-leader lease for scanners; Kafka consumers may still scale out."""
+    now = now or datetime.now(timezone.utc)
+    lease_until = now + timedelta(seconds=SCHEDULER_LEASE_SECONDS)
+    row = session.execute(
+        "SELECT worker_id,lease_token,lease_until FROM workflow_scheduler_leases_by_name WHERE lease_name=%s",
+        (SCHEDULER_LEASE_NAME,),
+    ).one()
+    if row is None:
+        session.execute(
+            "INSERT INTO workflow_scheduler_leases_by_name (lease_name,worker_id,lease_token,lease_until,updated_at) "
+            "VALUES (%s,%s,%s,%s,%s) IF NOT EXISTS",
+            (SCHEDULER_LEASE_NAME,worker_id,lease_token,lease_until,now),
+        )
+        row = session.execute(
+            "SELECT worker_id,lease_token,lease_until FROM workflow_scheduler_leases_by_name WHERE lease_name=%s",
+            (SCHEDULER_LEASE_NAME,),
+        ).one()
+    if not row:
+        return False
+    current_until = row.lease_until
+    current_token = row.lease_token
+    if str(row.worker_id) == worker_id and current_token == lease_token:
+        result = session.execute(
+            "UPDATE workflow_scheduler_leases_by_name SET lease_until=%s,updated_at=%s "
+            "WHERE lease_name=%s IF lease_token=%s",
+            (lease_until,now,SCHEDULER_LEASE_NAME,lease_token),
+        ).one()
+        return bool(getattr(result,"applied",False))
+    if current_until and current_until > now:
+        return False
+    result = session.execute(
+        "UPDATE workflow_scheduler_leases_by_name SET worker_id=%s,lease_token=%s,lease_until=%s,updated_at=%s "
+        "WHERE lease_name=%s IF lease_token=%s AND lease_until=%s",
+        (worker_id,lease_token,lease_until,now,SCHEDULER_LEASE_NAME,current_token,current_until),
+    ).one()
+    return bool(getattr(result,"applied",False))
+
+
+def _publish_due_scheduled_workflows(session, tenant_id, workflow_id, version, due_at, interval_minutes):
+    event_key = f"scheduled:{tenant_id}:{workflow_id}:{due_at.isoformat()}"
+    payload = {"kind":"trigger","tenant_id":str(tenant_id),"trigger_type":"scheduled",
+               "resource_type":"workflow","resource_id":str(workflow_id),
+               "occurred_at":due_at.isoformat(),"payload":{"scheduled_for":due_at.isoformat()},
+               "actor_id":None}
+    enqueue_workflow_event(session,tenant_id,payload,event_key,due_at)
+    next_due = due_at + timedelta(minutes=interval_minutes)
+    session.execute(
+        "INSERT INTO workflow_schedule_due_by_shard (shard,due_at,tenant_id,workflow_id,version,interval_minutes) "
+        "VALUES (%s,%s,%s,%s,%s,%s)",
+        (tenant_id.int % SHARDS,next_due,tenant_id,workflow_id,version,interval_minutes),
+    )
+
+
+def _scan_task_overdue(session, shard, now):
+    rows = list(session.execute(
+        "SELECT shard,due_at,tenant_id,task_id,contact_id,title,status FROM tasks_due_by_shard "
+        "WHERE shard=%s AND due_at<=%s LIMIT 100",
+        (shard,now),
+    ))
+    for row in rows:
+        if str(row.status or "").casefold() not in {"open","pending","in_progress","in progress"}:
+            session.execute(
+                "DELETE FROM tasks_due_by_shard WHERE shard=%s AND due_at=%s AND task_id=%s",
+                (row.shard,row.due_at,row.task_id),
+            )
+            continue
+        marker = session.execute(
+            "INSERT INTO task_overdue_events_by_tenant (tenant_id,task_id,due_at,event_id,emitted_at) "
+            "VALUES (%s,%s,%s,%s,%s) IF NOT EXISTS",
+            (row.tenant_id,row.task_id,row.due_at,uuid5(NAMESPACE_URL,f"task-overdue:{row.tenant_id}:{row.task_id}:{row.due_at.isoformat()}"),now),
+        ).one()
+        if bool(getattr(marker,"applied",False)):
+            event_key = f"task-overdue:{row.tenant_id}:{row.task_id}:{row.due_at.isoformat()}"
+            event = {"kind":"trigger","tenant_id":str(row.tenant_id),"trigger_type":"task.overdue",
+                     "resource_type":"task","resource_id":str(row.task_id),"occurred_at":now.isoformat(),
+                     "payload":{"task_id":str(row.task_id),"contact_id":str(row.contact_id) if row.contact_id else None,
+                                "title":row.title,"due_at":row.due_at.isoformat(),"status":row.status},
+                     "actor_id":None}
+            enqueue_workflow_event(session,row.tenant_id,event,event_key,now)
+        session.execute(
+            "DELETE FROM tasks_due_by_shard WHERE shard=%s AND due_at=%s AND task_id=%s",
+            (row.shard,row.due_at,row.task_id),
+        )
+
+
 def scheduler_loop(session, producer):
+    worker_id = os.getenv("VYTRON_WORKFLOW_WORKER_ID") or socket.gethostname()
+    lease_token = uuid4()
+    environment = os.getenv("VYTRON_ENVIRONMENT_ID","default")
     while True:
         now = datetime.now(timezone.utc)
-        for shard in range(SHARDS):
-            try:
-                pending = list(session.execute(
-                    "SELECT shard,created_at,event_id,payload_json FROM workflow_outbox_by_shard WHERE shard=%s LIMIT 100",
-                    (shard,),
-                ))
-                for item in pending:
-                    producer.send(TOPIC,key=str(item.event_id),value=json.loads(item.payload_json)).get(timeout=10)
-                    session.execute(
-                        "DELETE FROM workflow_outbox_by_shard WHERE shard=%s AND created_at=%s AND event_id=%s",
-                        (item.shard,item.created_at,item.event_id),
-                    )
-                rows = list(session.execute(
-                    "SELECT shard,due_at,run_id,tenant_id,workflow_id FROM workflow_waits_by_shard WHERE shard=%s AND due_at<=%s LIMIT 100",
-                    (shard,now),
-                ))
-                for row in rows:
-                    event = {"kind":"resume","tenant_id":str(row.tenant_id),"workflow_id":str(row.workflow_id),"run_id":str(row.run_id)}
-                    producer.send(TOPIC,key=str(row.run_id),value=event).get(timeout=10)
-                    session.execute(
-                        "DELETE FROM workflow_waits_by_shard WHERE shard=%s AND due_at=%s AND run_id=%s",
-                        (row.shard,row.due_at,row.run_id),
-                    )
-            except Exception:
-                log.exception("Workflow wait scheduler failed for shard %s",shard)
+        try:
+            if not acquire_workflow_scheduler_lease(session,worker_id,lease_token,now):
+                time.sleep(2)
+                continue
+            for shard in range(SHARDS):
+                try:
+                    pending = list(session.execute(
+                        "SELECT shard,created_at,event_id,payload_json FROM workflow_outbox_by_shard WHERE shard=%s LIMIT 100",
+                        (shard,),
+                    ))
+                    for item in pending:
+                        producer.send(TOPIC,key=str(item.event_id),value=json.loads(item.payload_json)).get(timeout=10)
+                        session.execute(
+                            "DELETE FROM workflow_outbox_by_shard WHERE shard=%s AND created_at=%s AND event_id=%s",
+                            (item.shard,item.created_at,item.event_id),
+                        )
+                    waits = list(session.execute(
+                        "SELECT shard,due_at,run_id,tenant_id,workflow_id FROM workflow_waits_by_shard WHERE shard=%s AND due_at<=%s LIMIT 100",
+                        (shard,now),
+                    ))
+                    for row in waits:
+                        event = {"kind":"resume","tenant_id":str(row.tenant_id),"workflow_id":str(row.workflow_id),"run_id":str(row.run_id)}
+                        producer.send(TOPIC,key=str(row.run_id),value=event).get(timeout=10)
+                        session.execute(
+                            "DELETE FROM workflow_waits_by_shard WHERE shard=%s AND due_at=%s AND run_id=%s",
+                            (row.shard,row.due_at,row.run_id),
+                        )
+                    scheduled = list(session.execute(
+                        "SELECT shard,due_at,tenant_id,workflow_id,version,interval_minutes "
+                        "FROM workflow_schedule_due_by_shard WHERE shard=%s AND due_at<=%s LIMIT 100",
+                        (shard,now),
+                    ))
+                    for row in scheduled:
+                        workflow = session.execute(
+                            "SELECT status,trigger_type,version FROM workflows_by_tenant WHERE tenant_id=%s AND workflow_id=%s",
+                            (row.tenant_id,row.workflow_id),
+                        ).one()
+                        if workflow and workflow.status == "published" and workflow.trigger_type == "scheduled":
+                            _publish_due_scheduled_workflows(
+                                session,row.tenant_id,row.workflow_id,workflow.version,row.due_at,row.interval_minutes
+                            )
+                        session.execute(
+                            "DELETE FROM workflow_schedule_due_by_shard WHERE shard=%s AND due_at=%s AND tenant_id=%s AND workflow_id=%s",
+                            (row.shard,row.due_at,row.tenant_id,row.workflow_id),
+                        )
+                    _scan_task_overdue(session,shard,now)
+                except Exception:
+                    log.exception("Workflow scheduler failed for shard %s",shard)
+            session.execute(
+                "INSERT INTO workflow_worker_heartbeat_by_environment "
+                "(environment_id,worker_id,last_seen_at,last_success_at,last_error_code) VALUES (%s,%s,%s,%s,%s)",
+                (environment,worker_id,datetime.now(timezone.utc),datetime.now(timezone.utc),None),
+            )
+        except Exception:
+            log.exception("Workflow scheduler lease or heartbeat failed")
         time.sleep(1)
 
 
