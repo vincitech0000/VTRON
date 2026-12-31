@@ -89,11 +89,23 @@ class ResendEmailAdapter:
         ):
             raise DispatchBlocked("A valid Resend idempotency key is required")
 
+        unsubscribe_url = str(request.variables.get("unsubscribe_url") or "").strip()
+        if not unsubscribe_url:
+            raise DispatchBlocked("A signed visible unsubscribe URL is required before campaign Email can be sent")
+        from urllib.parse import urlparse
+        parsed_unsubscribe = urlparse(unsubscribe_url)
+        if parsed_unsubscribe.scheme != "https" or not parsed_unsubscribe.netloc:
+            raise DispatchBlocked("Campaign unsubscribe URL must use HTTPS")
+        visible_body = body.rstrip() + "\\n\\nUnsubscribe: " + unsubscribe_url
         payload = {
             "from": self.from_email,
             "to": [recipient],
             "subject": subject[:998],
-            "text": body,
+            "text": visible_body,
+            "headers": {
+                "List-Unsubscribe": "<" + unsubscribe_url + ">",
+                "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
+            },
         }
         request_body = json.dumps(
             payload, separators=(",", ":"), sort_keys=True
