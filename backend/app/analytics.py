@@ -6,6 +6,7 @@ import os
 import secrets
 from pathlib import Path
 from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal, InvalidOperation
 from uuid import UUID, uuid4
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse, StreamingResponse, Response
@@ -2353,4 +2354,157 @@ def report_delivery_monitor(request: Request, user=Depends(owner)):
         },
         "smtp_configured": bool(os.getenv("SMTP_HOST")),
         "recent_failed_runs_7d": recent_failures,
+    }
+
+
+MAX_AGENT_WORKLOAD_EVENTS = 20000
+MAX_REVENUE_DEAL_ROWS = 10000
+AGENT_WORKLOAD_METRICS = ("outbound_messages", "tasks_created", "deals_created")
+
+
+@router.get("/analytics/agent-workload")
+def analytics_agent_workload(
+    request: Request,
+    days: int = Query(30, ge=1, le=30),
+    user=Depends(current_user),
+):
+    """Count attributable CRM actions by actor; inbound/system events are not agent work."""
+    session = request.app.state.cassandra_session
+    tenant_id = UUID(user["tenant_id"])
+    today = datetime.now(timezone.utc).date()
+    agents = {}
+    unattributed = {metric: 0 for metric in AGENT_WORKLOAD_METRICS}
+    scanned = 0
+
+    for offset in range(days):
+        day = today - timedelta(days=offset)
+        for metric in AGENT_WORKLOAD_METRICS:
+            remaining = MAX_AGENT_WORKLOAD_EVENTS - scanned
+            if remaining <= 0:
+                raise HTTPException(
+                    413,
+                    "Agent workload exceeds the 20,000-event scan budget; narrow the date range",
+                )
+            rows = list(session.execute(
+                "SELECT actor_id,event_type FROM analytics_events_by_tenant_day "
+                "WHERE tenant_id=%s AND metric_day=%s AND metric=%s LIMIT %s",
+                (tenant_id,day,metric,remaining + 1),
+            ))
+            if len(rows) > remaining:
+                raise HTTPException(
+                    413,
+                    "Agent workload exceeds the 20,000-event scan budget; narrow the date range",
+                )
+            scanned += len(rows)
+            for row in rows:
+                actor_id = getattr(row,"actor_id",None)
+                if actor_id is None:
+                    unattributed[metric] += 1
+                    continue
+                key = str(actor_id)
+                aggregate = agents.setdefault(
+                    key, {"actor_id": key, **{name: 0 for name in AGENT_WORKLOAD_METRICS}}
+                )
+                aggregate[metric] += 1
+
+    results = []
+    for item in agents.values():
+        item["total_actions"] = sum(item[metric] for metric in AGENT_WORKLOAD_METRICS)
+        results.append(item)
+    results.sort(key=lambda item: (-item["total_actions"], item["actor_id"]))
+    return {
+        "days": days,
+        "timezone": "UTC",
+        "metric_definitions": {
+            "outbound_messages": "Outbound message records attributed to an actor",
+            "tasks_created": "Task records created by an actor",
+            "deals_created": "Deal records created by an actor",
+        },
+        "agents": results[:50],
+        "unattributed_events": unattributed,
+        "scanned_events": scanned,
+        "note": (
+            "This is an activity count, not an employee productivity score. It excludes inbound "
+            "messages and events without an actor ID. Historical actions before instrumentation "
+            "are not inferred; deleted users may appear as actor IDs."
+        ),
+    }
+
+
+@router.get("/analytics/revenue")
+def analytics_revenue(
+    request: Request,
+    limit: int = Query(10000, ge=1, le=MAX_REVENUE_DEAL_ROWS),
+    user=Depends(current_user),
+):
+    """Current CRM opportunity snapshot grouped by currency; not accounting revenue."""
+    session = request.app.state.cassandra_session
+    tenant_id = UUID(user["tenant_id"])
+    rows = list(session.execute(
+        "SELECT deal_id,value,currency,status,stage FROM deals_by_tenant "
+        "WHERE tenant_id=%s LIMIT %s",
+        (tenant_id,limit + 1),
+    ))
+    if len(rows) > limit:
+        raise HTTPException(
+            413,
+            "Revenue snapshot exceeds the deal scan budget; reduce the requested row limit",
+        )
+
+    currencies = {}
+    skipped_values = 0
+    for row in rows:
+        currency = str(getattr(row,"currency",None) or "UNSPECIFIED").upper()[:12]
+        bucket = currencies.setdefault(
+            currency,
+            {
+                "currency": currency,
+                "won_deal_count": 0,
+                "open_deal_count": 0,
+                "lost_deal_count": 0,
+                "won_deal_value": Decimal("0"),
+                "open_pipeline_value": Decimal("0"),
+                "lost_deal_value": Decimal("0"),
+            },
+        )
+        raw_value = getattr(row,"value",None)
+        try:
+            value = Decimal(str(raw_value)) if raw_value is not None else Decimal("0")
+            if not value.is_finite():
+                raise InvalidOperation
+        except (InvalidOperation, ValueError, TypeError):
+            skipped_values += 1
+            value = Decimal("0")
+
+        state = " ".join(
+            str(getattr(row,field,None) or "").casefold().replace("_"," ").split()
+            for field in ("status","stage")
+        )
+        if "won" in state or "closed won" in state:
+            bucket["won_deal_count"] += 1
+            bucket["won_deal_value"] += value
+        elif "lost" in state or "closed lost" in state:
+            bucket["lost_deal_count"] += 1
+            bucket["lost_deal_value"] += value
+        else:
+            bucket["open_deal_count"] += 1
+            bucket["open_pipeline_value"] += value
+
+    output = []
+    for item in currencies.values():
+        for field in ("won_deal_value","open_pipeline_value","lost_deal_value"):
+            item[field] = str(item[field].quantize(Decimal("0.01")))
+        output.append(item)
+    output.sort(key=lambda item: item["currency"])
+    return {
+        "as_of": datetime.now(timezone.utc).isoformat(),
+        "source": "deals_by_tenant",
+        "currency_groups": output,
+        "deal_count": len(rows),
+        "skipped_invalid_values": skipped_values,
+        "note": (
+            "This is a current CRM deal-value snapshot, not recognized accounting revenue or "
+            "cash collected. Won value is based on deal status or stage containing 'won'; open "
+            "pipeline excludes won and lost deals. Values are never summed across currencies."
+        ),
     }
