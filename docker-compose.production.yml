@@ -107,6 +107,21 @@ services:
       - ${CASSANDRA_SSL_CA_FILE_HOST:?Set CASSANDRA_SSL_CA_FILE_HOST}:/run/secrets/cassandra-ca.pem:ro
     networks: [vytron]
 
+  customer360-reconciliation-worker:
+    build:
+      context: ./backend
+    command: ["python", "-m", "app.customer360_reconciliation_worker"]
+    restart: unless-stopped
+    env_file: [.env.production]
+    environment:
+      VYTRON_ENVIRONMENT: production
+      CASSANDRA_SSL_ENABLED: "true"
+      CASSANDRA_SSL_CA_FILE: /run/secrets/cassandra-ca.pem
+      CASSANDRA_CONSISTENCY_LEVEL: LOCAL_QUORUM
+    volumes:
+      - ${CASSANDRA_SSL_CA_FILE_HOST:?Set CASSANDRA_SSL_CA_FILE_HOST}:/run/secrets/cassandra-ca.pem:ro
+    networks: [vytron]
+
   email-inbox-sync-worker:
     build:
       context: ./backend
