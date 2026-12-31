@@ -506,3 +506,13 @@ CREATE TABLE IF NOT EXISTS vytron.task_overdue_events_by_tenant (
   tenant_id uuid, task_id uuid, due_at timestamp, event_id uuid, emitted_at timestamp,
   PRIMARY KEY ((tenant_id), task_id, due_at)
 );
+
+
+-- Rotating sessions and immediate access-token revocation.
+CREATE TABLE IF NOT EXISTS vytron.auth_refresh_sessions_by_token_hash (
+  token_hash text PRIMARY KEY, tenant_id uuid, user_id uuid, created_at timestamp,
+  expires_at timestamp, revoked_at timestamp
+);
+CREATE TABLE IF NOT EXISTS vytron.auth_revoked_access_tokens_by_jti (
+  jti text PRIMARY KEY, revoked_at timestamp
+);
