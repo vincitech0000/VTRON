@@ -563,3 +563,13 @@ CREATE TABLE IF NOT EXISTS vytron.campaign_scheduler_worker_heartbeat_by_environ
   last_success_at timestamp, last_error_code text,
   launched_count int, deferred_count int, removed_count int
 );
+
+
+-- Tenant-selected local Ollama model preferences. Model selection is validated
+-- against models installed on the local Ollama instance before it is saved.
+CREATE TABLE IF NOT EXISTS vytron.ai_preferences_by_tenant (
+  tenant_id uuid PRIMARY KEY,
+  model text,
+  updated_at timestamp,
+  updated_by uuid
+);
