@@ -1,4 +1,5 @@
 "use client";
+import { apiFetch } from "../../lib/api";
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { CSSProperties, FormEvent } from "react";
@@ -57,7 +58,7 @@ export default function MailPage() {
 
   const call = useCallback(async (path: string, options: RequestInit = {}) => {
     const formBody = typeof FormData !== "undefined" && options.body instanceof FormData;
-    const response = await fetch(API + path, {
+    const response = await apiFetch(API + path, {
       ...options,
       credentials: "include",
       headers: {
@@ -253,7 +254,7 @@ export default function MailPage() {
 
   async function downloadAttachment(message: FullMessage, attachment: Attachment) {
     try {
-      const response = await fetch(API + "/v1/mail/messages/" + encodeURIComponent(message.id) + "/attachments/" + encodeURIComponent(attachment.blob_id), {
+      const response = await apiFetch(API + "/v1/mail/messages/" + encodeURIComponent(message.id) + "/attachments/" + encodeURIComponent(attachment.blob_id), {
         headers: { Authorization: "Bearer " + token }, credentials: "include", cache: "no-store",
       });
       if (!response.ok) {
