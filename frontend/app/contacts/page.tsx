@@ -1,4 +1,5 @@
 "use client";
+import { apiFetch } from "../../lib/api";
 import Link from "next/link";
 import { useEffect, useState } from "react";
 
@@ -10,7 +11,7 @@ export default function ContactsPage() {
   useEffect(()=>{
     const token=localStorage.getItem("vytron_token");
     if(!token){setError("Sign in to view workspace contacts.");setLoading(false);return;}
-    fetch("/v1/contacts?limit=200",{headers:{Authorization:"Bearer "+token}})
+    apiFetch("/v1/contacts?limit=200",{headers:{Authorization:"Bearer "+token}})
       .then(async r=>{if(!r.ok) throw new Error("Unable to load contacts ("+r.status+").");return r.json();})
       .then(d=>setItems(d.items||[])).catch(e=>setError(e.message)).finally(()=>setLoading(false));
   },[]);
