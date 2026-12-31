@@ -9,6 +9,7 @@ import hashlib
 import hmac
 import json
 import os
+from datetime import datetime, timezone
 from urllib.parse import quote, urlparse
 from uuid import UUID
 
@@ -93,7 +94,7 @@ def verify_campaign_unsubscribe(token: str = Query(..., min_length=20, max_lengt
 
 
 @router.post("/campaign-unsubscribe")
-async def one_click_campaign_unsubscribe(token: str = Query(..., min_length=20, max_length=4096), request: Request = None):
+async def one_click_campaign_unsubscribe(request: Request, token: str = Query(..., min_length=20, max_length=4096)):
     """RFC 8058 POST endpoint. GET requests never mutate customer consent."""
     try:
         tenant_id, contact_id = verify_unsubscribe_token(token)
@@ -124,7 +125,7 @@ async def one_click_campaign_unsubscribe(token: str = Query(..., min_length=20, 
         "WHERE tenant_id=%s AND contact_id=%s AND channel=%s",
         (tenant_id, contact_id, "email"),
     ).one()
-    now = __import__("datetime").datetime.now(__import__("datetime").timezone.utc)
+    now = datetime.now(timezone.utc)
     if not existing:
         session.execute(
             "INSERT INTO contact_channel_consent_by_contact "
