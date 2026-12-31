@@ -55,13 +55,36 @@ def analytics_overview(
     for offset in reversed(range(days)):
         day = today - timedelta(days=offset)
         values = {}
-        for metric in METRICS:
-            row = session.execute(
-                "SELECT COUNT(*) AS total FROM analytics_events_by_tenant_day "
-                "WHERE tenant_id=%s AND metric_day=%s AND metric=%s",
-                (tenant_id, day, metric),
+        dirty = session.execute(
+            "SELECT dirty_token FROM analytics_rollup_dirty_by_shard "
+            "WHERE shard=%s AND tenant_id=%s AND metric_day=%s",
+            (tenant_id.int % 16,tenant_id,day),
+        ).one()
+        rollup = None
+        if not dirty:
+            rollup = session.execute(
+                "SELECT metrics_json,rolled_at FROM analytics_daily_rollups_by_tenant_day "
+                "WHERE tenant_id=%s AND metric_day=%s",
+                (tenant_id,day),
             ).one()
-            count = int(getattr(row, "total", 0) or 0) if row else 0
+        rolled_values = {}
+        if rollup:
+            try:
+                decoded = json.loads(rollup.metrics_json or "{}")
+                if isinstance(decoded, dict):
+                    rolled_values = decoded
+            except (TypeError, ValueError):
+                rolled_values = {}
+        for metric in METRICS:
+            if rollup and not dirty and metric in rolled_values:
+                count = int(rolled_values[metric] or 0)
+            else:
+                row = session.execute(
+                    "SELECT COUNT(*) AS total FROM analytics_events_by_tenant_day "
+                    "WHERE tenant_id=%s AND metric_day=%s AND metric=%s",
+                    (tenant_id, day, metric),
+                ).one()
+                count = int(getattr(row, "total", 0) or 0) if row else 0
             values[metric] = count
             totals[metric] += count
         series.append({"date": day.isoformat(), **values})
