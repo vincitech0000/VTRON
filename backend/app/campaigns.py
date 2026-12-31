@@ -933,6 +933,11 @@ def launch_campaign(campaign_id: str, request: Request, user=Depends(current_use
     if status not in {"draft","scheduled","sending"}:
         raise HTTPException(409, "Only draft, scheduled or already-sending campaigns can be launched")
     scheduled_at = campaign.scheduled_at
+    if status == "scheduled" and scheduled_at is not None:
+        if scheduled_at.tzinfo is None:
+            scheduled_at = scheduled_at.replace(tzinfo=timezone.utc)
+        if scheduled_at > now:
+            raise HTTPException(409, "Campaign is scheduled for a future time")
     if status != "sending":
         next_allowed,window_config=_next_campaign_send_time(session,tid,now)
         if window_config["enabled"] and next_allowed>now:
@@ -954,12 +959,6 @@ def launch_campaign(campaign_id: str, request: Request, user=Depends(current_use
                 )
                 raise HTTPException(409,"Campaign deferred to the next permitted send window: "+next_allowed.isoformat())
             raise HTTPException(409,"Campaign send window is closed. Next permitted time: "+next_allowed.isoformat())
-    if status == "scheduled" and scheduled_at is not None:
-        if scheduled_at.tzinfo is None:
-            scheduled_at = scheduled_at.replace(tzinfo=timezone.utc)
-        if scheduled_at > now:
-            raise HTTPException(409, "Campaign is scheduled for a future time")
-
     provider = load_tenant_provider_config(session,tid,"email")
     if not provider or not provider.get("enabled") or str(provider.get("provider") or "").casefold() != "resend":
         raise HTTPException(503, "Enable the tenant's Resend Email provider before launching this campaign")
