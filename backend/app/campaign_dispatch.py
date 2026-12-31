@@ -32,6 +32,8 @@ class DispatchEligibility:
     eligible: bool
     reason: str | None = None
     template_id: UUID | None = None
+    subject: str | None = None
+    body: str | None = None
 
 
 @dataclass(frozen=True)
@@ -249,17 +251,28 @@ def check_approved_template(
     except (ValueError, TypeError):
         return DispatchEligibility(False, "invalid_template_id")
     row = session.execute(
-        "SELECT channel,status FROM templates_by_tenant "
+        "SELECT channel,status,subject,body FROM templates_by_tenant "
         "WHERE tenant_id=%s AND template_id=%s",
         (tenant_id, template_id),
     ).one()
     if not row:
         return DispatchEligibility(False, "template_not_found")
-    if row.channel != channel:
+    if str(row.channel or "").casefold() != channel:
         return DispatchEligibility(False, "template_channel_mismatch")
     if str(row.status or "").casefold() != "approved":
         return DispatchEligibility(False, "template_not_approved")
-    return DispatchEligibility(True, template_id=template_id)
+    approved_body = str(getattr(row,"body",None) or "")
+    approved_subject = str(getattr(row,"subject",None) or "")
+    if channel == "email":
+        if not approved_subject.strip() or not approved_body.strip():
+            return DispatchEligibility(False, "approved_email_template_missing_subject_or_body")
+        if content.get("subject") != approved_subject or content.get("body") != approved_body:
+            return DispatchEligibility(False, "template_content_mismatch")
+    elif content.get("body") != approved_body:
+        return DispatchEligibility(False, "template_content_mismatch")
+    return DispatchEligibility(
+        True, template_id=template_id, subject=approved_subject or None, body=approved_body or None
+    )
 
 
 def require_provider_configuration(channel: str) -> str:
