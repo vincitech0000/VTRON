@@ -85,7 +85,7 @@ def customer_360(
 class BulkAssociationInput(BaseModel):
     resource_type: Literal["deals", "tasks"]
     resource_ids: list[UUID] = Field(min_length=1, max_length=100)
-    contact_id: UUID | None = None
+    contact_id: UUID | None = Field(...)
 
 
 @router.post("/customer360/associations/bulk")
