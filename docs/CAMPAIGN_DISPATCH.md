@@ -561,3 +561,23 @@ backfill is bounded per tenant and does not enumerate the tenant registry.
 Monitor `campaign_scheduler_worker_heartbeat_by_environment` for last success,
 launches, deferred due rows and errors. Non-Email campaign scheduling is
 rejected until the other channels have safe provider adapters.
+
+
+## Owner/admin campaign approval gate
+
+Every campaign must have a tenant-scoped approval record before it can be scheduled or launched. A campaign creator or authorized workspace member can submit a draft for review:
+
+- `POST /v1/campaigns/{campaign_id}/submit-approval`
+- `POST /v1/campaigns/{campaign_id}/approve` (owner/admin only)
+- `POST /v1/campaigns/{campaign_id}/reject` (owner/admin only)
+- `GET /v1/campaigns/{campaign_id}/approval-history`
+
+The approval decision is protected by a Cassandra compare-and-set update so two admins cannot both decide the same pending request. A rejected campaign may be submitted again; an already-approved or already-pending request cannot be resubmitted. Rejection notes and approval actions are recorded in the tenant- and campaign-scoped append-only event table.
+
+Both schedule and launch endpoints check the approval record. The UI disables queue/schedule actions until the campaign is approved. The launch endpoint independently enforces the gate; hiding a button is not relied on as a security control. Existing campaigns without an approval row are treated as `not_submitted` and must pass through the approval flow before further scheduling or dispatch.
+
+Existing installations must apply `database/campaign_approvals.cql` before using Campaign Studio approval features. Fresh installations include both approval tables in `database/schema.cql`.
+
+## Remaining provider and scheduling constraints
+
+The approval workflow does not make an unimplemented channel safe. Resend Email remains the only installed campaign sender. WhatsApp, Telegram and SMS remain blocked until their provider-specific adapters satisfy documented idempotency, signed callback, opt-out and failure-recovery requirements. Configurable tenant send windows have not yet been implemented; scheduled campaigns use an explicit timezone-aware UTC instant supplied by the operator.
