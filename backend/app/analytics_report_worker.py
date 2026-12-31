@@ -1,5 +1,6 @@
 """Durable scheduled analytics report delivery worker.
 
+from app.cassandra_connection import create_cassandra_cluster
 Run one replica per VYTRON environment. Delivery is at-least-once: a process
 crash after SMTP accepts a message but before the due row is removed can cause
 a duplicate on retry. The worker never sends to addresses outside the tenant.
@@ -14,8 +15,6 @@ from email.message import EmailMessage
 from pathlib import Path
 from uuid import UUID, uuid4
 
-from cassandra.auth import PlainTextAuthProvider
-from cassandra.cluster import Cluster
 
 from app.analytics_alerts import (
     alert_delivery_failure,
@@ -339,12 +338,7 @@ def purge_expired_report_files_once(session, now=None, limit=100):
 
 def main():
     logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
-    hosts = [item.strip() for item in os.getenv("CASSANDRA_HOSTS", "cassandra").split(",") if item.strip()]
-    username, password = os.getenv("CASSANDRA_USERNAME"), os.getenv("CASSANDRA_PASSWORD")
-    auth = PlainTextAuthProvider(username=username, password=password) if username and password else None
-    cluster = Cluster(
-        hosts, port=int(os.getenv("CASSANDRA_PORT", "9042")), auth_provider=auth
-    )
+    cluster = create_cassandra_cluster()
     session = cluster.connect(os.getenv("CASSANDRA_KEYSPACE", "vytron"))
     environment_id = os.getenv("VYTRON_ENVIRONMENT_ID", "default")[:80]
     poll_seconds = max(5, int(os.getenv("VYTRON_REPORT_POLL_SECONDS", "30")))
