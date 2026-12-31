@@ -29,7 +29,9 @@ Acceptance: a repeatable backfill produces the same profile cards after multiple
 - [x] Add approved template eligibility validation and per-channel consent gating.
 - [ ] Complete WhatsApp/Telegram provider adapters and live provider dispatch/callback acceptance.
 - [ ] Add Kafka dispatch queue, rate limits, retries, idempotency, delivery webhooks and unsubscribe handling.
-- [ ] Add resume, approval workflow, send windows and campaign analytics.
+- [x] Add campaign resume controls and campaign delivery analytics.
+- [x] Add tenant-scoped owner/admin campaign approval requests, compare-and-set decisions, immutable approval history and server-side schedule/launch gates.
+- [ ] Add configurable tenant sending windows and defer due campaigns outside allowed local time ranges.
 
 Acceptance: preview counts only eligible, consented recipients; a duplicate queue event cannot send twice; launch is enabled only when the selected provider and webhook are configured.
 
@@ -53,7 +55,7 @@ Acceptance: a worker restart resumes without silently losing a run; each step is
 - [x] Add model health/configuration and configurable tenant-local model selection, restricted to models already installed on Ollama.
 - [x] Add prompt-injection boundaries and bounded conversation context.
 - [x] Add opt-in email/phone-like masking (enabled by default), metadata-only suggestion audit events and tenant-scoped response feedback.
-- [ ] Add optional local contact summaries and knowledge retrieval from tenant-owned sources.
+- [x] Add on-demand local Customer 360 summaries and explicit opt-in knowledge retrieval from tenant-owned sources.
 - [x] Ensure suggestions never send messages; the UI labels them as local drafts.
 
 Acceptance: no customer content is sent to a remote inference endpoint; the UI identifies generated text as a suggestion and does not claim it was sent.
@@ -63,7 +65,7 @@ Acceptance: no customer content is sent to a remote inference endpoint; the UI i
 - [x] Add a live analytics overview API and dashboard.
 - [x] Add a tenant/day analytics rollup worker with conditional dirty-marker clearing and raw-ledger fallback.
 - [x] Add tenant/day metrics for contacts, conversations, deals, tasks and campaigns.
-- [ ] Add agent workload, delivery outcomes and revenue metrics.
+- [x] Add actor-attributed agent workload activity counts, existing campaign delivery outcome analytics, and current CRM pipeline/won/lost deal-value snapshots grouped by currency (not accounting revenue).
 - [x] Add date-range API and dashboard charts.
 - [x] Add tenant-scoped CSV/XLSX/PDF exports, report-download history and configurable report artifact retention with expiry cleanup.
 - [x] Replace illustrative dashboard metrics and activity with live API data or explicit empty states.
@@ -80,7 +82,7 @@ Acceptance: every displayed metric has a defined event source, timezone, aggrega
 
 ## Current implemented scope
 
-Customer 360 includes a tenant-scoped profile, contacts directory, inbox linking, channel consent controls, paged activity, a repeatable tenant backfill, and bulk link/unlink controls for existing deals and tasks. Historical activity is deliberately not fabricated; an attributable source import remains a future feature. Campaign Studio supports drafts, consent-filtered explicit-contact preview, schedule, pause and resume; it does not dispatch messages. Local Ollama reply suggestions are available and never send; owners/admins can inspect Ollama health and choose among locally installed models per workspace. Workspace owners/admins manage tenant-owned knowledge documents, and agents can explicitly opt in to bounded knowledge retrieval for reply drafts. Customer 360 profiles can generate transient summaries from tenant-owned relationship history with default email/phone masking and metadata-only audit. Email/phone-like masking is enabled by default (basic pattern masking, not complete anonymization), and suggestions have metadata-only audit/feedback records. The Kafka worker supports manual, domain, scheduled and task-overdue triggers, durable waits, a lease-elected scheduler, dead-letter requeueing, heartbeat/lease status and idempotent actions with in-app notifications. Analytics includes an idempotent tenant/day event ledger, conditional dirty markers, daily aggregate rollups, raw-ledger fallback for dirty days, and live 7/14/30-day reporting. CSV/XLSX/PDF exports and scheduled report artifact retention are implemented; delivery email and object storage still require live infrastructure acceptance. Provider dispatch outside Resend Email, analytics rollups, additional workflow scheduling/worker orchestration, and live production certification remain pending. Customer 360 index outbox/reconciliation and the current dead-letter UI are implemented in the repository but still require failure-injection and live-cluster acceptance.
+Customer 360 includes a tenant-scoped profile, contacts directory, inbox linking, channel consent controls, paged activity, a repeatable tenant backfill, and bulk link/unlink controls for existing deals and tasks. Historical activity is deliberately not fabricated; an attributable source import remains a future feature. Campaign Studio supports drafts, consent-filtered explicit-contact preview, owner/admin approval gates, schedule, pause and resume; the Resend Email sender remains opt-in and other channels stay blocked. Local Ollama reply suggestions are available and never send; owners/admins can inspect Ollama health and choose among locally installed models per workspace. Workspace owners/admins manage tenant-owned knowledge documents, and agents can explicitly opt in to bounded knowledge retrieval for reply drafts. Customer 360 profiles can generate transient summaries from tenant-owned relationship history with default email/phone masking and metadata-only audit. Email/phone-like masking is enabled by default (basic pattern masking, not complete anonymization), and suggestions have metadata-only audit/feedback records. The Kafka worker supports manual, domain, scheduled and task-overdue triggers, durable waits, a lease-elected scheduler, dead-letter requeueing, heartbeat/lease status and idempotent actions with in-app notifications. Analytics includes an idempotent tenant/day event ledger, conditional dirty markers, daily aggregate rollups, raw-ledger fallback for dirty days, tenant-scoped agent workload counts, campaign delivery outcomes, current CRM opportunity value by currency, and live 7/14/30-day reporting. CSV/XLSX/PDF exports and scheduled report artifact retention are implemented; delivery email and object storage still require live infrastructure acceptance. Provider dispatch outside Resend Email, configurable campaign send windows, advanced analytics semantics beyond actor-ID activity counts and current CRM deal-value snapshots, and live production certification remain pending. Customer 360 index outbox/reconciliation and the current dead-letter UI are implemented in the repository but still require failure-injection and live-cluster acceptance.
 
 ## Safety and rollout constraints
 
