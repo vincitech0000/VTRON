@@ -2477,7 +2477,7 @@ def analytics_revenue(
             value = Decimal("0")
 
         state = " ".join(
-            str(getattr(row,field,None) or "").casefold().replace("_"," ").split()
+            str(getattr(row,field,None) or "").casefold().replace("_"," ")
             for field in ("status","stage")
         )
         if "won" in state or "closed won" in state:
