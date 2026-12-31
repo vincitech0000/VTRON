@@ -14,3 +14,7 @@ CREATE TABLE IF NOT EXISTS vytron.customer360_reconciliation_worker_heartbeat_by
   environment_id text PRIMARY KEY, last_seen_at timestamp, last_success_at timestamp,
   last_error_count int, tenants_seen int, pages_processed int, projections_repaired int
 );
+
+CREATE TABLE IF NOT EXISTS vytron.customer360_reconciliation_shard_state_by_shard (
+  shard int PRIMARY KEY, paging_state blob, updated_at timestamp
+);
