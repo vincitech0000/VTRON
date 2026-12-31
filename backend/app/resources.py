@@ -225,7 +225,7 @@ def update_resource(resource:str,resource_id:str,body:ResourceInput,request:Requ
         if _template_update_requires_reapproval(found,prepared):
             prepared["status"] = "draft"
             assignments.append("status=%s")
-            values.insert(len(values), "draft")
+            values.insert(len(values)-2, "draft")
         next_channel = prepared.get("channel",getattr(found,"channel",None))
         next_subject = prepared.get("subject",getattr(found,"subject",None))
         next_body = prepared.get("body",getattr(found,"body",None))
