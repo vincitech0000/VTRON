@@ -271,6 +271,25 @@ services:
       schema-init:
         condition: service_completed_successfully
 
+  analytics-rollup-worker:
+    build:
+      context: ./backend
+    container_name: vytron-analytics-rollup-worker
+    restart: unless-stopped
+    command: ["python", "-m", "app.analytics_rollup_worker"]
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      CASSANDRA_HOSTS: cassandra
+      CASSANDRA_PORT: 9042
+      CASSANDRA_KEYSPACE: vytron
+      VYTRON_ANALYTICS_ROLLUP_POLL_SECONDS: ${VYTRON_ANALYTICS_ROLLUP_POLL_SECONDS:-60}
+      VYTRON_ENVIRONMENT_ID: ${VYTRON_ENVIRONMENT_ID:-development}
+    depends_on:
+      schema-init:
+        condition: service_completed_successfully
+
   campaign-sender-worker:
     build:
       context: ./backend
