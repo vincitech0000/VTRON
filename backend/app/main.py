@@ -1,5 +1,6 @@
 import os
 import ssl
+import hmac
 from contextlib import asynccontextmanager
 from cassandra import ConsistencyLevel
 from cassandra.cluster import ExecutionProfile, EXEC_PROFILE_DEFAULT
@@ -44,6 +45,51 @@ async def lifespan(app: FastAPI):
     environment = os.getenv("VYTRON_ENVIRONMENT", "development").casefold()
     production = environment == "production"
     ssl_enabled = os.getenv("CASSANDRA_SSL_ENABLED", "false").lower() in {"1", "true", "yes"}
+    token_secret = os.getenv("VYTRON_TOKEN_SECRET", "")
+    if production:
+        required = {
+            "VYTRON_TOKEN_SECRET": token_secret,
+            "VYTRON_BOOTSTRAP_KEY": os.getenv("VYTRON_BOOTSTRAP_KEY", ""),
+            "CASSANDRA_USERNAME": username or "",
+            "CASSANDRA_PASSWORD": password or "",
+            "REDIS_URL": os.getenv("REDIS_URL", ""),
+            "MINIO_ENDPOINT": os.getenv("MINIO_ENDPOINT", ""),
+            "MINIO_ACCESS_KEY": os.getenv("MINIO_ACCESS_KEY", ""),
+            "MINIO_SECRET_KEY": os.getenv("MINIO_SECRET_KEY", ""),
+            "SMTP_HOST": os.getenv("SMTP_HOST", ""),
+            "SMTP_FROM": os.getenv("SMTP_FROM", ""),
+        }
+        missing = [name for name,value in required.items() if not value or value.lower().startswith("replace-")]
+        if missing:
+            raise RuntimeError("Production configuration missing: " + ", ".join(missing))
+        if len(token_secret) < 48:
+            raise RuntimeError("Production VYTRON_TOKEN_SECRET must contain at least 48 characters")
+        if len(os.getenv("VYTRON_BOOTSTRAP_KEY", "")) < 32:
+            raise RuntimeError("Production VYTRON_BOOTSTRAP_KEY must contain at least 32 characters")
+        if not ssl_enabled:
+            raise RuntimeError("Production requires CASSANDRA_SSL_ENABLED=true")
+        if os.getenv("CASSANDRA_CONSISTENCY_LEVEL", "LOCAL_QUORUM").upper() != "LOCAL_QUORUM":
+            raise RuntimeError("Production requires CASSANDRA_CONSISTENCY_LEVEL=LOCAL_QUORUM")
+        if not os.getenv("REDIS_URL", "").startswith("rediss://"):
+            raise RuntimeError("Production requires a TLS-protected Redis URL (rediss://)")
+        if os.getenv("MINIO_SECURE", "false").lower() not in {"1", "true", "yes"}:
+            raise RuntimeError("Production requires TLS for MinIO (MINIO_SECURE=true)")
+        if os.getenv("VYTRON_REQUIRE_REDIS", "false").lower() not in {"1", "true", "yes"}:
+            raise RuntimeError("Production must set VYTRON_REQUIRE_REDIS=true")
+        if os.getenv("VYTRON_REQUIRE_OBJECT_STORAGE", "false").lower() not in {"1", "true", "yes"}:
+            raise RuntimeError("Production must set VYTRON_REQUIRE_OBJECT_STORAGE=true")
+        if os.getenv("VYTRON_RATE_LIMIT_ENABLED", "true").lower() not in {"1", "true", "yes"}:
+            raise RuntimeError("Production rate limiting cannot be disabled")
+        if os.getenv("VYTRON_MAIL_COOKIE_SECURE", "false").lower() not in {"1", "true", "yes"}:
+            raise RuntimeError("Production requires secure mailbox cookies")
+        if os.getenv("SMTP_USE_SSL", "false").lower() not in {"1", "true", "yes"} and os.getenv("SMTP_STARTTLS", "true").lower() not in {"1", "true", "yes"}:
+            raise RuntimeError("Production OTP email delivery requires SMTP TLS")
+        if os.getenv("SMTP_USERNAME") and not os.getenv("SMTP_PASSWORD"):
+            raise RuntimeError("SMTP credentials must be configured together")
+        if not os.getenv("SMTP_USERNAME") or not os.getenv("SMTP_PASSWORD"):
+            raise RuntimeError("Production SMTP authentication is required")
+        if not os.getenv("VYTRON_METRICS_TOKEN") and os.getenv("VYTRON_METRICS_ENABLED", "false").lower() in {"1", "true", "yes"}:
+            raise RuntimeError("VYTRON_METRICS_TOKEN is required when metrics are enabled")
     if production and not ssl_enabled:
         raise RuntimeError("Production requires CASSANDRA_SSL_ENABLED=true")
     ssl_context = None
@@ -128,6 +174,9 @@ app.add_middleware(RateLimitMiddleware)
 cors_origins = [x.strip().rstrip("/") for x in os.getenv(
     "VYTRON_CORS_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000"
 ).split(",") if x.strip()]
+if os.getenv("VYTRON_ENVIRONMENT", "development").casefold() == "production":
+    if not cors_origins or any(not value.startswith("https://") or value == "*" for value in cors_origins):
+        raise RuntimeError("Production VYTRON_CORS_ORIGINS must contain only explicit HTTPS origins")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=cors_origins,
@@ -195,7 +244,11 @@ def readiness():
 
 
 @app.get("/metrics")
-def prometheus_metrics():
+def prometheus_metrics(request):
     if os.getenv("VYTRON_METRICS_ENABLED", "false").lower() not in {"1", "true", "yes"}:
         raise HTTPException(status_code=404, detail="Metrics endpoint is disabled")
+    expected = os.getenv("VYTRON_METRICS_TOKEN", "")
+    supplied = request.headers.get("authorization", "")
+    if not expected or not supplied.startswith("Bearer ") or not hmac.compare_digest(supplied[7:], expected):
+        raise HTTPException(status_code=401, detail="Metrics authentication required")
     return Response(content=metrics_payload(), media_type=metrics_content_type())
