@@ -57,3 +57,18 @@ def test_customer360_outbox_removes_only_after_successful_projection():
     assert process_customer360_outbox_once(session, row.shard) == 1
     assert "INSERT INTO deals_by_contact" in session.calls[1][0]
     assert "DELETE FROM customer360_index_outbox_by_shard" in session.calls[2][0]
+
+
+def test_customer360_deal_outbox_decodes_decimal_values():
+    from decimal import Decimal
+    tenant, contact, deal = uuid4(), uuid4(), uuid4()
+    now = datetime.now(timezone.utc)
+    event = SimpleNamespace(
+        tenant_id=tenant, contact_id=contact, resource_type="deals",
+        action="upsert", updated_at=now, resource_id=deal,
+        payload_json='{"title":"A","value":"1200.50","currency":"INR"}',
+    )
+    session = FakeSession()
+    apply_index_event(session, event)
+    insert = next(call for call in session.calls if "INSERT INTO deals_by_contact" in call[0])
+    assert insert[1][7] == Decimal("1200.50")
