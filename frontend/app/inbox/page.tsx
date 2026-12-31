@@ -33,6 +33,7 @@ export default function InboxPage() {
   const [suggestionCreatedAt,setSuggestionCreatedAt] = useState("");
   const [suggestionFeedback,setSuggestionFeedback] = useState("");
   const [redactPersonalData,setRedactPersonalData] = useState(true);
+  const [suggestionRedacted,setSuggestionRedacted] = useState(true);
   const [suggesting,setSuggesting] = useState(false);
   const [aiModels,setAiModels] = useState<string[]>([]);
   const [aiModel,setAiModel] = useState("");
@@ -143,6 +144,7 @@ export default function InboxPage() {
       setSuggestionEventDay(data.event_day || "");
       setSuggestionCreatedAt(data.created_at || "");
       setSuggestionFeedback("");
+      setSuggestionRedacted(Boolean(data.redacted));
     } catch(e) { setNotice(e instanceof Error ? e.message : "AI suggestion failed."); }
     finally { setSuggesting(false); }
   };
@@ -204,7 +206,7 @@ export default function InboxPage() {
           <div className="vy-messages">
             {messages.length===0 ? <div className="vy-empty"><MessageSquare size={22}/>No messages in this conversation.</div> : messages.map(m=><article key={m.message_id} className={"vy-message "+m.direction}><div className="vy-message-kind">{m.direction==="internal"?"Internal team note":m.direction==="inbound"?(selected.channel==="email"?"Email received":"Customer"):(selected.channel==="email"?"Sent email":"Outbound record")}</div><p>{m.content}</p><time>{stamp(m.created_at)}{m.direction==="outbound" && m.delivery_status==="not_dispatched" ? " · Not sent (provider not connected)" : ""}</time></article>)}
           </div>
-          {suggestion && <div className="vy-ai-suggestion"><div><b>Local AI reply suggestion</b><span>Generated with Ollama · Not sent · {redactPersonalData?"Email/phone masking enabled":"Masking disabled"}</span></div><p>{suggestion}</p><div className="vy-ai-feedback"><button onClick={()=>void navigator.clipboard.writeText(suggestion)}>Copy suggestion</button><span><button disabled={!suggestionId||!!suggestionFeedback} onClick={()=>void submitSuggestionFeedback("helpful")}>Helpful</button><button disabled={!suggestionId||!!suggestionFeedback} onClick={()=>void submitSuggestionFeedback("not_helpful")}>Not helpful</button>{suggestionFeedback&&<small>{suggestionFeedback}</small>}</span></div></div>}
+          {suggestion && <div className="vy-ai-suggestion"><div><b>Local AI reply suggestion</b><span>Generated with Ollama · Not sent · {suggestionRedacted?"Email/phone masking enabled":"Masking disabled"}</span></div><p>{suggestion}</p><div className="vy-ai-feedback"><button onClick={()=>void navigator.clipboard.writeText(suggestion)}>Copy suggestion</button><span><button disabled={!suggestionId||!!suggestionFeedback} onClick={()=>void submitSuggestionFeedback("helpful")}>Helpful</button><button disabled={!suggestionId||!!suggestionFeedback} onClick={()=>void submitSuggestionFeedback("not_helpful")}>Not helpful</button>{suggestionFeedback&&<small>{suggestionFeedback}</small>}</span></div></div>}
           <div className="vy-composer"><div className="vy-internal-label"><Users size={14}/> Internal note · visible to your team only</div><textarea value={draft} onChange={e=>setDraft(e.target.value)} placeholder="Write an internal note for your team…" rows={3}/><div className="vy-composer-foot"><span>Customer delivery is disabled until a channel provider is configured.</span><button disabled={sending || !draft.trim()} onClick={()=>void sendNote()}>{sending?<Loader2 className="spin" size={15}/>:<Send size={15}/>} Add note</button></div></div>
         </> : <div className="vy-empty vy-no-selection"><Inbox size={30}/><b>Select a conversation</b><span>Choose a customer conversation to view its history and collaborate.</span></div>}
       </section>
