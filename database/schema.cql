@@ -552,3 +552,8 @@ CREATE TABLE IF NOT EXISTS vytron.customer360_reconciliation_worker_heartbeat_by
 CREATE TABLE IF NOT EXISTS vytron.customer360_reconciliation_shard_state_by_shard (
   shard int PRIMARY KEY, paging_state blob, updated_at timestamp
 );
+
+CREATE TABLE IF NOT EXISTS vytron.campaign_schedule_due_by_shard (
+  shard int, scheduled_at timestamp, campaign_id uuid, tenant_id uuid,
+  PRIMARY KEY ((shard), scheduled_at, campaign_id)
+) WITH CLUSTERING ORDER BY (scheduled_at ASC, campaign_id ASC);
