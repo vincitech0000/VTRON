@@ -33,6 +33,37 @@ ROLE_METHODS = {
 }
 
 
+def role_can_access(role: str, method: str, path: str) -> bool:
+    """Route-aware RBAC: agents operate customer work, not admin/configuration surfaces."""
+    method = method.upper()
+    path = path.split("?", 1)[0]
+    if role in {"owner", "admin"}:
+        return method in ROLE_METHODS[role] or method in {"HEAD", "OPTIONS"}
+    if role == "viewer":
+        return method in {"GET", "HEAD", "OPTIONS"}
+    if role == "manager":
+        if path.startswith(("/v1/team", "/v1/auth/bootstrap", "/v1/campaign-providers", "/v1/audit")):
+            return False
+        return method in ROLE_METHODS[role] or method in {"HEAD", "OPTIONS"}
+    if role == "agent":
+        read_only_admin = path.startswith((
+            "/v1/team", "/v1/auth/bootstrap", "/v1/campaign-providers",
+            "/v1/audit", "/v1/billing", "/v1/payments", "/v1/upi",
+            "/v1/workflows", "/v1/campaigns", "/v1/segments",
+            "/v1/analytics", "/v1/mailboxes",
+        ))
+        if read_only_admin and method != "GET":
+            return False
+        if method in {"GET", "HEAD", "OPTIONS"}:
+            return True
+        allowed = path.startswith((
+            "/v1/inbox/conversations", "/v1/contacts", "/v1/deals",
+            "/v1/tasks", "/v1/notifications",
+        ))
+        return allowed and method in {"POST", "PATCH"}
+    return False
+
+
 def current_user(request: Request, authorization: str|None=Header(default=None)):
     if not authorization or not authorization.startswith("Bearer "):
         raise HTTPException(401,"Bearer token required")
@@ -56,9 +87,8 @@ def current_user(request: Request, authorization: str|None=Header(default=None))
     role = str(member.role or "").casefold()
     if role not in ROLE_METHODS:
         raise HTTPException(403, "Workspace role is not recognized")
-    method = request.method.upper()
-    if method not in ROLE_METHODS[role] and method not in {"OPTIONS", "HEAD"}:
-        raise HTTPException(403, "Your workspace role cannot perform this action")
+    if not role_can_access(role, request.method, request.url.path):
+        raise HTTPException(403, "Your workspace role cannot access this resource or action")
     return {
         "tenant_id": str(tenant_id), "user_id": str(user_id), "role": role,
         "email": str(member.email or data.get("email") or ""),
@@ -138,8 +168,8 @@ def _issue(user, session=None):
         session.execute(
             "INSERT INTO auth_refresh_sessions_by_user "
             "(tenant_id,user_id,created_at,token_hash,expires_at,revoked_at) "
-            "VALUES (%s,%s,%s,%s,%s,%s)",
-            (tenant_id,user_id,created,token_hash,expires_at,None),
+            "VALUES (%s,%s,%s,%s,%s,%s) USING TTL %s",
+            (tenant_id,user_id,created,token_hash,expires_at,None,REFRESH_TOKEN_SECONDS),
         )
         result["refresh_token"] = refresh_token
     return result
@@ -285,7 +315,7 @@ def refresh_session(body: RefreshRequest, request: Request):
     s = db(request)
     token_hash = hashlib.sha256(body.refresh_token.encode("utf-8")).hexdigest()
     row = s.execute(
-        "SELECT tenant_id,user_id,expires_at,revoked_at FROM auth_refresh_sessions_by_token_hash "
+        "SELECT tenant_id,user_id,created_at,expires_at,revoked_at FROM auth_refresh_sessions_by_token_hash "
         "WHERE token_hash=%s", (token_hash,),
     ).one()
     now = datetime.now(timezone.utc)
