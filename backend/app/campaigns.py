@@ -175,7 +175,7 @@ def schedule_campaign(campaign_id: str, body: ScheduleInput, request: Request, u
         raise HTTPException(422, "scheduled_at must be in the future")
     session, tid = request.app.state.cassandra_session, _tenant(user)
     row = session.execute(
-        "SELECT status FROM campaigns_by_tenant WHERE tenant_id=%s AND campaign_id=%s",
+        "SELECT status,scheduled_at FROM campaigns_by_tenant WHERE tenant_id=%s AND campaign_id=%s",
         (tid, cid),
     ).one()
     if not row:
@@ -183,9 +183,22 @@ def schedule_campaign(campaign_id: str, body: ScheduleInput, request: Request, u
     if row.status not in ("draft", "paused", "scheduled"):
         raise HTTPException(409, "Only draft, paused or scheduled campaigns can be scheduled")
     now=datetime.now(timezone.utc)
+    if row.status == "scheduled" and row.scheduled_at is not None:
+        old_scheduled = row.scheduled_at
+        if old_scheduled.tzinfo is None:
+            old_scheduled = old_scheduled.replace(tzinfo=timezone.utc)
+        session.execute(
+            "DELETE FROM campaign_schedule_due_by_shard WHERE shard=%s AND scheduled_at=%s AND campaign_id=%s",
+            (cid.int % 16,old_scheduled,cid),
+        )
     session.execute(
         "UPDATE campaigns_by_tenant SET status=%s,scheduled_at=%s,updated_at=%s WHERE tenant_id=%s AND campaign_id=%s",
         ("scheduled", scheduled, now, tid, cid),
+    )
+    session.execute(
+        "INSERT INTO campaign_schedule_due_by_shard "
+        "(shard,scheduled_at,campaign_id,tenant_id) VALUES (%s,%s,%s,%s)",
+        (cid.int % 16,scheduled,cid,tid),
     )
     record_analytics_event(session,tid,"campaigns_scheduled","campaign.scheduled","campaign",cid,now,UUID(user["user_id"]))
     return {"campaign_id": str(cid), "status": "scheduled", "scheduled_at": scheduled.isoformat(), "dispatch_status": "not_dispatched"}
@@ -199,7 +212,7 @@ def pause_campaign(campaign_id: str, request: Request, user=Depends(current_user
         raise HTTPException(400, "Invalid campaign id")
     session, tid = request.app.state.cassandra_session, _tenant(user)
     row = session.execute(
-        "SELECT status FROM campaigns_by_tenant WHERE tenant_id=%s AND campaign_id=%s",
+        "SELECT status,scheduled_at FROM campaigns_by_tenant WHERE tenant_id=%s AND campaign_id=%s",
         (tid, cid),
     ).one()
     if not row:
@@ -210,6 +223,14 @@ def pause_campaign(campaign_id: str, request: Request, user=Depends(current_user
         "UPDATE campaigns_by_tenant SET status=%s,updated_at=%s WHERE tenant_id=%s AND campaign_id=%s",
         ("paused", datetime.now(timezone.utc), tid, cid),
     )
+    if row.scheduled_at is not None:
+        scheduled = row.scheduled_at
+        if scheduled.tzinfo is None:
+            scheduled = scheduled.replace(tzinfo=timezone.utc)
+        session.execute(
+            "DELETE FROM campaign_schedule_due_by_shard WHERE shard=%s AND scheduled_at=%s AND campaign_id=%s",
+            (cid.int % 16,scheduled,cid),
+        )
     return {"campaign_id": str(cid), "status": "paused"}
 
 
@@ -715,6 +736,14 @@ def launch_campaign(campaign_id: str, request: Request, user=Depends(current_use
         else:
             already_reserved += 1
 
+    if scheduled_at is not None:
+        due = scheduled_at
+        if due.tzinfo is None:
+            due = due.replace(tzinfo=timezone.utc)
+        session.execute(
+            "DELETE FROM campaign_schedule_due_by_shard WHERE shard=%s AND scheduled_at=%s AND campaign_id=%s",
+            (cid.int % 16,due,cid),
+        )
     record_analytics_event(
         session,tid,"campaigns_launched","campaign.launched","campaign",cid,now,
         UUID(user["user_id"]),
@@ -753,6 +782,14 @@ def resume_campaign(campaign_id: str, request: Request, user=Depends(current_use
     session.execute(
         "UPDATE campaigns_by_tenant SET status=%s,updated_at=%s WHERE tenant_id=%s AND campaign_id=%s",
         ("scheduled", datetime.now(timezone.utc), tid, cid),
+    )
+    scheduled = row.scheduled_at
+    if scheduled.tzinfo is None:
+        scheduled = scheduled.replace(tzinfo=timezone.utc)
+    session.execute(
+        "INSERT INTO campaign_schedule_due_by_shard "
+        "(shard,scheduled_at,campaign_id,tenant_id) VALUES (%s,%s,%s,%s)",
+        (cid.int % 16,scheduled,cid,tid),
     )
     return {"campaign_id": str(cid), "status": "scheduled", "dispatch_status": "not_dispatched"}
 
