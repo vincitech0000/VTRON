@@ -74,11 +74,26 @@ def _validate_contact(s, tid, cid):
     if not found:
         raise HTTPException(404, "Contact not found in this workspace")
 
+def _enqueue_customer_index_event(s, tid, cid, resource, rid, action, updated_at, data=None):
+    if resource not in ("deals", "tasks"):
+        return
+    event_id = uuid4()
+    created_at = datetime.now(timezone.utc)
+    s.execute(
+        "INSERT INTO customer360_index_outbox_by_shard "
+        "(shard,created_at,event_id,tenant_id,contact_id,resource_type,resource_id,action,updated_at,payload_json) "
+        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+        (tid.int % 16, created_at, event_id, tid, cid, resource, rid, action,
+         updated_at, json.dumps(data or {}, default=str)),
+    )
+
+
 def _maintain_customer_index(s, resource, tid, rid, data, now, actor, event_type):
     cid = data.get("contact_id")
     if cid is None or resource not in ("deals", "tasks"):
         return
     _validate_contact(s, tid, cid)
+    _enqueue_customer_index_event(s, tid, cid, resource, rid, "upsert", now, data)
     if resource == "deals":
         s.execute(
             "INSERT INTO deals_by_contact (tenant_id,contact_id,updated_at,deal_id,title,pipeline,stage,value,currency,status) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
@@ -178,6 +193,7 @@ def update_resource(resource:str,resource_id:str,body:ResourceInput,request:Requ
         if old_contact:
             index_table="deals_by_contact" if resource=="deals" else "tasks_by_contact"
             index_id="deal_id" if resource=="deals" else "task_id"
+            _enqueue_customer_index_event(s, tid, old_contact, resource, rid, "delete", found.updated_at)
             s.execute(f"DELETE FROM {index_table} WHERE tenant_id=%s AND contact_id=%s AND updated_at=%s AND {index_id}=%s",(tid,old_contact,found.updated_at,rid))
     s.execute(f"UPDATE {table} SET {','.join(assignments)} WHERE tenant_id=%s AND {idcol}=%s",tuple(values))
     if resource in ("deals","tasks"):
@@ -214,6 +230,7 @@ def delete_resource(resource:str,resource_id:str,request:Request,user=Depends(cu
     if resource in ("deals","tasks") and getattr(found,"contact_id",None):
         index_table="deals_by_contact" if resource=="deals" else "tasks_by_contact"
         index_id="deal_id" if resource=="deals" else "task_id"
+        _enqueue_customer_index_event(s, tid, found.contact_id, resource, rid, "delete", found.updated_at)
         s.execute(f"DELETE FROM {index_table} WHERE tenant_id=%s AND contact_id=%s AND updated_at=%s AND {index_id}=%s",(tid,found.contact_id,found.updated_at,rid))
         _customer_event(s,tid,found.contact_id,"deleted",getattr(found,"title",resource.title()),resource+" deleted",resource,rid,UUID(user["user_id"]))
     s.execute(f"DELETE FROM {table} WHERE tenant_id=%s AND {idcol}=%s",(tid,rid))
