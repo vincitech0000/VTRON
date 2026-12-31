@@ -1,0 +1,118 @@
+# VYTRON production deployment and operations runbook
+
+## Release status and boundaries
+
+This repository now contains a production deployment profile, production startup guards, TLS-aware Cassandra/Kafka/Redis/MinIO clients, rate limiting, authentication session revocation, invitation/RBAC controls, worker services, and backup scripts. This is a production deployment candidate, not a declaration that your live environment has passed acceptance. A release is blocked until all external service credentials/approvals are installed and the verification gates below have passed.
+
+The ordinary `docker-compose.yml` is development-only. It provisions Cassandra `SimpleStrategy` RF=1, single-node Kafka and local development defaults. Do not expose it publicly and do not use its Cassandra keyspace for production records. Production uses `docker-compose.production.yml` with externally operated Cassandra, Kafka, Redis and MinIO endpoints.
+
+## Required infrastructure
+
+- Cassandra 5.x HA cluster, at least three nodes in each production DC, private/VPN-only reachability, authentication, TLS and `NetworkTopologyStrategy` RF=3 in every DC.
+- Kafka HA cluster with replicated topics, `min.insync.replicas >= 2`, producer `acks=all`, authenticated TLS listeners, worker SASL_SSL credentials and private networking.
+- Redis HA endpoint with TLS, authentication and persistence/failover appropriate for rate-limit state.
+- MinIO/S3 endpoint with TLS, encryption at rest, versioning and a separate off-site replication/backup target.
+- Public DNS for `VYTRON_DOMAIN`; only TCP 80/443 should be open to the public. API, frontend, Cassandra, Kafka, Redis, MinIO, Stalwart management and metrics must not be directly public.
+- SMTP TLS/authentication for OTP and invitations. Meta WhatsApp Business Platform credentials/template approvals, Telegram bot credentials, and approved email sender/domain configuration are external prerequisites for provider activation.
+
+## Preflight secrets and files
+
+1. Create a root-level `.env` for Compose interpolation with `VYTRON_DOMAIN`, `ACME_EMAIL`, and host paths to the Cassandra, Kafka, Redis and MinIO CA files.
+2. Copy `.env.production.example` to `.env.production`; fill every placeholder with unique secret values. Never commit either file.
+3. Place CA certificates at the host paths referenced by the root `.env`. Certificates must chain to the actual services' server certificates and match their hostnames.
+4. Make `.env.production` readable only by the deployment operator (for example, mode 600). Store production credentials in a secret manager where available; do not store passwords in Git.
+5. Confirm the Docker host has persistent volumes and adequate disk, memory and I/O headroom. Configure log rotation and host monitoring.
+
+Generate secrets with a password manager or cryptographically secure generator. For Fernet keys, run:
+```bash
+python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+```
+
+## Cassandra keyspace and schema rollout
+
+1. Take a complete, verified snapshot of every existing Cassandra node before any replication change.
+2. Run `nodetool status` on every node and confirm the exact DC names. Edit `database/production_keyspace.cql` so its DC keys match the cluster.
+3. Apply `database/production_keyspace.cql` using an authenticated TLS-enabled `cqlsh` connection. It upgrades an existing SimpleStrategy keyspace to NetworkTopologyStrategy RF=3. RF=3 requires sufficient live nodes in each DC.
+4. Verify:
+   ```sql
+   SELECT keyspace_name, replication
+   FROM system_schema.keyspaces WHERE keyspace_name='vytron';
+   ```
+   Every DC must show RF 3 and the class must be NetworkTopologyStrategy.
+5. Apply `database/schema.cql` and each required additive migration under `database/` using the authenticated TLS CQL connection. Because the production keyspace already exists, the development-only `CREATE KEYSPACE IF NOT EXISTS ... SimpleStrategy` line in `schema.cql` does not replace its production replication settings. Never create the production keyspace by running the development schema first.
+6. Run `nodetool repair vytron` according to the cluster's repair schedule after the replication change. Monitor streaming, compaction, disk and pending repairs.
+
+## Deploy
+
+First validate Compose expansion and the Caddy configuration:
+```bash
+docker compose --env-file .env -f docker-compose.production.yml config
+docker compose --env-file .env -f docker-compose.production.yml up -d --build
+docker compose --env-file .env -f docker-compose.production.yml ps
+```
+
+Caddy obtains and renews HTTPS certificates automatically after public DNS points to this host and ports 80/443 are reachable. Do not publish API or frontend host ports. The app startup refuses production when token secrets, Cassandra TLS/auth, RF strategy, Redis TLS, MinIO TLS, secure cookies, SMTP TLS or rate limiting are missing.
+
+The campaign sender is an opt-in Compose profile and remains disabled until a supported provider, approvals, consent and callback path are verified:
+```bash
+docker compose --env-file .env -f docker-compose.production.yml --profile campaign-sender up -d campaign-sender-worker
+```
+Do not enable that profile just because an API key exists.
+
+## Backup schedule
+
+### Cassandra snapshots (per node)
+
+Run `bash ops/backup/cassandra_snapshot.sh` on every Cassandra node after configuring `nodetool`, `mc`, `BACKUP_ROOT`, `MINIO_ALIAS` and `BACKUP_BUCKET`. The script flushes the keyspace, creates a named node-local snapshot, archives SSTables, generates a SHA-256 checksum and uploads the archive and manifest. It intentionally retains the local snapshot until a separate retention job removes it.
+
+Run backups at least daily and before every schema/replication upgrade. Snapshot every node within one coordinated backup window. Keep immutable/off-site copies with documented retention and encryption.
+
+### MinIO objects
+
+Enable bucket versioning and server-side encryption on the primary object store. Configure replication to an independent off-site bucket. The `ops/backup/minio_mirror.sh` script mirrors current objects and prints source/destination sizes; it does not replace object-version replication or an application-level restore test.
+
+Redis is operational rate-limit state and may be rebuilt; it is not the canonical VYTRON data store. Kafka must use replicated topics and durable broker storage with documented retention. Back up configuration and secrets through the organization's secret-management process, never by copying them into a public artifact bucket.
+
+## Restore drill (required before launch and quarterly)
+
+1. Provision an isolated Cassandra restore cluster on the same Cassandra major/minor version, with a matching schema and DC/rack configuration. Never restore over production as a drill.
+2. Download one Cassandra archive and checksum from the off-site target. Verify it:
+   ```bash
+   BACKUP_ARCHIVE=/restore/vytron_snapshot.tar.gz bash ops/backup/verify_snapshot.sh
+   ```
+3. Extract the archive into a staging directory, preserve the original SSTable/table directory layout, and use `sstableloader` from the matching Cassandra release to load each table directory into the isolated cluster. Do not copy SSTables into a running production data directory.
+4. Validate row counts and application-level samples across tenants: contacts, conversations/messages, deals/tasks, workflow definitions/runs, campaigns/dispatch state, consent, audit records and mail sync mappings.
+5. Restore MinIO objects from the replicated bucket/version and verify report downloads. Restore Kafka from its backup/replication strategy or document the replay boundary; validate durable Cassandra outboxes after Kafka recovery.
+6. Bring up VYTRON against the isolated restore endpoints and verify health, tenant isolation, authentication, Customer 360, Inbox, report downloads and worker lag.
+7. Record RPO, RTO, missing objects, row mismatches, elapsed times and corrective actions. A snapshot is not considered a successful backup until a restore drill passes.
+
+## Release acceptance checklist
+
+- [ ] Correct NTS replication/RF verified on all nodes; repair schedule and consistency level approved.
+- [ ] All API and worker Cassandra connections use TLS and authentication.
+- [ ] Kafka listeners/clients use TLS with authentication; topic replication/min ISR reviewed.
+- [ ] Redis and MinIO TLS/authentication, health/failover and quotas tested.
+- [ ] SMTP OTP/invitation delivery, domain DNS and deliverability tested.
+- [ ] Meta WhatsApp and Telegram provider accounts approved; webhook signatures, template status and test sends verified.
+- [ ] Provider consent, unsubscribe, idempotency, retry and dead-letter paths verified with real provider test accounts.
+- [ ] Caddy TLS, redirects, HSTS, DNS, firewall and external scan verified.
+- [ ] Backup artifacts uploaded, checksums verified and restore drill recorded.
+- [ ] Load, failover, worker restart, replay, tenant isolation and security tests pass.
+- [ ] Alerts, dashboards, log retention, paging ownership and incident runbooks assigned.
+- [ ] Rollback plan and database migration reversal/forward-fix procedures approved.
+
+## Operational commands
+
+```bash
+# Inspect API and worker health
+docker compose --env-file .env -f docker-compose.production.yml ps
+docker compose --env-file .env -f docker-compose.production.yml logs --tail=200 api workflow-worker customer360-index-worker campaign-delivery-worker
+
+# Verify public HTTPS and API readiness
+curl -fsS https://$VYTRON_DOMAIN/health/ready
+
+# Scrape metrics only from a private network; include the bearer token.
+curl -fsS -H "Authorization: Bearer $VYTRON_METRICS_TOKEN" http://api:8000/metrics
+```
+
+Metrics are intentionally not routed through Caddy. They are low-cardinality service metrics, not a full tracing/logging deployment. Configure centralized logs/traces and paging in the production monitoring system before launch.
