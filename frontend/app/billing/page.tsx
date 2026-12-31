@@ -1,4 +1,5 @@
 "use client";
+import { apiFetch } from "../../lib/api";
 import { useEffect, useState } from "react";
 
 const API = process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:8000";
@@ -11,7 +12,7 @@ export default function BillingPage() {
   const [payments,setPayments]=useState<Payment[]>([]); const [refs,setRefs]=useState<Record<string,string>>({});
   const [payer,setPayer]=useState<Record<string,string>>({}); const [message,setMessage]=useState(""); const [busy,setBusy]=useState(false);
   async function call(path:string, options:RequestInit={}) {
-    const response=await fetch(API+path,{...options,headers:{...(options.body instanceof FormData?{}:{"Content-Type":"application/json"}),Authorization:"Bearer "+token,...options.headers}});
+    const response=await apiFetch(API+path,{...options,headers:{...(options.body instanceof FormData?{}:{"Content-Type":"application/json"}),Authorization:"Bearer "+token,...options.headers}});
     const data=await response.json().catch(()=>({}));
     if(!response.ok) throw new Error(data.detail||"Request failed");
     return data;
@@ -21,7 +22,7 @@ export default function BillingPage() {
     const [settings,p]=await Promise.all([call("/v1/billing/upi/settings"),call("/v1/billing/payments")]);
     if(settings.configured){setUpi(settings.upi_id);setPayee(settings.payee_name);setInstructions(settings.instructions||"");}
     setPayments(p.items||[]);
-    try { const res=await fetch(API+"/v1/billing/upi/qr",{headers:{Authorization:"Bearer "+token}}); if(res.ok){const blob=await res.blob();setQrUrl(URL.createObjectURL(blob));} } catch {}
+    try { const res=await apiFetch(API+"/v1/billing/upi/qr",{headers:{Authorization:"Bearer "+token}}); if(res.ok){const blob=await res.blob();setQrUrl(URL.createObjectURL(blob));} } catch {}
   }
   useEffect(()=>{setToken(localStorage.getItem("vytron_token")||"");},[]);
   useEffect(()=>{if(token) refresh().catch(e=>setMessage(e.message));},[token]);
