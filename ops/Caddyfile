@@ -3,6 +3,7 @@
 }
 
 {$VYTRON_DOMAIN} {
+    redir / /app/ 308
     encode zstd gzip
 
     header {
