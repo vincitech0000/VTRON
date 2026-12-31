@@ -20,6 +20,7 @@ from .campaigns import router as campaigns_router
 from .campaign_provider_config import router as campaign_provider_config_router
 from .segments import router as segments_router
 from .ai import router as ai_router
+from .ai_knowledge import router as ai_knowledge_router
 from .analytics import router as analytics_router
 from .analytics_alerts import router as analytics_alerts_router
 from .consent import router as consent_router
@@ -219,6 +220,7 @@ app.include_router(consent_router, prefix="/v1")
 app.include_router(analytics_router, prefix="/v1")
 app.include_router(analytics_alerts_router, prefix="/v1")
 app.include_router(ai_router, prefix="/v1")
+app.include_router(ai_knowledge_router, prefix="/v1")
 app.include_router(campaigns_router, prefix="/v1")
 app.include_router(campaign_provider_config_router, prefix="/v1")
 app.include_router(campaign_webhooks_router, prefix="/v1")
