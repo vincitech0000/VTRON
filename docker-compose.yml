@@ -174,6 +174,24 @@ services:
       schema-init:
         condition: service_completed_successfully
 
+  customer360-reconciliation-worker:
+    build:
+      context: ./backend
+    container_name: vytron-customer360-reconciliation-worker
+    restart: unless-stopped
+    command: ["python", "-m", "app.customer360_reconciliation_worker"]
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      CASSANDRA_HOSTS: cassandra
+      CASSANDRA_PORT: 9042
+      CASSANDRA_KEYSPACE: vytron
+      VYTRON_CUSTOMER360_RECONCILE_POLL_SECONDS: ${VYTRON_CUSTOMER360_RECONCILE_POLL_SECONDS:-300}
+    depends_on:
+      schema-init:
+        condition: service_completed_successfully
+
   email-inbox-sync-worker:
     build:
       context: ./backend
