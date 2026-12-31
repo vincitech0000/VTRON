@@ -1,5 +1,6 @@
 """Idempotent Customer 360 secondary-index outbox consumer.
 
+from app.cassandra_connection import create_cassandra_cluster
 Canonical contact/deal/task records remain in Cassandra. This worker replays
 small, tenant-sharded projection events and can safely retry an event after a
 crash because each projection write is keyed by its canonical update timestamp.
@@ -13,8 +14,6 @@ import time
 from datetime import datetime, timezone
 from uuid import UUID
 
-from cassandra.auth import PlainTextAuthProvider
-from cassandra.cluster import Cluster
 
 log = logging.getLogger("vytron.customer360_index")
 SHARDS = 16
@@ -88,10 +87,7 @@ def run_once(session):
 
 def main():
     logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
-    hosts = [x.strip() for x in os.getenv("CASSANDRA_HOSTS", "cassandra").split(",") if x.strip()]
-    username, password = os.getenv("CASSANDRA_USERNAME"), os.getenv("CASSANDRA_PASSWORD")
-    auth = PlainTextAuthProvider(username=username, password=password) if username and password else None
-    cluster = Cluster(hosts, port=int(os.getenv("CASSANDRA_PORT", "9042")), auth_provider=auth)
+    cluster = create_cassandra_cluster()
     session = cluster.connect(os.getenv("CASSANDRA_KEYSPACE", "vytron"))
     interval = min(max(int(os.getenv("VYTRON_CUSTOMER360_INDEX_POLL_SECONDS", "5")), 1), 60)
     try:
