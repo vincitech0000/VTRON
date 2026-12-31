@@ -3,8 +3,7 @@ import logging
 import os
 import time
 
-from cassandra.auth import PlainTextAuthProvider
-from cassandra.cluster import Cluster
+from app.cassandra_connection import create_cassandra_cluster
 
 from app.email_inbox_sync import sync_registered_mailboxes_once
 
@@ -12,14 +11,7 @@ log = logging.getLogger("vytron.email_inbox_sync_worker")
 
 
 def connect():
-    hosts = [x.strip() for x in os.getenv("CASSANDRA_HOSTS", "cassandra").split(",") if x.strip()]
-    username, password = os.getenv("CASSANDRA_USERNAME"), os.getenv("CASSANDRA_PASSWORD")
-    auth = PlainTextAuthProvider(username=username, password=password) if username and password else None
-    cluster = Cluster(
-        contact_points=hosts,
-        port=int(os.getenv("CASSANDRA_PORT", "9042")),
-        auth_provider=auth,
-    )
+    cluster = create_cassandra_cluster()
     session = cluster.connect(os.getenv("CASSANDRA_KEYSPACE", "vytron"))
     return cluster, session
 
