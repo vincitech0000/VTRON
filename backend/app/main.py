@@ -222,7 +222,7 @@ def liveness():
     return {"status": "ok"}
 
 @app.get("/health/ready")
-def readiness():
+async def readiness():
     session = getattr(app.state, "cassandra_session", None)
     if session is None:
         raise HTTPException(status_code=503, detail="Cassandra is not connected")
@@ -239,13 +239,22 @@ def readiness():
             redis_state = "degraded"
         else:
             try:
-                import asyncio
-                # The readiness route is sync; use a bounded async Redis ping through the service event loop.
-                redis_state = "ready" if redis_client.connection_pool else "configured"
+                await redis_client.ping()
+                redis_state = "ready"
             except Exception:
                 redis_state = "degraded"
+                if os.getenv("VYTRON_REQUIRE_REDIS", "false").lower() in {"1", "true", "yes"}:
+                    raise HTTPException(status_code=503, detail="Redis is unavailable")
     storage = getattr(app.state, "object_storage", None)
     storage_state = "ready" if storage is not None else "disabled"
+    if storage is not None:
+        try:
+            if not storage.client.bucket_exists(storage.bucket):
+                raise RuntimeError("configured object bucket is missing")
+        except Exception as exc:
+            if os.getenv("VYTRON_REQUIRE_OBJECT_STORAGE", "false").lower() in {"1", "true", "yes"}:
+                raise HTTPException(status_code=503, detail="MinIO object storage is unavailable") from exc
+            storage_state = "degraded"
     if storage is None and os.getenv("VYTRON_REQUIRE_OBJECT_STORAGE", "false").lower() in {"1", "true", "yes"}:
         raise HTTPException(status_code=503, detail="MinIO object storage is unavailable")
     return {"status": "ready", "database": "cassandra", "redis": redis_state, "object_storage": storage_state}
