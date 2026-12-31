@@ -5,6 +5,7 @@ from cassandra.auth import PlainTextAuthProvider
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from .auth import router as auth_router
+from .team import router as team_router
 from .resources import router as resources_router
 from .inbox import router as inbox_router
 from .workflows import router as workflows_router
@@ -62,6 +63,7 @@ app.add_middleware(
     expose_headers=["Content-Disposition"],
 )
 app.include_router(auth_router, prefix="/v1")
+app.include_router(team_router, prefix="/v1")
 app.include_router(inbox_router, prefix="/v1")
 app.include_router(workflows_router, prefix="/v1")
 app.include_router(billing_router, prefix="/v1")
