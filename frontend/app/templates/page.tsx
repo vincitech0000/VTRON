@@ -6,7 +6,7 @@ import { apiFetch } from "../../lib/api";
 import { CheckCircle2, CircleAlert, Plus, RefreshCw, ShieldCheck } from "lucide-react";
 
 const API=process.env.NEXT_PUBLIC_API_BASE_URL||"http://localhost:8000";
-type Template={template_id:string;name:string;channel:string;category?:string;body:string;status:string;created_at?:string;updated_at?:string};
+type Template={template_id:string;name:string;channel:string;category?:string;subject?:string;body:string;status:string;created_at?:string;updated_at?:string};
 
 export default function TemplatesPage(){
  const [items,setItems]=useState<Template[]>([]);
