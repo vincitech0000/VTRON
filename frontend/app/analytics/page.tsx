@@ -1,4 +1,5 @@
 "use client";
+import { apiFetch } from "../../lib/api";
 import {useCallback,useEffect,useState} from "react";
 
 const API=process.env.NEXT_PUBLIC_API_BASE_URL||"http://localhost:8000";
@@ -123,12 +124,12 @@ export default function AnalyticsPage(){
   if(!token)return;
   setLoading(true);setError("");setCampaignError("");setLifecycleError("");
   try{
-   const r=await fetch(API+"/v1/analytics/overview?days="+days,{headers:{Authorization:"Bearer "+token},cache:"no-store"});
+   const r=await apiFetch(API+"/v1/analytics/overview?days="+days,{headers:{Authorization:"Bearer "+token},cache:"no-store"});
    const d=await r.json().catch(()=>({}));
    if(!r.ok)throw new Error(d.detail||"Workspace analytics could not be loaded.");
    setData(d);
    try{
-    const cr=await fetch(API+"/v1/analytics/campaign-delivery?days="+days,{headers:{Authorization:"Bearer "+token},cache:"no-store"});
+    const cr=await apiFetch(API+"/v1/analytics/campaign-delivery?days="+days,{headers:{Authorization:"Bearer "+token},cache:"no-store"});
     const cd=await cr.json().catch(()=>({}));
     if(!cr.ok){
      const detail=cd.detail||"Campaign delivery analytics could not be loaded.";
@@ -140,7 +141,7 @@ export default function AnalyticsPage(){
     setCampaignError(e instanceof Error?e.message:"Campaign delivery analytics are unavailable.");
    }
    try{
-    const lr=await fetch(API+"/v1/analytics/customer-lifecycle?months="+lifecycleMonths,{headers:{Authorization:"Bearer "+token},cache:"no-store"});
+    const lr=await apiFetch(API+"/v1/analytics/customer-lifecycle?months="+lifecycleMonths,{headers:{Authorization:"Bearer "+token},cache:"no-store"});
     const ld=await lr.json().catch(()=>({}));
     if(!lr.ok){
      const detail=ld.detail||"Customer lifecycle analytics could not be loaded.";
@@ -159,18 +160,18 @@ export default function AnalyticsPage(){
  },[token,days,lifecycleMonths]);
  useEffect(()=>{setToken(localStorage.getItem("vytron_token")||"");},[]);
  useEffect(()=>{if(token)void load();},[token,load]);
- const loadReportHistory=useCallback(async()=>{if(!token)return;setHistoryError("");try{const headers={Authorization:"Bearer "+token};const runQuery=new URLSearchParams({months:"3",limit:"50"});if(runStatusFilter)runQuery.set("status",runStatusFilter);if(runTriggerFilter)runQuery.set("trigger_type",runTriggerFilter);const [runsResponse,auditResponse,downloadsResponse,retentionResponse]=await Promise.all([fetch(API+"/v1/analytics/report-runs?"+runQuery.toString(),{headers,cache:"no-store"}),fetch(API+"/v1/analytics/report-delivery-audit?months=3&limit=100",{headers,cache:"no-store"}),fetch(API+"/v1/analytics/report-downloads?months=3&limit=100",{headers,cache:"no-store"}),fetch(API+"/v1/analytics/report-retention",{headers,cache:"no-store"})]);const [runs,audit,downloads,retention]=await Promise.all([runsResponse.json().catch(()=>({})),auditResponse.json().catch(()=>({})),downloadsResponse.json().catch(()=>({})),retentionResponse.json().catch(()=>({}))]);if(!runsResponse.ok||!auditResponse.ok||!downloadsResponse.ok||!retentionResponse.ok)throw new Error(runs.detail||audit.detail||downloads.detail||retention.detail||"Report history is available to workspace owners after the report history migration is applied.");setReportRuns(runs.items||[]);setReportAudit(audit.items||[]);setReportDownloads(downloads.items||[]);setReportRetentionDays(retention.retention_days||30);}catch(e){setHistoryError(e instanceof Error?e.message:"Report history could not be loaded.");}},[token,runStatusFilter,runTriggerFilter]);
-  useEffect(()=>{if(!token)return;fetch(API+"/v1/analytics/report-schedules",{headers:{Authorization:"Bearer "+token},cache:"no-store"}).then(r=>r.ok?r.json():null).then(d=>{if(d?.items)setSchedules(d.items);}).catch(()=>{});},[token]);
+ const loadReportHistory=useCallback(async()=>{if(!token)return;setHistoryError("");try{const headers={Authorization:"Bearer "+token};const runQuery=new URLSearchParams({months:"3",limit:"50"});if(runStatusFilter)runQuery.set("status",runStatusFilter);if(runTriggerFilter)runQuery.set("trigger_type",runTriggerFilter);const [runsResponse,auditResponse,downloadsResponse,retentionResponse]=await Promise.all([apiFetch(API+"/v1/analytics/report-runs?"+runQuery.toString(),{headers,cache:"no-store"}),apiFetch(API+"/v1/analytics/report-delivery-audit?months=3&limit=100",{headers,cache:"no-store"}),apiFetch(API+"/v1/analytics/report-downloads?months=3&limit=100",{headers,cache:"no-store"}),apiFetch(API+"/v1/analytics/report-retention",{headers,cache:"no-store"})]);const [runs,audit,downloads,retention]=await Promise.all([runsResponse.json().catch(()=>({})),auditResponse.json().catch(()=>({})),downloadsResponse.json().catch(()=>({})),retentionResponse.json().catch(()=>({}))]);if(!runsResponse.ok||!auditResponse.ok||!downloadsResponse.ok||!retentionResponse.ok)throw new Error(runs.detail||audit.detail||downloads.detail||retention.detail||"Report history is available to workspace owners after the report history migration is applied.");setReportRuns(runs.items||[]);setReportAudit(audit.items||[]);setReportDownloads(downloads.items||[]);setReportRetentionDays(retention.retention_days||30);}catch(e){setHistoryError(e instanceof Error?e.message:"Report history could not be loaded.");}},[token,runStatusFilter,runTriggerFilter]);
+  useEffect(()=>{if(!token)return;apiFetch(API+"/v1/analytics/report-schedules",{headers:{Authorization:"Bearer "+token},cache:"no-store"}).then(r=>r.ok?r.json():null).then(d=>{if(d?.items)setSchedules(d.items);}).catch(()=>{});},[token]);
   useEffect(()=>{if(token)void loadReportHistory();},[token,loadReportHistory]);
 
- useEffect(()=>{if(!token)return;fetch(API+"/v1/analytics/dashboard-preferences",{headers:{Authorization:"Bearer "+token},cache:"no-store"}).then(r=>r.ok?r.json():null).then(d=>{if(d?.widgets)setDashboardWidgets(d.widgets);if(d?.default_days)setDays(d.default_days);}).catch(()=>{});},[token]);
- const exportReportRuns=async()=>{if(!token)return;try{const query=new URLSearchParams({months:"3"});if(runStatusFilter)query.set("status",runStatusFilter);if(runTriggerFilter)query.set("trigger_type",runTriggerFilter);const response=await fetch(API+"/v1/analytics/export/report-runs.csv?"+query.toString(),{headers:{Authorization:"Bearer "+token},cache:"no-store"});if(!response.ok){const body=await response.json().catch(()=>({}));throw new Error(body.detail||"Report history export failed.");}const blob=await response.blob();const url=URL.createObjectURL(blob);const a=document.createElement("a");a.href=url;a.download="vytron-report-execution-history.csv";document.body.appendChild(a);a.click();a.remove();URL.revokeObjectURL(url);}catch(e){setHistoryError(e instanceof Error?e.message:"Report history export failed.");}};
- const exportCsv=async()=>{if(!token||!startDate||!endDate)return;setPreferencesMessage("");try{const r=await fetch(API+"/v1/analytics/export/overview.csv?start_date="+encodeURIComponent(startDate)+"&end_date="+encodeURIComponent(endDate),{headers:{Authorization:"Bearer "+token}});if(!r.ok){const d=await r.json().catch(()=>({}));throw new Error(d.detail||"CSV export failed.");}const blob=await r.blob();const url=URL.createObjectURL(blob);const a=document.createElement("a");a.href=url;a.download="vytron-workspace-analytics.csv";document.body.appendChild(a);a.click();a.remove();URL.revokeObjectURL(url);setPreferencesMessage("CSV generated and download request recorded.");void loadReportHistory();}catch(e){setPreferencesMessage(e instanceof Error?e.message:"CSV export failed.");}};
+ useEffect(()=>{if(!token)return;apiFetch(API+"/v1/analytics/dashboard-preferences",{headers:{Authorization:"Bearer "+token},cache:"no-store"}).then(r=>r.ok?r.json():null).then(d=>{if(d?.widgets)setDashboardWidgets(d.widgets);if(d?.default_days)setDays(d.default_days);}).catch(()=>{});},[token]);
+ const exportReportRuns=async()=>{if(!token)return;try{const query=new URLSearchParams({months:"3"});if(runStatusFilter)query.set("status",runStatusFilter);if(runTriggerFilter)query.set("trigger_type",runTriggerFilter);const response=await apiFetch(API+"/v1/analytics/export/report-runs.csv?"+query.toString(),{headers:{Authorization:"Bearer "+token},cache:"no-store"});if(!response.ok){const body=await response.json().catch(()=>({}));throw new Error(body.detail||"Report history export failed.");}const blob=await response.blob();const url=URL.createObjectURL(blob);const a=document.createElement("a");a.href=url;a.download="vytron-report-execution-history.csv";document.body.appendChild(a);a.click();a.remove();URL.revokeObjectURL(url);}catch(e){setHistoryError(e instanceof Error?e.message:"Report history export failed.");}};
+ const exportCsv=async()=>{if(!token||!startDate||!endDate)return;setPreferencesMessage("");try{const r=await apiFetch(API+"/v1/analytics/export/overview.csv?start_date="+encodeURIComponent(startDate)+"&end_date="+encodeURIComponent(endDate),{headers:{Authorization:"Bearer "+token}});if(!r.ok){const d=await r.json().catch(()=>({}));throw new Error(d.detail||"CSV export failed.");}const blob=await r.blob();const url=URL.createObjectURL(blob);const a=document.createElement("a");a.href=url;a.download="vytron-workspace-analytics.csv";document.body.appendChild(a);a.click();a.remove();URL.revokeObjectURL(url);setPreferencesMessage("CSV generated and download request recorded.");void loadReportHistory();}catch(e){setPreferencesMessage(e instanceof Error?e.message:"CSV export failed.");}};
  const exportCsvFile=async(path:string,fileName:string,label:string)=>{
   if(!token||!startDate||!endDate)return;
   setPreferencesMessage("");
   try{
-   const response=await fetch(API+path,{headers:{Authorization:"Bearer "+token},cache:"no-store"});
+   const response=await apiFetch(API+path,{headers:{Authorization:"Bearer "+token},cache:"no-store"});
    if(!response.ok){const body=await response.json().catch(()=>({}));throw new Error(body.detail||label+" failed.");}
    const blob=await response.blob();const url=URL.createObjectURL(blob);const a=document.createElement("a");
    a.href=url;a.download=fileName;document.body.appendChild(a);a.click();a.remove();URL.revokeObjectURL(url);
@@ -180,25 +181,25 @@ export default function AnalyticsPage(){
  const exportAlertCsv=()=>exportCsvFile("/v1/analytics/export/alerts.csv?start_date="+encodeURIComponent(startDate)+"&end_date="+encodeURIComponent(endDate),"vytron-alert-sla.csv","Alert SLA CSV export");
  const exportAlertAuditCsv=()=>exportCsvFile("/v1/analytics/export/alert-audit.csv?start_date="+encodeURIComponent(startDate)+"&end_date="+encodeURIComponent(endDate),"vytron-alert-audit.csv","Alert audit CSV export");
  const exportAlertXlsx=()=>exportCsvFile("/v1/analytics/export/alert-management.xlsx?start_date="+encodeURIComponent(startDate)+"&end_date="+encodeURIComponent(endDate),"vytron-alert-management.xlsx","Executive XLSX report");
- const exportPdf=async(type:string)=>{if(!token||!startDate||!endDate)return;setPreferencesMessage("");try{const r=await fetch(API+"/v1/analytics/reports/generate",{method:"POST",headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},body:JSON.stringify({report_type:type,start_date:startDate,end_date:endDate,...(type==="alert_sla"?{report_config:{sections:alertReportSections}}:{})})});if(!r.ok){const d=await r.json().catch(()=>({}));throw new Error(d.detail||"PDF report generation failed.");}const blob=await r.blob();const url=URL.createObjectURL(blob);const a=document.createElement("a");a.href=url;a.download="vytron-"+type+".pdf";document.body.appendChild(a);a.click();a.remove();URL.revokeObjectURL(url);setPreferencesMessage("PDF generated and download request recorded.");void loadReportHistory();}catch(e){setPreferencesMessage(e instanceof Error?e.message:"PDF report generation failed.");}};
- const createSchedule=async()=>{setScheduleMessage("");try{const payload={name:scheduleName,report_type:scheduleType,report_config:scheduleType==="alert_sla"?{sections:alertReportSections}:{},frequency:scheduleFrequency,timezone:scheduleTimezone,local_time:scheduleTime,weekday:scheduleWeekday,month_day:scheduleMonthDay,max_attempts:scheduleMaxAttempts,retry_delay_seconds:scheduleRetryDelay,...(scheduleRecipients.trim()?{recipient_emails:scheduleRecipients.split(",").map(x=>x.trim()).filter(Boolean)}:editingScheduleId?{recipients:editingRecipientIds}:{})};const url=API+"/v1/analytics/report-schedules"+(editingScheduleId?"/"+editingScheduleId:"");const r=await fetch(url,{method:editingScheduleId?"PUT":"POST",headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},body:JSON.stringify(payload)});const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.detail||(editingScheduleId?"Could not update report schedule.":"Could not create report schedule."));setScheduleMessage(editingScheduleId?"Schedule updated.":"Schedule created. Next delivery: "+(d.next_run_at?new Date(d.next_run_at).toLocaleString():"paused"));setEditingScheduleId(null);setEditingRecipientIds([]);setScheduleRecipients("");const list=await fetch(API+"/v1/analytics/report-schedules",{headers:{Authorization:"Bearer "+token},cache:"no-store"});const items=await list.json().catch(()=>({}));if(list.ok)setSchedules(items.items||[]);}catch(e){setScheduleMessage(e instanceof Error?e.message:"Could not save report schedule.");}};
+ const exportPdf=async(type:string)=>{if(!token||!startDate||!endDate)return;setPreferencesMessage("");try{const r=await apiFetch(API+"/v1/analytics/reports/generate",{method:"POST",headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},body:JSON.stringify({report_type:type,start_date:startDate,end_date:endDate,...(type==="alert_sla"?{report_config:{sections:alertReportSections}}:{})})});if(!r.ok){const d=await r.json().catch(()=>({}));throw new Error(d.detail||"PDF report generation failed.");}const blob=await r.blob();const url=URL.createObjectURL(blob);const a=document.createElement("a");a.href=url;a.download="vytron-"+type+".pdf";document.body.appendChild(a);a.click();a.remove();URL.revokeObjectURL(url);setPreferencesMessage("PDF generated and download request recorded.");void loadReportHistory();}catch(e){setPreferencesMessage(e instanceof Error?e.message:"PDF report generation failed.");}};
+ const createSchedule=async()=>{setScheduleMessage("");try{const payload={name:scheduleName,report_type:scheduleType,report_config:scheduleType==="alert_sla"?{sections:alertReportSections}:{},frequency:scheduleFrequency,timezone:scheduleTimezone,local_time:scheduleTime,weekday:scheduleWeekday,month_day:scheduleMonthDay,max_attempts:scheduleMaxAttempts,retry_delay_seconds:scheduleRetryDelay,...(scheduleRecipients.trim()?{recipient_emails:scheduleRecipients.split(",").map(x=>x.trim()).filter(Boolean)}:editingScheduleId?{recipients:editingRecipientIds}:{})};const url=API+"/v1/analytics/report-schedules"+(editingScheduleId?"/"+editingScheduleId:"");const r=await apiFetch(url,{method:editingScheduleId?"PUT":"POST",headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},body:JSON.stringify(payload)});const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.detail||(editingScheduleId?"Could not update report schedule.":"Could not create report schedule."));setScheduleMessage(editingScheduleId?"Schedule updated.":"Schedule created. Next delivery: "+(d.next_run_at?new Date(d.next_run_at).toLocaleString():"paused"));setEditingScheduleId(null);setEditingRecipientIds([]);setScheduleRecipients("");const list=await apiFetch(API+"/v1/analytics/report-schedules",{headers:{Authorization:"Bearer "+token},cache:"no-store"});const items=await list.json().catch(()=>({}));if(list.ok)setSchedules(items.items||[]);}catch(e){setScheduleMessage(e instanceof Error?e.message:"Could not save report schedule.");}};
  const editSchedule=(s:ReportSchedule)=>{setEditingScheduleId(s.report_id);setEditingRecipientIds(s.recipients||[]);setScheduleName(s.name);setScheduleType(s.report_type);if(s.report_config?.sections?.length)setAlertReportSections(s.report_config.sections);setScheduleFrequency(s.frequency);setScheduleTime(s.local_time);setScheduleTimezone(s.timezone);setScheduleWeekday(s.weekday);setScheduleMonthDay(s.month_day);setScheduleMaxAttempts(s.max_attempts||5);setScheduleRetryDelay(s.retry_delay_seconds||30);setScheduleRecipients("");setScheduleMessage("Editing schedule. Leave recipients blank to keep the existing workspace members.");};
  const cancelScheduleEdit=()=>{setEditingScheduleId(null);setEditingRecipientIds([]);setScheduleRecipients("");setScheduleMessage("Schedule edit cancelled.");};
- const deleteSchedule=async(s:ReportSchedule)=>{if(!window.confirm("Delete the schedule \""+s.name+"\"? Past report history will be retained."))return;setScheduleMessage("");try{const r=await fetch(API+"/v1/analytics/report-schedules/"+s.report_id,{method:"DELETE",headers:{Authorization:"Bearer "+token}});const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.detail||"Could not delete report schedule.");setSchedules(current=>current.filter(x=>x.report_id!==s.report_id));if(editingScheduleId===s.report_id)cancelScheduleEdit();setScheduleMessage("Schedule deleted. Existing report history was retained.");}catch(e){setScheduleMessage(e instanceof Error?e.message:"Could not delete report schedule.");}};
- const toggleSchedule=async(s:ReportSchedule)=>{setScheduleMessage("");try{const r=await fetch(API+"/v1/analytics/report-schedules/"+s.report_id+"/enabled",{method:"POST",headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},body:JSON.stringify({enabled:!s.enabled})});const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.detail||"Could not update schedule.");setSchedules(current=>current.map(x=>x.report_id===s.report_id?{...x,...d}:x));}catch(e){setScheduleMessage(e instanceof Error?e.message:"Could not update schedule.");}};
+ const deleteSchedule=async(s:ReportSchedule)=>{if(!window.confirm("Delete the schedule \""+s.name+"\"? Past report history will be retained."))return;setScheduleMessage("");try{const r=await apiFetch(API+"/v1/analytics/report-schedules/"+s.report_id,{method:"DELETE",headers:{Authorization:"Bearer "+token}});const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.detail||"Could not delete report schedule.");setSchedules(current=>current.filter(x=>x.report_id!==s.report_id));if(editingScheduleId===s.report_id)cancelScheduleEdit();setScheduleMessage("Schedule deleted. Existing report history was retained.");}catch(e){setScheduleMessage(e instanceof Error?e.message:"Could not delete report schedule.");}};
+ const toggleSchedule=async(s:ReportSchedule)=>{setScheduleMessage("");try{const r=await apiFetch(API+"/v1/analytics/report-schedules/"+s.report_id+"/enabled",{method:"POST",headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},body:JSON.stringify({enabled:!s.enabled})});const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.detail||"Could not update schedule.");setSchedules(current=>current.map(x=>x.report_id===s.report_id?{...x,...d}:x));}catch(e){setScheduleMessage(e instanceof Error?e.message:"Could not update schedule.");}};
  const moveWidget=(key:string,direction:-1|1)=>{setDashboardWidgets(current=>{const index=current.indexOf(key);const next=index+direction;if(index<0||next<0||next>=current.length)return current;const copy=[...current];[copy[index],copy[next]]=[copy[next],copy[index]];return copy;});};
- const saveDashboard=async()=>{setPreferencesMessage("");try{const r=await fetch(API+"/v1/analytics/dashboard-preferences",{method:"PUT",headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},body:JSON.stringify({widgets:dashboardWidgets,default_days:days})});const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.detail||"Could not save dashboard preferences.");setPreferencesMessage("Dashboard layout saved.");}catch(e){setPreferencesMessage(e instanceof Error?e.message:"Could not save dashboard preferences.");}};
+ const saveDashboard=async()=>{setPreferencesMessage("");try{const r=await apiFetch(API+"/v1/analytics/dashboard-preferences",{method:"PUT",headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},body:JSON.stringify({widgets:dashboardWidgets,default_days:days})});const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.detail||"Could not save dashboard preferences.");setPreferencesMessage("Dashboard layout saved.");}catch(e){setPreferencesMessage(e instanceof Error?e.message:"Could not save dashboard preferences.");}};
  const loadAdvancedAnalytics=useCallback(async()=>{
   if(!token)return;
   setAdvancedError("");
   try{
-   const chartsResponse=await fetch(API+"/v1/analytics/custom-charts",{headers:{Authorization:"Bearer "+token},cache:"no-store"});
+   const chartsResponse=await apiFetch(API+"/v1/analytics/custom-charts",{headers:{Authorization:"Bearer "+token},cache:"no-store"});
    const chartsBody=await chartsResponse.json().catch(()=>({}));
    if(!chartsResponse.ok)throw new Error(chartsBody.detail||"Custom charts could not be loaded. Apply the advanced analytics migration.");
    const items:CustomChart[]=chartsBody.items||[];
    setCustomCharts(items);
    const detailResults=await Promise.all(items.map(async chart=>{
-    const response=await fetch(API+"/v1/analytics/custom-charts/"+chart.chart_id+"/data",{headers:{Authorization:"Bearer "+token},cache:"no-store"});
+    const response=await apiFetch(API+"/v1/analytics/custom-charts/"+chart.chart_id+"/data",{headers:{Authorization:"Bearer "+token},cache:"no-store"});
     const body=await response.json().catch(()=>({}));
     if(!response.ok)throw new Error(body.detail||"A saved chart could not be loaded.");
     return [chart.chart_id,body] as const;
@@ -207,8 +208,8 @@ export default function AnalyticsPage(){
   }catch(e){setAdvancedError(e instanceof Error?e.message:"Advanced analytics could not be loaded.");}
   try{
    const [sharesResponse,monitorResponse]=await Promise.all([
-    fetch(API+"/v1/analytics/shared-reports?limit=100",{headers:{Authorization:"Bearer "+token},cache:"no-store"}),
-    fetch(API+"/v1/analytics/report-delivery-monitor",{headers:{Authorization:"Bearer "+token},cache:"no-store"})
+    apiFetch(API+"/v1/analytics/shared-reports?limit=100",{headers:{Authorization:"Bearer "+token},cache:"no-store"}),
+    apiFetch(API+"/v1/analytics/report-delivery-monitor",{headers:{Authorization:"Bearer "+token},cache:"no-store"})
    ]);
    if(sharesResponse.ok){const body=await sharesResponse.json();setSharedReports(body.items||[]);}
    if(monitorResponse.ok)setDeliveryMonitor(await monitorResponse.json());
@@ -219,7 +220,7 @@ export default function AnalyticsPage(){
   try{
    const payload={name:chartName,metric:chartMetric,chart_type:chartType,days:chartDays};
    const url=API+"/v1/analytics/custom-charts"+(editingChartId?"/"+editingChartId:"");
-   const response=await fetch(url,{method:editingChartId?"PUT":"POST",headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},body:JSON.stringify(payload)});
+   const response=await apiFetch(url,{method:editingChartId?"PUT":"POST",headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},body:JSON.stringify(payload)});
    const body=await response.json().catch(()=>({}));
    if(!response.ok)throw new Error(body.detail||"Could not save custom chart.");
    setChartMessage(editingChartId?"Saved chart updated.":"Custom chart saved.");
@@ -233,7 +234,7 @@ export default function AnalyticsPage(){
  const deleteCustomChart=async(chart:CustomChart)=>{
   if(!window.confirm("Delete the saved chart \""+chart.name+"\"?"))return;
   try{
-   const response=await fetch(API+"/v1/analytics/custom-charts/"+chart.chart_id,{method:"DELETE",headers:{Authorization:"Bearer "+token}});
+   const response=await apiFetch(API+"/v1/analytics/custom-charts/"+chart.chart_id,{method:"DELETE",headers:{Authorization:"Bearer "+token}});
    const body=await response.json().catch(()=>({}));
    if(!response.ok)throw new Error(body.detail||"Could not delete saved chart.");
    setChartMessage("Saved chart deleted.");await loadAdvancedAnalytics();
@@ -242,7 +243,7 @@ export default function AnalyticsPage(){
  const createReportShare=async()=>{
   setSharingMessage("");setSharedLink("");
   try{
-   const response=await fetch(API+"/v1/analytics/shared-reports",{method:"POST",headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},body:JSON.stringify({download_id:shareDownloadId,expires_in_days:shareDays})});
+   const response=await apiFetch(API+"/v1/analytics/shared-reports",{method:"POST",headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},body:JSON.stringify({download_id:shareDownloadId,expires_in_days:shareDays})});
    const body=await response.json().catch(()=>({}));
    if(!response.ok)throw new Error(body.detail||"Could not create a shared report link.");
    const link=API+body.share_path;setSharedLink(link);
@@ -253,7 +254,7 @@ export default function AnalyticsPage(){
  };
  const revokeReportShare=async(item:SharedReport)=>{
   try{
-   const response=await fetch(API+"/v1/analytics/shared-reports/"+item.share_id,{method:"DELETE",headers:{Authorization:"Bearer "+token}});
+   const response=await apiFetch(API+"/v1/analytics/shared-reports/"+item.share_id,{method:"DELETE",headers:{Authorization:"Bearer "+token}});
    const body=await response.json().catch(()=>({}));
    if(!response.ok)throw new Error(body.detail||"Could not revoke this link.");
    setSharingMessage("Share link revoked.");await loadAdvancedAnalytics();
@@ -267,11 +268,11 @@ export default function AnalyticsPage(){
   setAlertError("");
   try{
    const [rulesResponse,eventsResponse,recipientsResponse,analyticsResponse,auditResponse]=await Promise.all([
-    fetch(API+"/v1/analytics/alert-rules",{headers:{Authorization:"Bearer "+token},cache:"no-store"}),
-    fetch(API+"/v1/analytics/alerts?months=1&limit=100",{headers:{Authorization:"Bearer "+token},cache:"no-store"}),
-    fetch(API+"/v1/analytics/alert-recipients",{headers:{Authorization:"Bearer "+token},cache:"no-store"}),
-    fetch(API+"/v1/analytics/alert-analytics?days="+alertAnalyticsDays,{headers:{Authorization:"Bearer "+token},cache:"no-store"}),
-    fetch(API+"/v1/analytics/alert-audit?months=1&limit=100",{headers:{Authorization:"Bearer "+token},cache:"no-store"})
+    apiFetch(API+"/v1/analytics/alert-rules",{headers:{Authorization:"Bearer "+token},cache:"no-store"}),
+    apiFetch(API+"/v1/analytics/alerts?months=1&limit=100",{headers:{Authorization:"Bearer "+token},cache:"no-store"}),
+    apiFetch(API+"/v1/analytics/alert-recipients",{headers:{Authorization:"Bearer "+token},cache:"no-store"}),
+    apiFetch(API+"/v1/analytics/alert-analytics?days="+alertAnalyticsDays,{headers:{Authorization:"Bearer "+token},cache:"no-store"}),
+    apiFetch(API+"/v1/analytics/alert-audit?months=1&limit=100",{headers:{Authorization:"Bearer "+token},cache:"no-store"})
    ]);
    const [rulesBody,eventsBody,recipientsBody,analyticsBody,auditBody]=await Promise.all([
     rulesResponse.json().catch(()=>({})),eventsResponse.json().catch(()=>({})),
@@ -291,7 +292,7 @@ export default function AnalyticsPage(){
   const config=alertType==="delivery_failure"?{}:alertType==="queue_delay"?{threshold_seconds:alertQueueThreshold}:{metric:alertMetric,baseline_days:alertBaselineDays,threshold_percent:alertThresholdPercent,direction:alertDirection,minimum_baseline:5};
   try{
    const url=API+"/v1/analytics/alert-rules"+(editingAlertRuleId?"/"+editingAlertRuleId:"");
-   const response=await fetch(url,{method:editingAlertRuleId?"PUT":"POST",headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},body:JSON.stringify({name:alertName,alert_type:alertType,config,cooldown_seconds:alertCooldown,enabled:true,notification_user_ids:alertNotificationUserIds,escalation_after_seconds:alertEscalationAfter>0?alertEscalationAfter:null,escalation_user_ids:alertEscalationAfter>0?alertEscalationUserIds:[],ack_sla_seconds:alertAckSla,resolution_sla_seconds:alertResolutionSla})});
+   const response=await apiFetch(url,{method:editingAlertRuleId?"PUT":"POST",headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},body:JSON.stringify({name:alertName,alert_type:alertType,config,cooldown_seconds:alertCooldown,enabled:true,notification_user_ids:alertNotificationUserIds,escalation_after_seconds:alertEscalationAfter>0?alertEscalationAfter:null,escalation_user_ids:alertEscalationAfter>0?alertEscalationUserIds:[],ack_sla_seconds:alertAckSla,resolution_sla_seconds:alertResolutionSla})});
    const body=await response.json().catch(()=>({}));
    if(!response.ok)throw new Error(body.detail||"Could not save analytics alert rule.");
    setAlertMessage(editingAlertRuleId?"Alert rule updated.":"Alert rule created.");
@@ -306,7 +307,7 @@ export default function AnalyticsPage(){
  };
  const toggleAlertRule=async(rule:AnalyticsAlertRule)=>{
   try{
-   const response=await fetch(API+"/v1/analytics/alert-rules/"+rule.rule_id,{method:"PUT",headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},body:JSON.stringify({name:rule.name,alert_type:rule.alert_type,config:rule.config,cooldown_seconds:rule.cooldown_seconds,enabled:!rule.enabled,notification_user_ids:rule.notification_user_ids||[],escalation_after_seconds:rule.escalation_after_seconds||null,escalation_user_ids:rule.escalation_user_ids||[],ack_sla_seconds:rule.ack_sla_seconds||900,resolution_sla_seconds:rule.resolution_sla_seconds||3600})});
+   const response=await apiFetch(API+"/v1/analytics/alert-rules/"+rule.rule_id,{method:"PUT",headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},body:JSON.stringify({name:rule.name,alert_type:rule.alert_type,config:rule.config,cooldown_seconds:rule.cooldown_seconds,enabled:!rule.enabled,notification_user_ids:rule.notification_user_ids||[],escalation_after_seconds:rule.escalation_after_seconds||null,escalation_user_ids:rule.escalation_user_ids||[],ack_sla_seconds:rule.ack_sla_seconds||900,resolution_sla_seconds:rule.resolution_sla_seconds||3600})});
    const body=await response.json().catch(()=>({}));
    if(!response.ok)throw new Error(body.detail||"Could not update alert rule.");
    setAlertMessage(rule.enabled?"Alert rule paused.":"Alert rule enabled.");await loadAlertData();
@@ -315,7 +316,7 @@ export default function AnalyticsPage(){
  const deleteAlertRule=async(rule:AnalyticsAlertRule)=>{
   if(!window.confirm("Delete the alert rule \""+rule.name+"\"?"))return;
   try{
-   const response=await fetch(API+"/v1/analytics/alert-rules/"+rule.rule_id,{method:"DELETE",headers:{Authorization:"Bearer "+token}});
+   const response=await apiFetch(API+"/v1/analytics/alert-rules/"+rule.rule_id,{method:"DELETE",headers:{Authorization:"Bearer "+token}});
    const body=await response.json().catch(()=>({}));
    if(!response.ok)throw new Error(body.detail||"Could not delete alert rule.");
    setAlertMessage("Alert rule deleted.");await loadAlertData();
@@ -325,7 +326,7 @@ export default function AnalyticsPage(){
  const loadAlertEventAudit=async(event:AnalyticsAlertEvent)=>{
   setAlertAuditEventId(event.event_id);setAlertAuditError("");
   try{
-   const response=await fetch(API+"/v1/analytics/alerts/"+event.event_id+"/audit",{headers:{Authorization:"Bearer "+token},cache:"no-store"});
+   const response=await apiFetch(API+"/v1/analytics/alerts/"+event.event_id+"/audit",{headers:{Authorization:"Bearer "+token},cache:"no-store"});
    const body=await response.json().catch(()=>({}));
    if(!response.ok)throw new Error(body.detail||"Could not load event audit trail.");
    setAlertEventAudit(body.items||[]);
@@ -334,7 +335,7 @@ export default function AnalyticsPage(){
  const changeAlertEvent=async(event:AnalyticsAlertEvent,action:"acknowledge"|"resolve")=>{
   setAlertError("");
   try{
-   const response=await fetch(API+"/v1/analytics/alerts/"+event.event_id+"/"+action,{method:"POST",headers:{Authorization:"Bearer "+token}});
+   const response=await apiFetch(API+"/v1/analytics/alerts/"+event.event_id+"/"+action,{method:"POST",headers:{Authorization:"Bearer "+token}});
    const body=await response.json().catch(()=>({}));
    if(!response.ok)throw new Error(body.detail||"Could not update alert event.");
    setAlertMessage(action==="acknowledge"?"Alert acknowledged.":"Alert resolved.");
@@ -351,10 +352,10 @@ export default function AnalyticsPage(){
  };
 
 
- const retryReportRun=async(run:ReportRun)=>{if(!run.started_at)return;setHistoryError("");try{const month=new Date(run.started_at).toISOString().slice(0,7)+"-01";const r=await fetch(API+"/v1/analytics/report-runs/"+run.run_id+"/retry?run_month="+encodeURIComponent(month),{method:"POST",headers:{Authorization:"Bearer "+token}});const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.detail||"Could not queue failed report retry.");setHistoryError("Retry queued for the original reporting period.");await loadReportHistory();void loadAdvancedAnalytics();}catch(e){setHistoryError(e instanceof Error?e.message:"Could not queue failed report retry.");}};
-  const runScheduleNow=async(s:ReportSchedule)=>{setScheduleMessage("");try{const r=await fetch(API+"/v1/analytics/report-schedules/"+s.report_id+"/run-now",{method:"POST",headers:{Authorization:"Bearer "+token}});const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.detail||"Could not queue this report.");setScheduleMessage("Report queued for immediate delivery.");void loadReportHistory();}catch(e){setScheduleMessage(e instanceof Error?e.message:"Could not queue report.");}};
- const saveReportRetention=async()=>{setHistoryError("");try{const r=await fetch(API+"/v1/analytics/report-retention",{method:"PUT",headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},body:JSON.stringify({retention_days:reportRetentionDays})});const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.detail||"Could not save report retention.");setReportRetentionDays(d.retention_days);setHistoryError("Report retention saved. It applies to newly generated files.");}catch(e){setHistoryError(e instanceof Error?e.message:"Could not save report retention.");}};
- const redownloadReport=async(item:ReportDownload)=>{try{const r=await fetch(API+"/v1/analytics/report-downloads/"+item.download_id+"/file",{headers:{Authorization:"Bearer "+token}});if(!r.ok){const d=await r.json().catch(()=>({}));throw new Error(d.detail||"Retained report is unavailable.");}const blob=await r.blob();const url=URL.createObjectURL(blob);const a=document.createElement("a");a.href=url;a.download=item.file_name;document.body.appendChild(a);a.click();a.remove();URL.revokeObjectURL(url);}catch(e){setHistoryError(e instanceof Error?e.message:"Could not download retained report.");}};
+ const retryReportRun=async(run:ReportRun)=>{if(!run.started_at)return;setHistoryError("");try{const month=new Date(run.started_at).toISOString().slice(0,7)+"-01";const r=await apiFetch(API+"/v1/analytics/report-runs/"+run.run_id+"/retry?run_month="+encodeURIComponent(month),{method:"POST",headers:{Authorization:"Bearer "+token}});const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.detail||"Could not queue failed report retry.");setHistoryError("Retry queued for the original reporting period.");await loadReportHistory();void loadAdvancedAnalytics();}catch(e){setHistoryError(e instanceof Error?e.message:"Could not queue failed report retry.");}};
+  const runScheduleNow=async(s:ReportSchedule)=>{setScheduleMessage("");try{const r=await apiFetch(API+"/v1/analytics/report-schedules/"+s.report_id+"/run-now",{method:"POST",headers:{Authorization:"Bearer "+token}});const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.detail||"Could not queue this report.");setScheduleMessage("Report queued for immediate delivery.");void loadReportHistory();}catch(e){setScheduleMessage(e instanceof Error?e.message:"Could not queue report.");}};
+ const saveReportRetention=async()=>{setHistoryError("");try{const r=await apiFetch(API+"/v1/analytics/report-retention",{method:"PUT",headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},body:JSON.stringify({retention_days:reportRetentionDays})});const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.detail||"Could not save report retention.");setReportRetentionDays(d.retention_days);setHistoryError("Report retention saved. It applies to newly generated files.");}catch(e){setHistoryError(e instanceof Error?e.message:"Could not save report retention.");}};
+ const redownloadReport=async(item:ReportDownload)=>{try{const r=await apiFetch(API+"/v1/analytics/report-downloads/"+item.download_id+"/file",{headers:{Authorization:"Bearer "+token}});if(!r.ok){const d=await r.json().catch(()=>({}));throw new Error(d.detail||"Retained report is unavailable.");}const blob=await r.blob();const url=URL.createObjectURL(blob);const a=document.createElement("a");a.href=url;a.download=item.file_name;document.body.appendChild(a);a.click();a.remove();URL.revokeObjectURL(url);}catch(e){setHistoryError(e instanceof Error?e.message:"Could not download retained report.");}};
  const activityMax=Math.max(1,...(data?.series||[]).flatMap(x=>keys.map(k=>x[k]||0)));
  const deliveryMax=Math.max(1,...(campaignData?.series||[]).flatMap(x=>[x.delivered||0,x.failed||0,x.suppressed||0]));
  const fmt=(n:number)=>Number(n||0).toLocaleString();
