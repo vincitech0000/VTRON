@@ -1,6 +1,5 @@
 """Idempotent Customer 360 secondary-index outbox consumer.
 
-from app.cassandra_connection import create_cassandra_cluster
 Canonical contact/deal/task records remain in Cassandra. This worker replays
 small, tenant-sharded projection events and can safely retry an event after a
 crash because each projection write is keyed by its canonical update timestamp.
@@ -12,7 +11,10 @@ import logging
 import os
 import time
 from datetime import datetime, timezone
+from decimal import Decimal
 from uuid import UUID
+
+from app.cassandra_connection import create_cassandra_cluster
 
 
 log = logging.getLogger("vytron.customer360_index")
@@ -42,7 +44,8 @@ def apply_index_event(session, event):
         session.execute(
             "INSERT INTO deals_by_contact (tenant_id,contact_id,updated_at,deal_id,title,pipeline,stage,value,currency,status) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
             (tenant_id, contact_id, updated_at, event.resource_id, data.get("title"),
-             data.get("pipeline"), data.get("stage"), data.get("value"),
+             data.get("pipeline"), data.get("stage"),
+             Decimal(str(data["value"])) if data.get("value") is not None else None,
              data.get("currency"), data.get("status")),
         )
     else:
