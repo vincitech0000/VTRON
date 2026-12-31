@@ -38,7 +38,7 @@ def _prepared_rows(status="sending", consent="granted", template_status="approve
                         content_json=json.dumps({"template_id": str(template_id),
                                                  "subject": "Hello", "body": "Welcome"})),
         SimpleNamespace(consent_status=consent),
-        SimpleNamespace(channel="email", status=template_status),
+        SimpleNamespace(channel="email", status=template_status, subject="Approved subject", body="Approved body"),
         SimpleNamespace(provider="smtp", credential_ref=f"env://{tenant}/SMTP",
                         enabled=enabled, updated_at=None),
     ]
@@ -292,3 +292,9 @@ def test_provider_acceptance_does_not_downgrade_callback_processed_status(monkey
     assert "campaign_delivery_analytics_by_tenant_day" in session.calls[4][0]
     assert "IF status=%s" in session.calls[0][0]
     assert "IF status=%s" in session.calls[2][0]
+
+
+def test_prepared_email_dispatch_uses_template_approved_content():
+    tenant,dispatch_id,rows=_prepared_rows()
+    prepared=prepare_campaign_dispatch_attempt(Session(rows),tenant,dispatch_id,Resolver())
+    assert prepared.request.variables=={"subject":"Approved subject","body":"Approved body"}
