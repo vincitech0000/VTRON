@@ -5,8 +5,7 @@ import os
 import time
 from datetime import datetime
 
-from cassandra.auth import PlainTextAuthProvider
-from cassandra.cluster import Cluster
+from app.cassandra_connection import create_cassandra_cluster, kafka_client_config
 from kafka import KafkaConsumer, KafkaProducer
 from kafka.structs import OffsetAndMetadata, TopicPartition
 
@@ -215,14 +214,12 @@ def drain_delivery_replays_once(session, worker_id, limit=50):
 
 def main():
     logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
-    hosts = [x.strip() for x in os.getenv("CASSANDRA_HOSTS", "cassandra").split(",") if x.strip()]
-    username, password = os.getenv("CASSANDRA_USERNAME"), os.getenv("CASSANDRA_PASSWORD")
-    auth = PlainTextAuthProvider(username=username, password=password) if username and password else None
-    cluster = Cluster(hosts, port=int(os.getenv("CASSANDRA_PORT", "9042")), auth_provider=auth)
+    cluster = create_cassandra_cluster()
     session = cluster.connect(os.getenv("CASSANDRA_KEYSPACE", "vytron"))
     brokers = [x.strip() for x in os.getenv("KAFKA_BOOTSTRAP_SERVERS", "kafka:9092").split(",") if x.strip()]
     producer = KafkaProducer(
         bootstrap_servers=brokers,
+        **kafka_client_config(),
         key_serializer=lambda value: value.encode("utf-8"),
         value_serializer=lambda value: json.dumps(value).encode("utf-8"),
         acks="all",
@@ -231,6 +228,7 @@ def main():
     consumer = KafkaConsumer(
         TOPIC,
         bootstrap_servers=brokers,
+        **kafka_client_config(),
         group_id=GROUP,
         enable_auto_commit=False,
         auto_offset_reset="earliest",
