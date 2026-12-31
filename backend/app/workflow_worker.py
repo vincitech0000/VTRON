@@ -440,10 +440,20 @@ def scheduler_loop(session, producer):
                 except Exception as exc:
                     last_error_code=type(exc).__name__
                     log.exception("Workflow scheduler failed for shard %s",shard)
+            heartbeat_at = datetime.now(timezone.utc)
+            if last_error_code is None:
+                last_success_at = heartbeat_at
+            else:
+                previous = session.execute(
+                    "SELECT last_success_at FROM workflow_worker_heartbeat_by_environment "
+                    "WHERE environment_id=%s",
+                    (environment,),
+                ).one()
+                last_success_at = getattr(previous,"last_success_at",None) if previous else None
             session.execute(
                 "INSERT INTO workflow_worker_heartbeat_by_environment "
                 "(environment_id,worker_id,last_seen_at,last_success_at,last_error_code) VALUES (%s,%s,%s,%s,%s)",
-                (environment,worker_id,datetime.now(timezone.utc),datetime.now(timezone.utc),last_error_code),
+                (environment,worker_id,heartbeat_at,last_success_at,last_error_code),
             )
             last_error_code=None
         except Exception as exc:
