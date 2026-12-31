@@ -51,10 +51,13 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 
 ## Deploy
 
-First validate Compose expansion and the Caddy configuration:
+First validate Compose expansion and the Caddy configuration. After dependencies are running, use the live dependency preflight; it does not send email or publish Kafka records:
 ```bash
 docker compose --env-file .env -f docker-compose.production.yml config
-docker compose --env-file .env -f docker-compose.production.yml up -d --build
+# Start the private dependency clients, then validate all live dependencies.
+docker compose --env-file .env -f docker-compose.production.yml up -d
+docker compose --env-file .env -f docker-compose.production.yml run --rm api python -m app.production_preflight
+# Only continue to public DNS/firewall opening after all five preflight checks pass.
 docker compose --env-file .env -f docker-compose.production.yml ps
 ```
 
