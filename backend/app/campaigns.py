@@ -60,7 +60,7 @@ class CampaignSendWindowInput(BaseModel):
     enabled: bool = False
     timezone: str = Field(default="Asia/Kolkata", min_length=1, max_length=80)
     start_time: str = Field(default="09:00", pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
-    end_time: str = Field(default="17:00", pattern=r"^([01]\\d|2[0-3]):[0-5]\\d$")
+    end_time: str = Field(default="17:00", pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
     weekdays: list[int] = Field(default_factory=lambda: [1,2,3,4,5], min_length=1, max_length=7)
 
 
