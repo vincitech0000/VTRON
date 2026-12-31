@@ -265,6 +265,7 @@ def verify_signup(body: OtpVerify, request: Request):
     if s.execute("SELECT email FROM users_by_email WHERE email=%s",(email,)).one():
         raise HTTPException(409,"Email already registered")
     s.execute("INSERT INTO tenants_by_id (tenant_id,name,status,created_at) VALUES (%s,%s,%s,%s)",(tid,payload["tenant_name"],"active",now))
+    s.execute("INSERT INTO tenant_registry_by_shard (shard,tenant_id,created_at) VALUES (%s,%s,%s)",(tid.int % 16,tid,now))
     s.execute("INSERT INTO users_by_tenant (tenant_id,user_id,email,display_name,role,password_hash,status,created_at) VALUES (%s,%s,%s,%s,%s,%s,%s,%s)",(tid,uid,email,payload["display_name"],"owner",payload["password_hash"],"active",now))
     s.execute("INSERT INTO users_by_email (email,tenant_id,user_id,status) VALUES (%s,%s,%s,%s)",(email,tid,uid,"active"))
     s.execute("UPDATE signup_challenges_by_email SET consumed=true WHERE email=%s AND challenge_id=%s",(email,cid))
@@ -278,6 +279,7 @@ def bootstrap(body: Bootstrap, request: Request):
     if s.execute("SELECT email FROM users_by_email WHERE email=%s",(email,)).one(): raise HTTPException(409,"Email already registered")
     tid,uid=uuid4(),uuid4(); now=datetime.now(timezone.utc)
     s.execute("INSERT INTO tenants_by_id (tenant_id,name,status,created_at) VALUES (%s,%s,%s,%s)",(tid,body.tenant_name,"active",now))
+    s.execute("INSERT INTO tenant_registry_by_shard (shard,tenant_id,created_at) VALUES (%s,%s,%s)",(tid.int % 16,tid,now))
     s.execute("INSERT INTO users_by_tenant (tenant_id,user_id,email,display_name,role,password_hash,status,created_at) VALUES (%s,%s,%s,%s,%s,%s,%s,%s)",(tid,uid,email,body.display_name,"owner",_hash(body.password),"active",now))
     s.execute("INSERT INTO users_by_email (email,tenant_id,user_id,status) VALUES (%s,%s,%s,%s)",(email,tid,uid,"active"))
     return {"tenant_id":str(tid),"user_id":str(uid),"email":email,"role":"owner","message":"Owner created; sign in to receive an email OTP."}
