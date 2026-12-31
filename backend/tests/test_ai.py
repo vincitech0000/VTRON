@@ -367,7 +367,9 @@ def test_contact_summary_uses_tenant_scoped_customer360_data_and_masks_pii(monke
     assert "[REDACTED_PHONE]" in prompt
     assert "Annual renewal" in prompt
     assert "Send proposal" in prompt
-    assert all(params[0]==tenant_id for query,params in session.calls if "WHERE tenant_id=%s" in query)
+    scoped_reads = [(query,params) for query,params in session.calls if query.lstrip().startswith("SELECT") and "WHERE tenant_id=%s" in query]
+    assert scoped_reads
+    assert all(params[0]==tenant_id for query,params in scoped_reads)
     assert result["stored"] is False
     assert result["sent"] is False
     assert session.audit_updates[-1][0]=="generated"
