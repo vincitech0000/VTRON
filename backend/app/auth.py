@@ -37,6 +37,8 @@ def role_can_access(role: str, method: str, path: str) -> bool:
     """Route-aware RBAC: agents operate customer work, not admin/configuration surfaces."""
     method = method.upper()
     path = path.split("?", 1)[0]
+    if path in {"/v1/auth/logout", "/v1/auth/password"} and method == "POST":
+        return True
     if role in {"owner", "admin"}:
         return method in ROLE_METHODS[role] or method in {"HEAD", "OPTIONS"}
     if role == "viewer":
@@ -361,20 +363,23 @@ def logout_session(request: Request, user=Depends(current_user), body: RefreshRe
             "INSERT INTO auth_revoked_access_tokens_by_jti (jti,revoked_at) VALUES (%s,%s) USING TTL %s",
             (user["jti"], now, ttl),
         )
-    if body and body.refresh_token:
-        token_hash = hashlib.sha256(body.refresh_token.encode("utf-8")).hexdigest()
-        s.execute(
+    tenant_id, user_id = UUID(user["tenant_id"]), UUID(user["user_id"])
+    sessions = s.execute(
+        "SELECT created_at,token_hash FROM auth_refresh_sessions_by_user WHERE tenant_id=%s AND user_id=%s",
+        (tenant_id,user_id),
+    )
+    revoked_count = 0
+    for item in sessions:
+        result = s.execute(
             "UPDATE auth_refresh_sessions_by_token_hash SET revoked_at=%s "
             "WHERE token_hash=%s IF revoked_at=null",
-            (now, token_hash),
-        )
-        refresh_row = s.execute(
-            "SELECT tenant_id,user_id,created_at FROM auth_refresh_sessions_by_token_hash WHERE token_hash=%s",
-            (token_hash,),
+            (now,item.token_hash),
         ).one()
-        if refresh_row:
-            s.execute(
-                "UPDATE auth_refresh_sessions_by_user SET revoked_at=%s WHERE tenant_id=%s AND user_id=%s AND created_at=%s AND token_hash=%s",
-                (now,refresh_row.tenant_id,refresh_row.user_id,refresh_row.created_at,token_hash),
-            )
-    return {"revoked": True}
+        if bool(getattr(result, "applied", False)):
+            revoked_count += 1
+        s.execute(
+            "UPDATE auth_refresh_sessions_by_user SET revoked_at=%s "
+            "WHERE tenant_id=%s AND user_id=%s AND created_at=%s AND token_hash=%s",
+            (now,tenant_id,user_id,item.created_at,item.token_hash),
+        )
+    return {"revoked": True, "refresh_sessions_revoked": revoked_count}
