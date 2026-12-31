@@ -147,7 +147,7 @@ def test_claimed_sender_rechecks_lease_preflight_and_records_provider_acceptance
     request = campaign_sender.ProviderSendRequest(
         tenant_id=tenant, campaign_id=campaign_id, dispatch_id=dispatch_id,
         contact_id=contact_id, channel="email", template_id=uuid4(),
-        recipient="customer@example.com", variables={"subject": "Hello", "body": "Welcome"},
+        recipient="customer@example.com", variables={"subject": "Approved subject", "body": "Approved body"},
     )
     prepared = campaign_sender.PreparedCampaignDispatch(request, "resend", 1)
     claim = _send_claim(tenant, dispatch_id)
