@@ -94,6 +94,7 @@ def test_resend_refuses_email_without_signed_unsubscribe_urls():
     )
     request=send_request()
     request.variables["unsubscribe_url"]="https://app.example.test/v1/campaign-unsubscribe?token=signed"
+    request.variables.pop("unsubscribe_page_url",None)
     with pytest.raises(DispatchBlocked,match="visible link"):
         adapter.send_with_idempotency(request,"stable-key")
 
