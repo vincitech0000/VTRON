@@ -151,3 +151,12 @@ def test_refresh_origin_rejects_unapproved_frontend(monkeypatch):
     with pytest.raises(HTTPException) as exc:
         _validate_refresh_origin(SimpleNamespace(headers={"origin":"https://evil.example"}))
     assert exc.value.status_code == 403
+
+
+def test_remaining_refresh_session_ttl_is_bounded(monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from app.auth import REFRESH_TOKEN_SECONDS, _remaining_session_ttl
+    now=datetime(2026,12,31,tzinfo=timezone.utc)
+    assert _remaining_session_ttl(now+timedelta(days=2),now) == 2*24*60*60
+    assert _remaining_session_ttl(now-timedelta(seconds=1),now) == 0
+    assert _remaining_session_ttl(now+timedelta(days=60),now) == REFRESH_TOKEN_SECONDS
