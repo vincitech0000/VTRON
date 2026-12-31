@@ -468,3 +468,15 @@ CREATE TABLE IF NOT EXISTS vytron.mail_messages_by_mailbox (
   received_at timestamp, synced_at timestamp,
   PRIMARY KEY ((tenant_id, mailbox_id), jmap_email_id)
 );
+
+
+-- Durable outbox for repairable Customer 360 deal/task secondary indexes.
+CREATE TABLE IF NOT EXISTS vytron.customer360_index_outbox_by_shard (
+  shard int, created_at timestamp, event_id uuid, tenant_id uuid, contact_id uuid,
+  resource_type text, resource_id uuid, action text, updated_at timestamp, payload_json text,
+  PRIMARY KEY ((shard), created_at, event_id)
+) WITH CLUSTERING ORDER BY (created_at ASC, event_id ASC);
+CREATE TABLE IF NOT EXISTS vytron.customer360_index_worker_heartbeat_by_environment (
+  environment_id text PRIMARY KEY, last_seen_at timestamp, last_success_at timestamp,
+  last_error_code text, processed_count bigint
+);
