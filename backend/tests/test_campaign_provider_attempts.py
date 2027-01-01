@@ -67,3 +67,17 @@ def test_finish_attempt_is_compare_and_set_from_started_only():
     query, params = session.calls[0]
     assert "IF state=%s" in query
     assert params[-1] == "started"
+
+def test_finish_attempt_accepts_same_wamid_when_meta_callback_won_race():
+    tenant, dispatch = uuid4(), uuid4()
+    attempt = begin_provider_send_attempt(
+        Session([SimpleNamespace(applied=True)]), tenant, dispatch, 1, "meta", "key"
+    )
+    session = Session([
+        SimpleNamespace(applied=False),
+        SimpleNamespace(state="accepted", provider_message_id="wamid.race-1"),
+    ])
+    assert finish_provider_send_attempt(
+        session, attempt, "accepted", provider_message_id="wamid.race-1"
+    )
+    assert len(session.calls) == 2
