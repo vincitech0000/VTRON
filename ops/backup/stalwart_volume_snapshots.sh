@@ -25,13 +25,14 @@ restart_stalwart() {
     echo "Restarting Stalwart StatefulSet..."
     kubectl -n "$VYTRON_NAMESPACE" scale statefulset/stalwart --replicas=1
     kubectl -n "$VYTRON_NAMESPACE" rollout status statefulset/stalwart --timeout=10m
+    SCALED_DOWN=0
   fi
 }
 trap restart_stalwart EXIT
 
 echo "Stopping Stalwart briefly for a coordinated, application-consistent snapshot..."
-kubectl -n "$VYTRON_NAMESPACE" scale statefulset/stalwart --replicas=0
 SCALED_DOWN=1
+kubectl -n "$VYTRON_NAMESPACE" scale statefulset/stalwart --replicas=0
 kubectl -n "$VYTRON_NAMESPACE" wait --for=delete pod/stalwart-0 --timeout=300s
 
 create_snapshot() {
@@ -59,6 +60,9 @@ wait_snapshot() {
 
 create_snapshot "$ETC_SNAPSHOT" stalwart-etc-stalwart-0
 create_snapshot "$DATA_SNAPSHOT" stalwart-data-stalwart-0
+# Snapshot objects are created against the stopped, consistent PVCs. Restore
+# mail service before waiting on potentially slow backend snapshot completion.
+restart_stalwart
 wait_snapshot "$ETC_SNAPSHOT"
 wait_snapshot "$DATA_SNAPSHOT"
 echo "Both snapshots are ReadyToUse: $ETC_SNAPSHOT $DATA_SNAPSHOT"
