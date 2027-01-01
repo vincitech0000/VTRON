@@ -240,10 +240,14 @@ def test_verified_meta_callback_can_correct_prior_operator_rejection(monkeypatch
     assert audits[0]["action"] == "meta_callback_corrected_operator_rejection"
 
 
-def test_manual_operator_path_cannot_override_a_rejected_attempt(monkeypatch):
-    session = SimpleNamespace()
+def test_manual_operator_path_cannot_override_a_rejected_attempt():
+    class Session:
+        def execute(self, query, params):
+            return SimpleNamespace(one=lambda: SimpleNamespace(
+                provider="meta", state="rejected", provider_message_id=None
+            ))
     with pytest.raises(DispatchBlocked, match="Only started or unknown"):
         reconciliation._transition_attempt(
-            session, uuid4(), uuid4(), 1, "meta", "accepted", "wamid.1",
+            Session(), uuid4(), uuid4(), 1, "meta", "accepted", "wamid.1",
             datetime(2027, 1, 1, tzinfo=timezone.utc),
         )
