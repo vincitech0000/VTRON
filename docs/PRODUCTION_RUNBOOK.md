@@ -113,7 +113,7 @@ Run backups at least daily and before every schema/replication upgrade. Snapshot
 
 ### Stalwart mail data (selected K3s topology)
 
-Use the coordinated CSI snapshot helper documented in `deploy/k8s/production/README.md` and `ops/backup/stalwart_volume_snapshots.sh`. It stops the single Stalwart replica briefly, snapshots both its configuration and mail-data PVCs, waits for both snapshots to become ReadyToUse, and restores the replica count on exit. Schedule this during a maintenance window because inbound delivery, IMAPS, Submission and webmail are unavailable during the snapshot window.
+Use the coordinated CSI snapshot helper documented in `deploy/k8s/production/README.md` and `ops/backup/stalwart_volume_snapshots.sh`. It stops the single Stalwart replica briefly, creates both configuration and mail-data snapshot objects, restores the replica immediately, then waits for both snapshots to become ReadyToUse. An exit trap attempts to restore the replica if an earlier operation fails. Schedule this during a maintenance window because inbound delivery, IMAPS, Submission and webmail are unavailable during the snapshot window.
 
 A Kubernetes VolumeSnapshot is not an off-site backup by itself. Configure the CSI provider's supported snapshot export/replication to an encrypted, separately administered location; define retention and deletion protection; and record snapshot IDs, PVC source names, storage class, creation time and copy status. Test restoring both snapshots together into an isolated namespace/cluster with the same Stalwart version before launch and quarterly. Verify mailbox login, folders and retrieval of known synthetic messages before declaring the restore successful. Do not restore over the live PVCs during a drill.
 
