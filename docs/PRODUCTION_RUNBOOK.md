@@ -4,7 +4,14 @@
 
 This repository now contains a production deployment profile, production startup guards, TLS-aware Cassandra/Kafka/Redis/MinIO clients, rate limiting, authentication session revocation, invitation/RBAC controls, worker services, and backup scripts. This is a production deployment candidate, not a declaration that your live environment has passed acceptance. A release is blocked until all external service credentials/approvals are installed and the verification gates below have passed.
 
-The ordinary `docker-compose.yml` is development-only. It provisions Cassandra `SimpleStrategy` RF=1, single-node Kafka and local development defaults. Do not expose it publicly and do not use its Cassandra keyspace for production records. Production uses `docker-compose.production.yml` with externally operated Cassandra, Kafka, Redis and MinIO endpoints.
+The ordinary `docker-compose.yml` is development-only. It provisions Cassandra `SimpleStrategy` RF=1, single-node Kafka and local development defaults. Do not expose it publicly and do not use its Cassandra keyspace for production records. The selected multi-node production target is the five-node Ubuntu Server 24.04 K3s cluster (three control-plane nodes and two workers); the separate Windows 11 NVIDIA host remains outside K3s and is used only for private Ollama inference. The K3s deployment and Stalwart mail setup are documented in `deploy/k8s/production/README.md`. `docker-compose.production.yml` remains a single-host deployment profile and is not the selected production topology.
+
+## Selected K3s production topology
+
+- Three Ubuntu Server 24.04 K3s control-plane/etcd nodes at the low-latency control-plane site, plus two Ubuntu Server 24.04 worker nodes. Keep the cluster API and all data services private over the VPN; use a redundant VIP/load balancer for the K3s API endpoint.
+- The Windows 11 NVIDIA host stays outside K3s and runs Ollama as a private inference endpoint. Do not schedule Linux workloads or Stalwart on Windows.
+- Existing services remain online during staged migration. Do not move or recreate Cassandra/Kafka/Redis/MinIO until their HA, backups and restore paths have been verified.
+- Follow `deploy/k8s/production/README.md` for immutable image publishing, Kubernetes Secrets, Stalwart StatefulSet bootstrap, the live dependency preflight Job and the staged Traefik ingress rollout. The default Kustomize bundle intentionally excludes public ingress until preflight succeeds.
 
 ## Required infrastructure
 
@@ -12,8 +19,8 @@ The ordinary `docker-compose.yml` is development-only. It provisions Cassandra `
 - Kafka HA cluster with replicated topics, `min.insync.replicas >= 2`, producer `acks=all`, authenticated TLS listeners, worker SASL_SSL credentials and private networking.
 - Redis HA endpoint with TLS, authentication and persistence/failover appropriate for rate-limit state.
 - MinIO/S3 endpoint with TLS, encryption at rest, versioning and a separate off-site replication/backup target.
-- Public DNS for `VYTRON_DOMAIN`; only TCP 80/443 should be open to the public. API, frontend, Cassandra, Kafka, Redis, MinIO, Stalwart management and metrics must not be directly public.
-- SMTP TLS/authentication for OTP and invitations. Meta WhatsApp Business Platform credentials/template approvals, Telegram bot credentials, and approved email sender/domain configuration are external prerequisites for provider activation.
+- Public DNS for the application and mail hostnames. Public ingress is limited to TCP 80/443 for the app and Stalwart Web/JMAP; the Stalwart L4 service separately exposes TCP 25, 465 and 993. API, frontend, Cassandra, Kafka, Redis, MinIO, Stalwart setup/admin listener and metrics must not be directly public.
+- A stable public mail IP with inbound/outbound TCP/25, a PTR record, MX, SPF, DKIM and DMARC. SMTP TLS/authentication for OTP and invitations is provided by the bundled Stalwart service. Meta WhatsApp Business Platform credentials/template approvals, Telegram bot credentials, and approved email sender/domain configuration are external prerequisites for provider activation.
 
 ## Preflight secrets and files
 
@@ -51,7 +58,9 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 
 8. Confirm the `analytics-rollup-worker` is running after the migration. It reads the immutable tenant/day event ledger and updates daily aggregates; dirty markers are removed only if no newer event changed the marker during the calculation. A dirty day is served directly from the ledger until its rollup succeeds.
 
-## Deploy
+## Deploy with Docker Compose (single-host alternative)
+
+This section applies only to the single-host production Compose profile. For the selected multi-node K3s topology, use `deploy/k8s/production/README.md` instead.
 
 First validate Compose expansion and the Caddy configuration. After dependencies are running, use the live dependency preflight; it does not send email or publish Kafka records:
 ```bash
