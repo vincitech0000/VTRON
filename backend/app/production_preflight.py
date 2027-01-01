@@ -36,6 +36,50 @@ def validate_cassandra_replication(replication, expected_datacenters=None):
     return factors
 
 
+
+def validate_mail_dns_records(mx_records, txt_records, dmarc_records, dkim_records, expected_mx):
+    expected = str(expected_mx or "").rstrip(".").casefold()
+    mx = {str(item).rstrip(".").casefold() for item in (mx_records or [])}
+    if not expected or expected not in mx:
+        raise RuntimeError("Mail domain MX must point to the configured Stalwart hostname")
+    if not any(str(item).strip().strip('"').casefold().startswith("v=spf1") for item in (txt_records or [])):
+        raise RuntimeError("Mail domain SPF TXT record is missing")
+    if not any(str(item).strip().strip('"').casefold().startswith("v=dmarc1") for item in (dmarc_records or [])):
+        raise RuntimeError("Mail domain DMARC TXT record is missing")
+    if not any(str(item).strip().strip('"').casefold().startswith("v=dkim1") for item in (dkim_records or [])):
+        raise RuntimeError("Configured Stalwart DKIM selector TXT record is missing")
+    return {"mx": expected, "spf": True, "dmarc": True, "dkim": True}
+
+
+def check_stalwart():
+    from app.stalwart_mail_admin import StalwartJmapClient
+    url = os.getenv("STALWART_API_URL", "").strip()
+    token = os.getenv("STALWART_API_TOKEN", "").strip()
+    if not url or not token:
+        raise RuntimeError("Stalwart HTTPS management URL and API token are required")
+    result = StalwartJmapClient(url, token)._call("x:Domain/query", {"limit": 1})
+    if not isinstance(result.get("ids"), list):
+        raise RuntimeError("Stalwart management API did not return domain metadata")
+    return {"management_api": "authenticated", "domain_count": len(result["ids"])}
+
+
+def check_mail_dns():
+    import dns.resolver
+    domain = os.getenv("STALWART_MAIL_DOMAIN", "").strip().rstrip(".")
+    hostname = os.getenv("STALWART_HOSTNAME", "").strip().rstrip(".")
+    selector = os.getenv("STALWART_DKIM_SELECTOR", "").strip()
+    if not domain or not hostname or not selector:
+        raise RuntimeError("Stalwart mail domain, hostname and DKIM selector are required")
+    resolver = dns.resolver.Resolver()
+    def txt(name):
+        return [b"".join(record.strings).decode("utf-8", errors="replace")
+                for record in resolver.resolve(name, "TXT", lifetime=8)]
+    mx = [record.exchange.to_text().rstrip(".")
+          for record in resolver.resolve(domain, "MX", lifetime=8)]
+    return validate_mail_dns_records(mx, txt(domain), txt("_dmarc." + domain),
+                                      txt(selector + "._domainkey." + domain), hostname)
+
+
 def check_cassandra():
     cluster = create_cassandra_cluster()
     try:
@@ -140,6 +184,8 @@ CHECKS = (
     ("Kafka",check_kafka),
     ("Redis",check_redis),
     ("MinIO",check_minio),
+    ("Stalwart JMAP",check_stalwart),
+    ("Mail DNS",check_mail_dns),
     ("SMTP",check_smtp),
 )
 
