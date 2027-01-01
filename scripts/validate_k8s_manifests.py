@@ -26,7 +26,7 @@ for path in sorted(ROOT.glob("*.yaml")):
                 errors.append(f"{path.name} document {index}: missing {field}")
         if isinstance(doc.get("metadata"), dict) and not doc["metadata"].get("name"):
             errors.append(f"{path.name} document {index}: missing metadata.name")
-        if doc.get("kind") == "Deployment":
+        if doc.get("kind") in {"Deployment", "StatefulSet"}:
             template = doc.get("spec", {}).get("template", {}).get("spec", {})
             pod_security = template.get("securityContext", {})
             if pod_security.get("runAsNonRoot") is not True:
@@ -41,8 +41,49 @@ for path in sorted(ROOT.glob("*.yaml")):
                     errors.append(f"{path.name}/{doc['metadata'].get('name')}: all Linux capabilities must be dropped")
                 if container.get("imagePullPolicy") != "IfNotPresent":
                     errors.append(f"{path.name}/{doc['metadata'].get('name')}: use immutable image references")
-        if doc.get("kind") == "Service" and doc.get("spec", {}).get("type", "ClusterIP") != "ClusterIP":
-            errors.append(f"{path.name}/{doc['metadata'].get('name')}: application Services must stay ClusterIP")
+        if doc.get("kind") == "Service":
+            service_name = doc["metadata"].get("name")
+            service_spec = doc.get("spec", {})
+            service_type = service_spec.get("type", "ClusterIP")
+            if service_type != "ClusterIP":
+                if service_name != "stalwart-mail" or service_type != "LoadBalancer":
+                    errors.append(f"{path.name}/{service_name}: only the Stalwart mail L4 Service may use LoadBalancer")
+                elif service_spec.get("externalTrafficPolicy") != "Local":
+                    errors.append("stalwart-mail: externalTrafficPolicy must be Local to preserve mail client IPs")
+                elif {item.get("port") for item in service_spec.get("ports", [])} != {25, 465, 993, 443}:
+                    errors.append("stalwart-mail: expose SMTP/25, Submission/465, IMAPS/993 and HTTPS/443")
+            if service_name in {"vytron-api", "vytron-frontend", "stalwart-internal"} and service_type != "ClusterIP":
+                errors.append(f"{path.name}/{service_name}: web/application Services must stay ClusterIP")
+            if service_name == "stalwart-headless" and service_spec.get("clusterIP") != "None":
+                errors.append("stalwart-headless: StatefulSet governing Service must be headless")
+            if service_name in {"stalwart-headless", "stalwart-internal", "stalwart-mail"} and any(item.get("port") == 8080 for item in service_spec.get("ports", [])):
+                errors.append("Stalwart setup port 8080 must never be exposed through a Kubernetes Service")
+        if doc.get("kind") == "StatefulSet" and doc["metadata"].get("name") == "stalwart":
+            pod = doc.get("spec", {}).get("template", {}).get("spec", {})
+            security = pod.get("securityContext", {})
+            if security.get("runAsUser") != 2000 or security.get("runAsGroup") != 2000:
+                errors.append("stalwart: must run as upstream unprivileged UID/GID 2000")
+            if doc.get("spec", {}).get("serviceName") != "stalwart-headless":
+                errors.append("stalwart: StatefulSet must use its headless governing Service")
+            containers = pod.get("containers", [])
+            if len(containers) != 1:
+                errors.append("stalwart: expected exactly one server container")
+            else:
+                caps = containers[0].get("securityContext", {}).get("capabilities", {})
+                if "NET_BIND_SERVICE" not in caps.get("add", []):
+                    errors.append("stalwart: NET_BIND_SERVICE is required for privileged mail listener ports")
+                required_ports = {25, 465, 993, 443, 8080}
+                actual_ports = {port.get("containerPort") for port in (containers[0].get("ports") or [])}
+                if not required_ports.issubset(actual_ports):
+                    errors.append("stalwart: SMTP, Submission, IMAPS, HTTPS and private setup listeners are required")
+                mounts = {item.get("mountPath") for item in containers[0].get("volumeMounts", [])}
+                if not {"/etc/stalwart", "/var/lib/stalwart"}.issubset(mounts):
+                    errors.append("stalwart: config and mail data must use persistent volumes")
+            claims = {item.get("metadata", {}).get("name") for item in doc.get("spec", {}).get("volumeClaimTemplates", [])}
+            if not {"stalwart-etc", "stalwart-data"}.issubset(claims):
+                errors.append("stalwart: both configuration and mail data PVCs are required")
+            if doc.get("spec", {}).get("persistentVolumeClaimRetentionPolicy", {}).get("whenDeleted") != "Retain":
+                errors.append("stalwart: PVCs must be retained when StatefulSet is deleted")
         if doc.get("kind") == "Ingress" and doc.get("metadata", {}).get("name") == "vytron-app":
             paths = {
                 item.get("path"): item.get("backend", {}).get("service", {}).get("name")
@@ -56,6 +97,11 @@ kustomization = documents.get("kustomization.yaml", [{}])[0]
 for resource in kustomization.get("resources", []):
     if not (ROOT / resource).exists():
         errors.append(f"kustomization.yaml references missing resource: {resource}")
+stalwart_internal = next((doc for doc in documents.get("stalwart.yaml", []) if doc.get("kind") == "Service" and doc.get("metadata", {}).get("name") == "stalwart-internal"), {})
+if {item.get("port") for item in stalwart_internal.get("spec", {}).get("ports", [])} != {443, 465}:
+    errors.append("stalwart-internal Service must provide HTTPS/JMAP 443 and authenticated SMTP 465 to cluster workloads")
+if "stalwart.yaml" not in kustomization.get("resources", []):
+    errors.append("kustomization.yaml must include the bundled Stalwart StatefulSet and Services")
 if "ingress.yaml" in kustomization.get("resources", []):
     errors.append("ingress must be applied only after the production preflight Job")
 if "campaign-sender.example.yaml" in kustomization.get("resources", []):

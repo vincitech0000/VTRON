@@ -16,7 +16,7 @@ Internet mail servers
        |
        +-- JMAP management/API over verified HTTPS/443
 
-Browsers -- HTTPS/443 --> Caddy -- HTTP/private network/8080 --> Stalwart WebUI + JMAP
+Browsers -- HTTPS/443 --> Caddy -- verified HTTPS/private network/443 --> Stalwart WebUI + JMAP
 
 Admin bootstrap: SSH tunnel --> 127.0.0.1:8081 --> Stalwart setup listener/8080
 ```
@@ -27,7 +27,7 @@ The production Compose file publishes:
 - TCP 993 for IMAP with implicit TLS.
 - Host loopback port 8081 (configurable) for first-run setup only.
 
-Caddy owns public TCP 80/443. It serves the VYTRON application on `VYTRON_DOMAIN` and reverse-proxies `STALWART_MAIL_HOST` to Stalwart's private HTTP listener on 8080. Stalwart's own HTTPS listener on container port 443 is not published on the host; VYTRON containers reach it over the private Docker network through the mail-host alias. Do not publish the setup listener to a public interface.
+Caddy owns public TCP 80/443. It serves the VYTRON application on `VYTRON_DOMAIN` and reverse-proxies `STALWART_MAIL_HOST` to Stalwart's private HTTPS listener on container port 443. Caddy verifies Stalwart's certificate and sends SNI for `STALWART_MAIL_HOST`; the upstream certificate must be trusted and match that hostname. Stalwart's HTTPS listener is not published on the host; VYTRON containers reach it over the private Docker network through the mail-host alias. Port 8080 is only for first-run setup/recovery and must never be used as the normal reverse-proxy upstream or published to a public interface.
 
 The development Compose deployment remains opt-in through `docker compose --profile mail up -d stalwart`.
 
