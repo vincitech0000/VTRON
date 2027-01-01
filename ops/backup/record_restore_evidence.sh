@@ -27,6 +27,10 @@ umask 077
 touch "$RESTORE_EVIDENCE_FILE"
 exec 9>"$RESTORE_EVIDENCE_FILE.lock"
 flock 9
+if [[ -s "$RESTORE_EVIDENCE_FILE" ]] && awk -F "\t" -v id="$RESTORE_DRILL_ID" 'NR > 1 && $2 == id { found=1 } END { exit !found }' "$RESTORE_EVIDENCE_FILE"; then
+  echo "RESTORE_DRILL_ID already exists in the evidence file" >&2
+  exit 1
+fi
 if [[ ! -s "$RESTORE_EVIDENCE_FILE" ]]; then
   printf 'recorded_utc\tdrill_id\tbackup_tag\ttarget_environment\tresult\trpo_seconds\trto_seconds\tverified_by\tevidence_ref\n' > "$RESTORE_EVIDENCE_FILE"
 fi
