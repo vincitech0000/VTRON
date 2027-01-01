@@ -117,6 +117,8 @@ bash ops/backup/stalwart_volume_snapshots.sh
 
 The script refuses to run without the explicit downtime acknowledgement, checks both PVCs and the snapshot API, waits for both snapshots to become `ReadyToUse`, and restarts Stalwart on exit (including on failure). It does not copy snapshots off-cluster, configure retention, or prove restoreability. Export/copy the snapshots using your CSI provider's supported mechanism, encrypt them, retain them off-site, and perform an isolated restore drill before launch and quarterly. Keep the original snapshot objects until the off-site copies and restore have been verified.
 
+Inspect the two retained snapshot objects and their bound content objects with `kubectl -n vytron get volumesnapshot -l app.kubernetes.io/component=stalwart-backup -o wide` and `kubectl get volumesnapshotcontent`. Record the snapshot/content names and provider-side backup identifiers in the evidence template.
+
 
 ## Prepare Kubernetes Secrets
 
