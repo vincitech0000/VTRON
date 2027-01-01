@@ -216,13 +216,16 @@ def test_verified_meta_callback_can_correct_prior_operator_rejection(monkeypatch
         event_type="sent",
         raw_payload={"status": {"biz_opaque_callback_data": token}},
     )
-    transitions, projections, audits = [], [], []
+    transitions, registrations, projections, audits = [], [], [], []
     monkeypatch.setattr(reconciliation, "_get_attempt_provider", lambda *args: "meta-whatsapp")
     monkeypatch.setattr(
         reconciliation, "_transition_attempt",
         lambda *args, **kwargs: transitions.append((args, kwargs)) or ("rejected", True),
     )
-    monkeypatch.setattr(reconciliation, "register_provider_message", lambda *args: None)
+    monkeypatch.setattr(
+        reconciliation, "register_provider_message",
+        lambda *args: registrations.append(args),
+    )
     monkeypatch.setattr(
         reconciliation, "_apply_dispatch_projection",
         lambda *args, **kwargs: projections.append((args, kwargs)),
@@ -237,6 +240,8 @@ def test_verified_meta_callback_can_correct_prior_operator_rejection(monkeypatch
     )
     assert result["projection_status"] == "sent"
     assert transitions[0][1]["allow_verified_provider_correction"] is True
+    assert registrations[0][2] == "meta-whatsapp"
+    assert registrations[0][3] == "wamid.corrected"
     assert projections[0][1]["allow_verified_callback_correction"] is True
     assert audits[0]["before_state"] == "rejected"
     assert audits[0]["action"] == "meta_callback_corrected_operator_rejection"
