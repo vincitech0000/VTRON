@@ -311,6 +311,32 @@ def reconcile_attempt_manually(
         evidence_reference=body.evidence_reference, evidence_note=body.evidence_note,
         provider_event_id=None, created_at=current,
     )
+    if not inserted:
+        existing = session.execute(
+            "SELECT attempt_number,actor_user_id,action,after_state,provider,"
+            "provider_message_id,evidence_type,evidence_reference,evidence_note "
+            "FROM campaign_provider_reconciliation_audit_by_dispatch "
+            "WHERE tenant_id=%s AND dispatch_id=%s AND audit_id=%s",
+            (tenant_id, dispatch_id, body.decision_id),
+        ).one()
+        expected = (
+            attempt_number, actor_user_id, "operator_reconciliation", body.decision,
+            provider, body.provider_message_id, body.evidence_type,
+            body.evidence_reference, body.evidence_note,
+        )
+        actual = (
+            getattr(existing, "attempt_number", None),
+            getattr(existing, "actor_user_id", None),
+            getattr(existing, "action", None),
+            getattr(existing, "after_state", None),
+            getattr(existing, "provider", None),
+            getattr(existing, "provider_message_id", None),
+            getattr(existing, "evidence_type", None),
+            getattr(existing, "evidence_reference", None),
+            getattr(existing, "evidence_note", None),
+        ) if existing else None
+        if actual != expected:
+            raise DispatchBlocked("Decision ID was already used for different reconciliation evidence")
     return {
         "dispatch_id": str(dispatch_id), "attempt_number": attempt_number,
         "decision": body.decision, "attempt_changed": changed,
