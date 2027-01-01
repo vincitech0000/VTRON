@@ -250,12 +250,17 @@ def correlate_meta_delivery_event(
     if not message_id:
         raise DispatchBlocked("Meta callback does not contain a provider message ID")
     current = _utc(now)
+    provider = _get_attempt_provider(
+        session, tenant_id, identity.dispatch_id, identity.attempt_number
+    )
+    if provider.casefold() not in META_PROVIDER_NAMES:
+        raise DispatchBlocked("Signed Meta callback does not match a Meta provider attempt")
     before, changed = _transition_attempt(
         session, tenant_id, identity.dispatch_id, identity.attempt_number,
-        "meta", "accepted", message_id, current,
+        provider, "accepted", message_id, current,
         allow_verified_provider_correction=True,
     )
-    register_provider_message(session, tenant_id, "meta", message_id, identity.dispatch_id, current)
+    register_provider_message(session, tenant_id, provider, message_id, identity.dispatch_id, current)
     event_type = str(getattr(event, "event_type", "") or "").casefold()
     projection = "delivered" if event_type in {"delivered", "read"} else "failed" if event_type == "failed" else "sent"
     _apply_dispatch_projection(
@@ -271,7 +276,7 @@ def correlate_meta_delivery_event(
         audit_id=audit_id, attempt_number=identity.attempt_number,
         actor_user_id=None,
         action="meta_callback_corrected_operator_rejection" if before == "rejected" else "meta_callback_correlated",
-        before_state=before, after_state="accepted", provider="meta",
+        before_state=before, after_state="accepted", provider=provider,
         provider_message_id=message_id, evidence_type="signed_meta_status_callback",
         evidence_reference=str(event.provider_event_id),
         evidence_note=f"Meta status callback: {event_type}",
