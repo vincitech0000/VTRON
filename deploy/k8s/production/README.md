@@ -73,14 +73,21 @@ The `stalwart-mail` Service is type LoadBalancer and uses `externalTrafficPolicy
 After applying the default bundle, bootstrap Stalwart through a temporary local port-forward:
 
 ```bash
-kubectl -n vytron port-forward svc/stalwart-web 8081:8080
+kubectl -n vytron port-forward statefulset/stalwart 8081:8080
 # In another terminal:
 kubectl -n vytron logs statefulset/stalwart | grep -A8 'bootstrap mode'
 ```
 
-Open `http://127.0.0.1:8081/admin`, complete the setup wizard using the exact `STALWART_HOSTNAME` and hosted mail domain, configure a DNS-01 ACME provider for Stalwart's SMTP/IMAPS certificates, and keep automatic DKIM signing enabled. Change the temporary administrator password. Create a dedicated SMTP account and a dedicated JMAP management API key with only the permissions documented in `docs/STALWART_MAIL_ADMIN.md` and `docs/SHARED_EMAIL_INBOX.md`. Update the protected Secret and restart the API and email sync worker after credential rotation.
+Open `http://127.0.0.1:8081/admin`, complete the setup wizard using the exact `STALWART_HOSTNAME` and hosted mail domain, configure a DNS-01 ACME provider for Stalwart's SMTP/IMAPS/HTTPS certificate, and keep automatic DKIM signing enabled. Bootstrap mode serves only port 8080; the StatefulSet startup probe allows up to one hour for the one-time wizard. After finishing the wizard, restart the StatefulSet so Stalwart leaves bootstrap mode and starts its normal HTTPS/mail listeners:
 
-Traefik terminates HTTPS for the public WebUI/JMAP hostname using `vytron-mail-tls` and routes to the private `stalwart-web:8080` Service. Since VYTRON calls `https://mail.example.com` from inside the cluster, configure split-horizon DNS so pods resolve that hostname to the internal Traefik address; preserve the hostname for certificate verification. Do not disable TLS verification or point the JMAP API at an untrusted certificate.
+```bash
+kubectl -n vytron rollout restart statefulset/stalwart
+kubectl -n vytron rollout status statefulset/stalwart --timeout=10m
+```
+
+Then confirm the pod is Ready and its `/healthz/live` HTTPS endpoint responds before proceeding. Change the temporary administrator password. Create a dedicated SMTP account and a dedicated JMAP management API key with only the permissions documented in `docs/STALWART_MAIL_ADMIN.md` and `docs/SHARED_EMAIL_INBOX.md`. Update the protected Secret and restart the API and email sync worker after credential rotation.
+
+Traefik terminates HTTPS for the public WebUI/JMAP hostname using `vytron-mail-tls` and re-encrypts to the private `stalwart-web:443` Service. The Traefik ServersTransport pins SNI to `mail.example.com` and keeps certificate verification enabled. Stalwart must have a valid certificate for that hostname. Since VYTRON calls `https://mail.example.com` from inside the cluster, configure split-horizon DNS so pods resolve that hostname to the internal Traefik address; preserve the hostname for certificate verification. Do not disable TLS verification or point the JMAP API at an untrusted certificate. The bootstrap/setup listener on port 8080 is not exposed by a Service or Ingress; access it only through the temporary port-forward.
 
 The two PVCs are retained when the StatefulSet is deleted or scaled down. Use a CSI storage class with durable block storage and tested snapshots. Include both claims in encrypted backups and complete a Stalwart restore drill. One Stalwart replica is a single-writer service, not an HA mail cluster; do not copy its live RocksDB data directory between nodes.
 
