@@ -69,8 +69,8 @@ if "vytron" not in api.get("networks", []) or "vytron" not in sync_worker.get("n
     fail("VYTRON API and email sync worker must share the private vytron network")
 
 caddyfile = (ROOT / "ops" / "Caddyfile").read_text(encoding="utf-8")
-if "{$STALWART_MAIL_HOST}" not in caddyfile or "reverse_proxy stalwart:8080" not in caddyfile:
-    fail("Caddy must reverse-proxy the public mail hostname to the private Stalwart HTTP listener")
+if "{$STALWART_MAIL_HOST}" not in caddyfile or "reverse_proxy https://stalwart:443" not in caddyfile or "tls_server_name {$STALWART_MAIL_HOST}" not in caddyfile:
+    fail("Caddy must reverse-proxy to Stalwart HTTPS/443 with hostname verification")
 
 example = (ROOT / ".env.production.example").read_text(encoding="utf-8")
 smtp_host = re.search(r"(?m)^SMTP_HOST=(.+)$", example)
