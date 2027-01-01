@@ -192,3 +192,15 @@ def test_audit_listing_is_tenant_scoped_and_includes_evidence_reference():
     result = list_reconciliation_audit(session, tenant, dispatch)
     assert "WHERE tenant_id=%s AND dispatch_id=%s LIMIT %s" in session.query
     assert result["items"][0]["evidence_reference"] == "case-123"
+
+
+def test_manual_reconciliation_rejects_padded_provider_message_id():
+    with pytest.raises(ValueError):
+        ManualReconciliationInput(
+            decision_id=uuid4(),
+            decision="accepted",
+            evidence_type="provider_dashboard",
+            evidence_reference="META-123",
+            evidence_note="Provider confirmed this message was accepted.",
+            provider_message_id=" wamid.padded ",
+        )
