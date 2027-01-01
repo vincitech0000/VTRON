@@ -11,12 +11,17 @@ VYTRON uses Stalwart as a separate mail transport and mailbox service. FastAPI r
 
 ## Docker Compose
 
-The Stalwart service is in the `mail` profile so existing VYTRON Compose startup is unchanged:
+For local development, Stalwart remains in the optional `mail` profile so a developer can start the mail server without changing the default development stack. The production Compose deployment includes Stalwart as a bundled service; see [STALWART_SELF_HOSTED_DEPLOYMENT.md](STALWART_SELF_HOSTED_DEPLOYMENT.md) for the production hostname, TLS, DNS and startup steps:
 
 ```powershell
+# Development
+
 docker compose --profile mail up -d stalwart
 docker compose ps stalwart
 docker logs vytron-stalwart
+
+# Production (run on the mail host after preparing .env and .env.production)
+docker compose --env-file .env -f docker-compose.production.yml up -d stalwart
 ```
 
 The service uses the official `stalwartlabs/stalwart:v1` image and persistent named volumes:
@@ -35,7 +40,7 @@ Default host mappings are SMTP 25, authenticated SMTP submission 465, IMAPS 993,
 6. Create a dedicated low-privilege SMTP service account (for example `otp@your-domain`) and set its credential in the VYTRON environment. Do not use the Stalwart administrator account for application SMTP.
 7. Restart Stalwart after completing bootstrap. Confirm SMTP submission and mailbox access before enabling production OTP delivery.
 
-The Stalwart service is optional in Compose; the API does not wait for it at startup. Configure `SMTP_HOST=mail.your-domain.example` only when the API shares the Compose network with the running Stalwart service. For an external Stalwart host, use its private DNS name or private IP and enforce TLS.
+In production, the API and mail-sync worker share the private Docker network with the bundled Stalwart service. Set `SMTP_HOST` and `STALWART_API_URL` to the same mail hostname; the Compose network alias keeps the certificate hostname valid while routing those connections directly to Stalwart. For an external Stalwart deployment, use its private DNS name or private IP and enforce TLS.
 
 ## VYTRON SMTP environment
 
@@ -131,7 +136,7 @@ VYTRON owns application identity and tenant authorization. Stalwart owns mailbox
 - Verify no inbound mail can be relayed to arbitrary third parties without authorization.
 
 ### Production gate
-Do not switch production OTP traffic until DNS, static IP, PTR, port 25, TLS, SPF, DKIM, DMARC, backups, monitoring and external deliverability checks pass. Deploy Stalwart separately from VYTRON and roll back by restoring the prior SMTP host/credentials; no Cassandra schema migration is needed for this initial integration.
+Do not switch production OTP traffic until DNS, static IP, PTR, port 25, TLS, SPF, DKIM, DMARC, backups, monitoring and external deliverability checks pass. The production Compose file now bundles Stalwart with persistent volumes and private VYTRON network access. Roll back mail delivery by restoring the previous SMTP host/credentials and stopping the Stalwart service; no Cassandra schema migration is needed for the deployment packaging change. Follow [STALWART_SELF_HOSTED_DEPLOYMENT.md](STALWART_SELF_HOSTED_DEPLOYMENT.md) for the full deployment procedure.
 
 ## Upstream references
 
