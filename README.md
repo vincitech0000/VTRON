@@ -87,12 +87,12 @@ Campaign sender preflight revalidates active campaign state, dispatch ownership,
 
 ## Stalwart mail hosting
 
-- Optional Docker Compose Stalwart mail service under profile `mail`; existing default Compose startup is unchanged.
+- Development: optional Docker Compose Stalwart mail service under profile `mail`. Production: Stalwart is bundled in `docker-compose.production.yml`, with Caddy web/JMAP routing, SMTP/IMAPS listeners, persistent storage and a private DNS alias. See `docs/STALWART_SELF_HOSTED_DEPLOYMENT.md`.
 - Owner APIs: `GET/POST /v1/mail/domains`, `POST /v1/mail/domains/{domain}/verify`, `GET/POST /v1/mailboxes`, and `PUT /v1/mailboxes/{mailbox_id}/password`.
 - Domains must prove ownership through a DNS TXT challenge before a Stalwart domain is provisioned. Global Cassandra claims prevent two tenants from registering the same domain or mailbox address.
 - Stalwart v0.16+ management is integrated through JMAP at `/jmap/`, using a dedicated server-side API key. Mailbox passwords are sent over verified HTTPS and are never stored in VYTRON Cassandra.
 - Apply `database/stalwart_mail_admin.cql` to existing installations after a verified backup. Fresh installations include the tables in `database/schema.cql`.
-- Domain/mailbox deletion and the tenant-facing mailbox UI are not part of this backend provisioning increment. See `docs/STALWART_MAIL_ADMIN.md` for the API and security model and `docs/EMAIL_STALWART.md` for Docker, DNS and transport setup.
+- Domain/mailbox deletion and the tenant-facing mailbox UI are not part of this backend provisioning increment. See `docs/STALWART_MAIL_ADMIN.md` for the API and security model and `docs/EMAIL_STALWART.md` for Docker, DNS and transport setup. Production Stalwart is bundled; the live mail hostname, DNS, TLS and SMTP account still require deployment configuration in `docs/STALWART_SELF_HOSTED_DEPLOYMENT.md`.
 
 
 ## VYTRON Mail workspace
