@@ -18,7 +18,7 @@ spec:
 apiVersion: v1
 kind: Service
 metadata:
-  name: stalwart-web
+  name: stalwart-internal
   namespace: vytron
   annotations:
     traefik.ingress.kubernetes.io/service.serversscheme: https
@@ -34,6 +34,9 @@ spec:
     - name: https
       port: 443
       targetPort: https
+    - name: submission
+      port: 465
+      targetPort: submission
 ---
 apiVersion: v1
 kind: Service
@@ -60,6 +63,10 @@ spec:
     - name: imaps
       port: 993
       targetPort: imaps
+      protocol: TCP
+    - name: https
+      port: 443
+      targetPort: https
       protocol: TCP
 ---
 apiVersion: apps/v1
