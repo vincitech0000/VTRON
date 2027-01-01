@@ -145,9 +145,9 @@ kubectl -n vytron wait --for=condition=complete job/vytron-production-preflight 
 kubectl -n vytron logs job/vytron-production-preflight
 ```
 
-The Job checks Cassandra TLS/auth and NetworkTopologyStrategy RF>=3 in every expected DC, Kafka TLS/SASL metadata access, Redis TLS/PING, MinIO bucket, authenticated Stalwart JMAP management access, MX/SPF/DKIM/DMARC DNS records, and authenticated SMTP over TLS access and authenticated SMTP TLS. It never sends email or publishes Kafka messages. If it fails, fix the external service, secret or trust root and rerun it. Do not publish Ingress after a failed preflight.
+The Job checks Cassandra TLS/auth and NetworkTopologyStrategy RF>=3 in every expected DC, Kafka TLS/SASL metadata access, Redis TLS/PING, MinIO bucket access, authenticated Stalwart JMAP management access, MX/SPF/DKIM/DMARC DNS records, and authenticated SMTP submission over TLS. It never sends email or publishes Kafka messages. If it fails, fix the external service, secret or trust root and rerun it. Do not publish Ingress after a failed preflight.
 
-After all five checks pass, open public DNS/firewall 80/443 and apply Traefik Ingress:
+After all seven dependency checks pass, open public DNS/firewall 80/443 and apply Traefik Ingress:
 
 ```bash
 kubectl apply -f deploy/k8s/production/ingress.yaml
