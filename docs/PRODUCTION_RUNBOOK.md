@@ -109,7 +109,7 @@ Do not enable the sender unless the provider credential, verified webhook, conse
 
 Run `bash ops/backup/cassandra_snapshot.sh` on every Cassandra node after configuring `nodetool`, `mc`, `BACKUP_ROOT`, `MINIO_ALIAS` and `BACKUP_BUCKET`. The script flushes the keyspace, creates a named node-local snapshot, archives SSTables, generates a SHA-256 checksum and uploads the archive and manifest. It intentionally retains the local snapshot until a separate retention job removes it.
 
-Run backups at least daily and before every schema/replication upgrade. Snapshot every node within one coordinated backup window. Keep immutable/off-site copies with documented retention and encryption.
+Run backups at least daily and before every schema/replication upgrade. Snapshot every node within one coordinated backup window. Keep immutable/off-site copies with documented retention and encryption. After upload, run `ops/backup/verify_remote_cassandra_backup.sh` with the exact host directory and snapshot tag. It downloads the remote archive, checksum and manifest, verifies the SHA-256 digest and tar structure, and emits a digest/size evidence summary. This verifies downloadability and archive integrity, not SSTable loadability or cluster-wide point-in-time consistency. See `ops/backup/README.md`.
 
 ### Stalwart mail data (selected K3s topology)
 
@@ -119,7 +119,7 @@ A Kubernetes VolumeSnapshot is not an off-site backup by itself. Configure the C
 
 ### MinIO objects
 
-Enable bucket versioning and server-side encryption on the primary object store. Configure replication to an independent off-site bucket. The `ops/backup/minio_mirror.sh` script mirrors current objects and prints source/destination sizes; it does not replace object-version replication or an application-level restore test.
+Enable bucket versioning and server-side encryption on the primary object store. Configure replication to an independent off-site bucket and monitor replication health. The `ops/backup/minio_mirror.sh` script mirrors current objects and prints source/destination sizes; it does not verify object content, preserve historical versions, or replace object-version replication or an application-level restore test. For a sample restore, download the object from the destination and compare it with a trusted source checksum; equal bucket sizes are not proof of integrity. See `ops/backup/README.md`.
 
 Redis is operational rate-limit state and may be rebuilt; it is not the canonical VYTRON data store. Kafka must use replicated topics and durable broker storage with documented retention. Back up configuration and secrets through the organization's secret-management process, never by copying them into a public artifact bucket.
 
@@ -159,7 +159,7 @@ The rollback plan is documented but still requires change-board/operator approva
 4. Validate row counts and application-level samples across tenants: contacts, conversations/messages, deals/tasks, workflow definitions/runs, campaigns/dispatch state, consent, audit records and mail sync mappings.
 5. Restore MinIO objects from the replicated bucket/version and verify report downloads. Restore Kafka from its backup/replication strategy or document the replay boundary; validate durable Cassandra outboxes after Kafka recovery.
 6. Bring up VYTRON against the isolated restore endpoints and verify health, tenant isolation, authentication, Customer 360, Inbox, report downloads and worker lag.
-7. Record RPO, RTO, missing objects, row mismatches, elapsed times and corrective actions. A snapshot is not considered a successful backup until a restore drill passes.
+7. Record RPO, RTO, missing objects, row mismatches, elapsed times and corrective actions. After completing the isolated restore and application checks, append a passing or failed evidence record with `ops/backup/record_restore_evidence.sh`; the recorder rejects non-isolated targets and stores only operational metadata, not credentials or customer content. Protect and externally retain the evidence file and its SHA-256. See `ops/backup/README.md`. A snapshot is not considered a successful backup until a restore drill passes.
 
 ## Release acceptance checklist
 
