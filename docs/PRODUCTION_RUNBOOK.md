@@ -20,7 +20,7 @@ The ordinary `docker-compose.yml` is development-only. It provisions Cassandra `
 - Redis HA endpoint with TLS, authentication and persistence/failover appropriate for rate-limit state.
 - MinIO/S3 endpoint with TLS, encryption at rest, versioning and a separate off-site replication/backup target.
 - Public DNS for the application and mail hostnames. Traefik publishes the VYTRON application on TCP 80/443. The separate Stalwart L4 LoadBalancer publishes TCP 25, 465, 993 and 443 for SMTP, Submission, IMAPS and Web/JMAP. API, frontend, Cassandra, Kafka, Redis, MinIO, Stalwart setup listener (8080), and metrics must not be directly public.
-- A stable public mail IP with inbound/outbound TCP/25, a PTR record, MX, SPF, DKIM and DMARC. SMTP TLS/authentication for OTP and invitations is provided by the bundled Stalwart service. Meta WhatsApp Business Platform credentials/template approvals, Telegram bot credentials, and approved email sender/domain configuration are external prerequisites for provider activation.
+- A stable public mail IP with inbound/outbound TCP/25, a PTR record, MX, SPF, DKIM and DMARC. Set `STALWART_MAIL_DOMAIN` and the exact `STALWART_DKIM_SELECTOR` published by Stalwart so the production preflight can verify all four DNS record types. SMTP TLS/authentication for OTP and invitations is provided by the bundled Stalwart service. Meta WhatsApp Business Platform credentials/template approvals, Telegram bot credentials, and approved email sender/domain configuration are external prerequisites for provider activation.
 
 ## Preflight secrets and files
 

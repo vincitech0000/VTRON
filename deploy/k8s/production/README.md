@@ -10,6 +10,20 @@ This deployment bundle targets a multi-node K3s cluster with an existing Traefik
 - Stalwart is bundled as a single-replica StatefulSet with retained configuration/data PVCs. JMAP/Webmail is routed through Traefik; SMTP/Submission/IMAPS use a separate L4 LoadBalancer Service.
 - All VYTRON application pods run non-root, drop Linux capabilities, use RuntimeDefault seccomp and do not mount a Kubernetes service-account token. Stalwart runs as its upstream UID/GID 2000 and retains only NET_BIND_SERVICE for mail listeners.
 
+
+## Mail acceptance test after preflight
+
+Record sanitized evidence in [MAIL_ACCEPTANCE_EVIDENCE_TEMPLATE.md](../../../docs/MAIL_ACCEPTANCE_EVIDENCE_TEMPLATE.md).
+
+After DNS has propagated and Stalwart is Ready, use a controlled external mailbox (not a VYTRON tenant mailbox) to verify the complete mail path:
+
+1. Send a message from an external provider to a test address hosted on Stalwart. Confirm it is accepted, DKIM-signed and visible over IMAPS/JMAP.
+2. Reply from the hosted mailbox through authenticated Submission/465. Confirm the external recipient receives it and that SPF, DKIM and DMARC pass in the recipient's authentication results.
+3. Verify TLS certificates and hostnames on SMTP/465, IMAPS/993 and HTTPS/443 from outside the VPN.
+4. Confirm the VYTRON mailbox UI can authenticate and read the test mailbox, then confirm shared Inbox sync imports the message into the correct tenant and does not expose it to another tenant.
+5. Record message IDs, timestamps and sanitized authentication results. Do not use real customer data for this acceptance test.
+
+
 ## Prerequisites
 
 1. K3s cluster healthy and reachable from the deployment operator. Ensure at least three schedulable nodes for API/frontend replica spreading and disruption budgets.
@@ -52,6 +66,8 @@ STALWART_HOSTNAME=mail.example.com
 STALWART_PUBLIC_URL=https://mail.example.com
 STALWART_API_URL=https://mail.example.com
 STALWART_API_TOKEN=<dedicated-management-api-key>
+STALWART_MAIL_DOMAIN=example.com
+STALWART_DKIM_SELECTOR=<selector-published-by-Stalwart>
 SMTP_HOST=mail.example.com
 SMTP_PORT=465
 SMTP_USERNAME=<dedicated-smtp-account>
@@ -129,9 +145,9 @@ kubectl -n vytron wait --for=condition=complete job/vytron-production-preflight 
 kubectl -n vytron logs job/vytron-production-preflight
 ```
 
-The Job checks Cassandra TLS/auth and NetworkTopologyStrategy RF>=3 in every expected DC, Kafka TLS/SASL metadata access, Redis TLS/PING, MinIO bucket access and authenticated SMTP TLS. It never sends email or publishes Kafka messages. If it fails, fix the external service, secret or trust root and rerun it. Do not publish Ingress after a failed preflight.
+The Job checks Cassandra TLS/auth and NetworkTopologyStrategy RF>=3 in every expected DC, Kafka TLS/SASL metadata access, Redis TLS/PING, MinIO bucket access, authenticated Stalwart JMAP management access, MX/SPF/DKIM/DMARC DNS records, and authenticated SMTP submission over TLS. It never sends email or publishes Kafka messages. If it fails, fix the external service, secret or trust root and rerun it. Do not publish Ingress after a failed preflight.
 
-After all five checks pass, open public DNS/firewall 80/443 and apply Traefik Ingress:
+After all seven dependency checks pass, open public DNS/firewall 80/443 and apply Traefik Ingress:
 
 ```bash
 kubectl apply -f deploy/k8s/production/ingress.yaml
