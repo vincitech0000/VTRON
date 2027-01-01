@@ -24,6 +24,8 @@ The ordinary `docker-compose.yml` is development-only. It provisions Cassandra `
 
 ## Preflight secrets and files
 
+For the selected K3s deployment, create the Kubernetes Secrets exactly as documented in `deploy/k8s/production/README.md`; do not create or commit plaintext secret files in the repository. The following `.env` steps apply only to the single-host Docker Compose alternative.
+
 1. Create a root-level `.env` for Compose interpolation with `VYTRON_DOMAIN`, `ACME_EMAIL`, and host paths to the Cassandra, Kafka, Redis and MinIO CA files.
 2. Copy `.env.production.example` to `.env.production`; fill every placeholder with unique secret values. Never commit either file.
 3. Place CA certificates at the host paths referenced by the root `.env`. Certificates must chain to the actual services' server certificates and match their hostnames.
