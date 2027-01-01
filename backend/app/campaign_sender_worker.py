@@ -99,14 +99,35 @@ def mark_dispatch_terminal(
             suppressed_at, tenant_id, campaign_id, dispatch_id, "queued",
         ),
     ).one()
-    primary_applied = bool(getattr(by_id, "applied", False))
-    projection_applied = bool(getattr(by_campaign, "applied", False))
-    if primary_applied and channel:
+    # The two tenant projections live in different Cassandra partitions and
+    # cannot be updated atomically. A process/partition failure can therefore
+    # leave one terminal and the other queued. Read both authoritative states
+    # after the LWTs so a later retry can finish the missing projection without
+    # overwriting a dispatch that has independently progressed to sent/delivered.
+    current_by_id = session.execute(
+        "SELECT status FROM campaign_dispatch_by_id "
+        "WHERE tenant_id=%s AND dispatch_id=%s",
+        (tenant_id, dispatch_id),
+    ).one()
+    current_by_campaign = session.execute(
+        "SELECT status FROM campaign_dispatch_by_campaign "
+        "WHERE tenant_id=%s AND campaign_id=%s AND dispatch_id=%s",
+        (tenant_id, campaign_id, dispatch_id),
+    ).one()
+    both_terminal = (
+        current_by_id is not None
+        and current_by_campaign is not None
+        and str(getattr(current_by_id, "status", "") or "").casefold() == status
+        and str(getattr(current_by_campaign, "status", "") or "").casefold() == status
+    )
+    if both_terminal and channel:
+        # Delivery analytics uses an idempotent event key; this also repairs a
+        # crash after both state projections committed but before analytics.
         record_campaign_delivery_event(
             session, tenant_id, campaign_id, dispatch_id, channel,
             status, updated_at, error_code,
         )
-    return primary_applied and projection_applied
+    return both_terminal
 
 
 def _load_dispatch_for_worker(session, tenant_id: UUID, dispatch_id: UUID):
