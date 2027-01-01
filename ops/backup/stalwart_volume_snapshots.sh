@@ -9,7 +9,7 @@ set -Eeuo pipefail
 
 for command in kubectl date; do command -v "$command" >/dev/null || { echo "Missing command: $command" >&2; exit 1; }; done
 kubectl get crd volumesnapshots.snapshot.storage.k8s.io >/dev/null
-kubectl -n "$VYTRON_NAMESPACE" get volumesnapshotclass "$STALWART_VOLUME_SNAPSHOT_CLASS" >/dev/null
+kubectl get volumesnapshotclass "$STALWART_VOLUME_SNAPSHOT_CLASS" >/dev/null
 kubectl -n "$VYTRON_NAMESPACE" get pvc stalwart-etc-stalwart-0 stalwart-data-stalwart-0 >/dev/null
 
 REPLICAS="$(kubectl -n "$VYTRON_NAMESPACE" get statefulset stalwart -o jsonpath='{.spec.replicas}')"
@@ -50,10 +50,16 @@ spec:
   source:
     persistentVolumeClaimName: $pvc
 EOF
+}
+
+wait_snapshot() {
+  local name="$1"
   kubectl -n "$VYTRON_NAMESPACE" wait --for=jsonpath='{.status.readyToUse}'=true "volumesnapshot/$name" --timeout=30m
 }
 
 create_snapshot "$ETC_SNAPSHOT" stalwart-etc-stalwart-0
 create_snapshot "$DATA_SNAPSHOT" stalwart-data-stalwart-0
+wait_snapshot "$ETC_SNAPSHOT"
+wait_snapshot "$DATA_SNAPSHOT"
 echo "Both snapshots are ReadyToUse: $ETC_SNAPSHOT $DATA_SNAPSHOT"
 echo "Snapshot objects are retained; apply your CSI provider's off-cluster copy/retention policy."
