@@ -6,18 +6,18 @@ This deployment bundle targets a multi-node K3s cluster with an existing Traefik
 
 - Three API replicas and three Next.js frontend replicas, spread across Kubernetes nodes. API and frontend use ClusterIP Services only.
 - One replica each for workflow, Customer 360 index/reconciliation, email inbox sync, campaign scheduling, campaign delivery and analytics report workers.
-- Traefik provides HTTPS ingress, HTTP-to-HTTPS redirect, HSTS, nosniff, frame-deny and referrer-policy headers. Only the ingress controller publishes public ports.
-- All application pods run non-root, drop Linux capabilities, use RuntimeDefault seccomp and do not mount a Kubernetes service-account token.
-- Cassandra, Kafka, Redis, MinIO and SMTP are reached over private VPN/network paths using credentials from Kubernetes Secrets and CA roots mounted read-only.
+- Traefik provides HTTPS ingress, HTTP-to-HTTPS redirect, HSTS, nosniff, frame-deny and referrer-policy headers. Only the ingress controller publishes HTTP(S) ports.
+- Stalwart is bundled as a single-replica StatefulSet with retained configuration/data PVCs. JMAP/Webmail is routed through Traefik; SMTP/Submission/IMAPS use a separate L4 LoadBalancer Service.
+- All VYTRON application pods run non-root, drop Linux capabilities, use RuntimeDefault seccomp and do not mount a Kubernetes service-account token. Stalwart runs as its upstream UID/GID 2000 and retains only NET_BIND_SERVICE for mail listeners.
 
 ## Prerequisites
 
 1. K3s cluster healthy and reachable from the deployment operator. Ensure at least three schedulable nodes for API/frontend replica spreading and disruption budgets.
 2. Traefik installed with the traefik.io/v1alpha1 Middleware CRD. If using another ingress controller, translate ingress.yaml and keep the same HTTPS-only routes/security headers.
 3. External Cassandra and Kafka reachable from every relevant worker pod; Redis and MinIO reachable from API/report workers; SMTP reachable from API pods.
-4. Complete Cassandra keyspace replication and all migrations in docs/PRODUCTION_RUNBOOK.md before starting application workloads.
-5. Public DNS for app.example.com and a valid TLS certificate. Replace the hostname in ingress.yaml and VYTRON_CORS_ORIGINS / VYTRON_FRONTEND_URL in the protected environment.
-6. Build and push the backend and frontend images to a registry reachable by every K3s node. The frontend image must be built with NEXT_PUBLIC_API_BASE_URL=https://<your-domain> because that value is compiled into the Next.js browser bundle.
+6. Complete Cassandra keyspace replication and all migrations in docs/PRODUCTION_RUNBOOK.md before starting application workloads.
+7. Public DNS for app.example.com and mail.example.com, a valid TLS certificate for each HTTPS hostname, and the mail domain's MX, SPF, DKIM, DMARC and PTR records. Replace both hostnames in ingress.yaml and set matching values in the protected environment.
+8. Build and push the backend and frontend images to a registry reachable by every K3s node. The frontend image must be built with NEXT_PUBLIC_API_BASE_URL=https://<your-domain> because that value is compiled into the Next.js browser bundle.
 
 ## Prepare images
 
@@ -38,6 +38,51 @@ docker push "$REGISTRY/vtron-web:$RELEASE_TAG"
 ```
 
 Replace REPLACE_WITH_RELEASE_TAG in workloads.yaml, workers.yaml and preflight-job.example.yaml with the same immutable backend release tag; replace it in workloads.yaml for the frontend image with the frontend tag. The optional campaign-sender.example.yaml uses the backend tag. Do not use latest for production.
+
+## Stalwart mail service
+
+The default Kustomize bundle includes Stalwart. It is deliberately a single replica: the two PVCs preserve server configuration and mailbox data, but this is not clustered mail-store HA.
+
+Before creating the namespace Secrets, add these non-placeholder values to the protected `.env.production` file used for `vytron-secrets`:
+
+```dotenv
+STALWART_HOSTNAME=mail.example.com
+STALWART_PUBLIC_URL=https://mail.example.com
+STALWART_API_URL=https://mail.example.com
+STALWART_API_TOKEN=<dedicated-management-api-key>
+SMTP_HOST=mail.example.com
+SMTP_PORT=465
+SMTP_USERNAME=<dedicated-smtp-account>
+SMTP_PASSWORD=<smtp-account-password>
+SMTP_FROM=<verified-sender-address>
+SMTP_USE_SSL=true
+SMTP_STARTTLS=false
+```
+
+Keep `STALWART_API_TOKEN` least-privileged and server-side. It must never be exposed to the frontend. The API and email sync worker read these values from the same Kubernetes Secret.
+
+Create the mail HTTPS certificate Secret separately from the application certificate:
+
+```bash
+kubectl -n vytron create secret tls vytron-mail-tls \\
+  --cert=/secure/tls/mail-fullchain.pem --key=/secure/tls/mail-privkey.pem
+```
+
+The `stalwart-mail` Service is type LoadBalancer and uses `externalTrafficPolicy: Local` to preserve source IPs. Wait for MetalLB/the external L4 load balancer to assign its stable public IP. Point `mail.example.com` to that IP, set the mail domain MX record to `mail.example.com`, configure PTR at the IP provider, and publish the exact SPF/DKIM/DMARC records generated by Stalwart. The service exposes only SMTP/25, Submission/465 and IMAPS/993. Do not expose the setup listener.
+
+After applying the default bundle, bootstrap Stalwart through a temporary local port-forward:
+
+```bash
+kubectl -n vytron port-forward svc/stalwart-web 8081:8080
+# In another terminal:
+kubectl -n vytron logs statefulset/stalwart | grep -A8 'bootstrap mode'
+```
+
+Open `http://127.0.0.1:8081/admin`, complete the setup wizard using the exact `STALWART_HOSTNAME` and hosted mail domain, configure a DNS-01 ACME provider for Stalwart's SMTP/IMAPS certificates, and keep automatic DKIM signing enabled. Change the temporary administrator password. Create a dedicated SMTP account and a dedicated JMAP management API key with only the permissions documented in `docs/STALWART_MAIL_ADMIN.md` and `docs/SHARED_EMAIL_INBOX.md`. Update the protected Secret and restart the API and email sync worker after credential rotation.
+
+Traefik terminates HTTPS for the public WebUI/JMAP hostname using `vytron-mail-tls` and routes to the private `stalwart-web:8080` Service. Since VYTRON calls `https://mail.example.com` from inside the cluster, configure split-horizon DNS so pods resolve that hostname to the internal Traefik address; preserve the hostname for certificate verification. Do not disable TLS verification or point the JMAP API at an untrusted certificate.
+
+The two PVCs are retained when the StatefulSet is deleted or scaled down. Use a CSI storage class with durable block storage and tested snapshots. Include both claims in encrypted backups and complete a Stalwart restore drill. One Stalwart replica is a single-writer service, not an HA mail cluster; do not copy its live RocksDB data directory between nodes.
 
 ## Prepare Kubernetes Secrets
 
