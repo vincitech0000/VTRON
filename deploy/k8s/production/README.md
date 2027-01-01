@@ -13,7 +13,7 @@ This deployment bundle targets a multi-node K3s cluster with an existing Traefik
 ## Prerequisites
 
 1. K3s cluster healthy and reachable from the deployment operator. Ensure at least three schedulable nodes for API/frontend replica spreading and disruption budgets.
-2. Traefik installed with the traefik.io/v1alpha1 Middleware CRD. If using another ingress controller, translate ingress.yaml and keep the same HTTPS-only routes/security headers.
+2. Traefik installed with the traefik.io/v1alpha1 Middleware and ServersTransport CRDs. If using another ingress controller, translate ingress.yaml and keep the same HTTPS-only routes/security headers.
 3. External Cassandra and Kafka reachable from every relevant worker pod; Redis and MinIO reachable from API/report workers; SMTP reachable from API pods.
 6. Complete Cassandra keyspace replication and all migrations in docs/PRODUCTION_RUNBOOK.md before starting application workloads.
 7. Public DNS for app.example.com and mail.example.com, a valid TLS certificate for each HTTPS hostname, and the mail domain's MX, SPF, DKIM, DMARC and PTR records. Replace both hostnames in ingress.yaml and set matching values in the protected environment.
