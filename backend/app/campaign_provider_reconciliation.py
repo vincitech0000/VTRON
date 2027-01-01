@@ -189,6 +189,10 @@ def _apply_dispatch_projection(
             continue
         if current not in rank:
             raise DispatchBlocked("Dispatch projection is in an incompatible state")
+        if current in {"failed", "suppressed"} and target_status != "delivered":
+            # Do not replace one terminal outcome with another on an out-of-order
+            # callback or a later operator decision.
+            continue
         if rank[current] > rank[target_status]:
             if current in {"delivered", "failed", "suppressed"}:
                 continue
@@ -272,6 +276,11 @@ class ManualReconciliationInput(BaseModel):
     def validate_evidence(self):
         if self.evidence_reference.strip() != self.evidence_reference or self.evidence_note.strip() != self.evidence_note:
             raise ValueError("Evidence fields cannot have surrounding whitespace")
+        if self.provider_message_id and (
+            not self.provider_message_id.strip()
+            or self.provider_message_id.strip() != self.provider_message_id
+        ):
+            raise ValueError("provider_message_id cannot be blank or padded with whitespace")
         if self.decision == "accepted" and not self.provider_message_id:
             raise ValueError("provider_message_id is required when marking accepted")
         if self.decision == "not_accepted" and self.provider_message_id:
@@ -387,6 +396,7 @@ def list_reconciliation_audit(session, tenant_id: UUID, dispatch_id: UUID, limit
                 value = str(value) if isinstance(value, UUID) else value.isoformat()
             item[field] = value
         items.append(item)
+    items.sort(key=lambda item: item.get("created_at") or "", reverse=True)
     return {"dispatch_id": str(dispatch_id), "items": items}
 
 
