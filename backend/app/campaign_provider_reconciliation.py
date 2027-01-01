@@ -206,7 +206,9 @@ def _apply_dispatch_projection(
             # Do not replace one terminal outcome with another on an out-of-order
             # callback or a later operator decision.
             continue
-        if rank[current] > rank[target_status]:
+        if rank[current] > rank[target_status] and not (
+            current == "failed" and target_status == "sent" and allow_verified_callback_correction
+        ):
             if current in {"delivered", "failed", "suppressed"}:
                 continue
             raise DispatchBlocked("Dispatch projection is in an incompatible state")
