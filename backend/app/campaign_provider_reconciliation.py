@@ -265,7 +265,10 @@ def correlate_meta_delivery_event(
     projection = "delivered" if event_type in {"delivered", "read"} else "failed" if event_type == "failed" else "sent"
     _apply_dispatch_projection(
         session, tenant_id, identity.dispatch_id, projection, current,
-        allow_verified_callback_correction=(before == "rejected"),
+        # The exact signed token proves that this provider accepted the
+        # submission, even if a prior operator decision or a blocked replay
+        # left the dispatch projection marked failed.
+        allow_verified_callback_correction=True,
     )
     audit_id = uuid5(
         NAMESPACE_URL,
