@@ -116,6 +116,7 @@ def test_meta_status_callback_correlates_only_signed_dispatch_attempt(monkeypatc
         raw_payload={"status": {"biz_opaque_callback_data": token}},
     )
     transitions, registrations, projections, audits = [], [], [], []
+    monkeypatch.setattr(reconciliation, "_get_attempt_provider", lambda *args: "meta")
     monkeypatch.setattr(
         reconciliation, "_transition_attempt",
         lambda *args, **kwargs: transitions.append((args, kwargs)) or ("unknown", True),
@@ -216,6 +217,7 @@ def test_verified_meta_callback_can_correct_prior_operator_rejection(monkeypatch
         raw_payload={"status": {"biz_opaque_callback_data": token}},
     )
     transitions, projections, audits = [], [], []
+    monkeypatch.setattr(reconciliation, "_get_attempt_provider", lambda *args: "meta-whatsapp")
     monkeypatch.setattr(
         reconciliation, "_transition_attempt",
         lambda *args, **kwargs: transitions.append((args, kwargs)) or ("rejected", True),
@@ -238,6 +240,7 @@ def test_verified_meta_callback_can_correct_prior_operator_rejection(monkeypatch
     assert projections[0][1]["allow_verified_callback_correction"] is True
     assert audits[0]["before_state"] == "rejected"
     assert audits[0]["action"] == "meta_callback_corrected_operator_rejection"
+    assert audits[0]["provider"] == "meta-whatsapp"
 
 
 def test_manual_operator_path_cannot_override_a_rejected_attempt():
