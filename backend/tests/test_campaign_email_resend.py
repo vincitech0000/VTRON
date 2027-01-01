@@ -316,4 +316,4 @@ def test_resend_webhook_rejects_non_utf8_body_before_signature_verification():
     headers = {"svix-id": "evt-invalid-utf8", "svix-timestamp": str(int(time.time())),
                "svix-signature": "v1,invalid"}
     with pytest.raises(DispatchBlocked, match="must be UTF-8"):
-        adapter.verify_webhook(headers, b"\\xff")
+        adapter.verify_webhook(headers, b"\xff")
