@@ -70,7 +70,7 @@ docker compose --env-file .env -f docker-compose.production.yml config
 # Start the private dependency clients, then validate all live dependencies.
 docker compose --env-file .env -f docker-compose.production.yml up -d api frontend workflow-worker customer360-index-worker customer360-reconciliation-worker email-inbox-sync-worker campaign-scheduler-worker campaign-delivery-worker analytics-report-worker
 docker compose --env-file .env -f docker-compose.production.yml run --rm api python -m app.production_preflight
-# Only after all five private dependency checks pass, open public DNS/firewall 80/443 and start Caddy.
+# Only after all seven private dependency checks pass, open public DNS/firewall 80/443 and start Caddy.
 docker compose --env-file .env -f docker-compose.production.yml up -d caddy
 docker compose --env-file .env -f docker-compose.production.yml ps
 ```
@@ -110,6 +110,12 @@ Do not enable the sender unless the provider credential, verified webhook, conse
 Run `bash ops/backup/cassandra_snapshot.sh` on every Cassandra node after configuring `nodetool`, `mc`, `BACKUP_ROOT`, `MINIO_ALIAS` and `BACKUP_BUCKET`. The script flushes the keyspace, creates a named node-local snapshot, archives SSTables, generates a SHA-256 checksum and uploads the archive and manifest. It intentionally retains the local snapshot until a separate retention job removes it.
 
 Run backups at least daily and before every schema/replication upgrade. Snapshot every node within one coordinated backup window. Keep immutable/off-site copies with documented retention and encryption.
+
+### Stalwart mail data (selected K3s topology)
+
+Use the coordinated CSI snapshot helper documented in `deploy/k8s/production/README.md` and `ops/backup/stalwart_volume_snapshots.sh`. It stops the single Stalwart replica briefly, snapshots both its configuration and mail-data PVCs, waits for both snapshots to become ReadyToUse, and restores the replica count on exit. Schedule this during a maintenance window because inbound delivery, IMAPS, Submission and webmail are unavailable during the snapshot window.
+
+A Kubernetes VolumeSnapshot is not an off-site backup by itself. Configure the CSI provider's supported snapshot export/replication to an encrypted, separately administered location; define retention and deletion protection; and record snapshot IDs, PVC source names, storage class, creation time and copy status. Test restoring both snapshots together into an isolated namespace/cluster with the same Stalwart version before launch and quarterly. Verify mailbox login, folders and retrieval of known synthetic messages before declaring the restore successful. Do not restore over the live PVCs during a drill.
 
 ### MinIO objects
 
