@@ -5,3 +5,4 @@ resources:
   - namespace.yaml
   - workloads.yaml
   - workers.yaml
+  - stalwart.yaml
