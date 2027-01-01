@@ -27,5 +27,9 @@
 }
 
 {$STALWART_MAIL_HOST} {
-    reverse_proxy stalwart:8080
+    reverse_proxy https://stalwart:443 {
+        transport http {
+            tls_server_name {$STALWART_MAIL_HOST}
+        }
+    }
 }
