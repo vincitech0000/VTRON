@@ -118,7 +118,7 @@ def _get_attempt_provider(session: Any, tenant_id: UUID, dispatch_id: UUID, atte
 def _transition_attempt(
     session: Any, tenant_id: UUID, dispatch_id: UUID, attempt_number: int,
     provider: str, target_state: str, provider_message_id: str | None,
-    now: datetime,
+    now: datetime, *, allow_verified_provider_correction: bool = False,
 ) -> tuple[str, bool]:
     row = session.execute(
         "SELECT provider,state,provider_message_id FROM campaign_dispatch_attempts_by_dispatch "
@@ -135,8 +135,16 @@ def _transition_attempt(
         if (existing_message_id or None) != (provider_message_id or None):
             raise DispatchBlocked("Attempt is already reconciled with different provider evidence")
         return state, False
-    if state not in ATTEMPT_PENDING_STATES:
+    verified_correction = (
+        allow_verified_provider_correction
+        and provider.casefold() == "meta"
+        and state == "rejected"
+        and target_state == "accepted"
+    )
+    if state not in ATTEMPT_PENDING_STATES and not verified_correction:
         raise DispatchBlocked("Only started or unknown attempts can be reconciled")
+    if existing_message_id and (existing_message_id != provider_message_id):
+        raise DispatchBlocked("Attempt already has a different provider message ID")
     result = session.execute(
         "UPDATE campaign_dispatch_attempts_by_dispatch SET state=%s,finished_at=%s,"
         "provider_message_id=%s,error_code=%s WHERE tenant_id=%s AND dispatch_id=%s "
@@ -163,6 +171,7 @@ def _transition_attempt(
 def _apply_dispatch_projection(
     session: Any, tenant_id: UUID, dispatch_id: UUID,
     target_status: str, now: datetime, error_code: str | None = None,
+    *, allow_verified_callback_correction: bool = False,
 ) -> None:
     """Advance both projections without downgrading a later callback."""
     rank = {"queued": 0, "sending": 1, "sent": 2, "failed": 3, "suppressed": 3, "delivered": 4}
@@ -189,7 +198,11 @@ def _apply_dispatch_projection(
             continue
         if current not in rank:
             raise DispatchBlocked("Dispatch projection is in an incompatible state")
-        if current in {"failed", "suppressed"} and target_status != "delivered":
+        if current == "failed" and target_status == "sent" and allow_verified_callback_correction:
+            # A signed provider callback proves the external send was accepted,
+            # superseding an earlier operator decision based on incomplete data.
+            pass
+        elif current in {"failed", "suppressed"} and target_status != "delivered":
             # Do not replace one terminal outcome with another on an out-of-order
             # callback or a later operator decision.
             continue
@@ -238,11 +251,15 @@ def correlate_meta_delivery_event(
     before, changed = _transition_attempt(
         session, tenant_id, identity.dispatch_id, identity.attempt_number,
         "meta", "accepted", message_id, current,
+        allow_verified_provider_correction=True,
     )
     register_provider_message(session, tenant_id, "meta", message_id, identity.dispatch_id, current)
     event_type = str(getattr(event, "event_type", "") or "").casefold()
     projection = "delivered" if event_type in {"delivered", "read"} else "failed" if event_type == "failed" else "sent"
-    _apply_dispatch_projection(session, tenant_id, identity.dispatch_id, projection, current)
+    _apply_dispatch_projection(
+        session, tenant_id, identity.dispatch_id, projection, current,
+        allow_verified_callback_correction=(before == "rejected"),
+    )
     audit_id = uuid5(
         NAMESPACE_URL,
         f"vytron:meta-callback:{tenant_id}:{identity.dispatch_id}:{identity.attempt_number}:{event.provider_event_id}",
@@ -250,7 +267,8 @@ def correlate_meta_delivery_event(
     _insert_audit(
         session, tenant_id=tenant_id, dispatch_id=identity.dispatch_id,
         audit_id=audit_id, attempt_number=identity.attempt_number,
-        actor_user_id=None, action="meta_callback_correlated",
+        actor_user_id=None,
+        action="meta_callback_corrected_operator_rejection" if before == "rejected" else "meta_callback_correlated",
         before_state=before, after_state="accepted", provider="meta",
         provider_message_id=message_id, evidence_type="signed_meta_status_callback",
         evidence_reference=str(event.provider_event_id),
