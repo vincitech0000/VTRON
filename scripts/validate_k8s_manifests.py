@@ -56,6 +56,8 @@ for path in sorted(ROOT.glob("*.yaml")):
                 errors.append(f"{path.name}/{service_name}: web/application Services must stay ClusterIP")
             if service_name == "stalwart-headless" and service_spec.get("clusterIP") != "None":
                 errors.append("stalwart-headless: StatefulSet governing Service must be headless")
+            if service_name in {"stalwart-headless", "stalwart-internal", "stalwart-mail"} and any(item.get("port") == 8080 for item in service_spec.get("ports", [])):
+                errors.append("Stalwart setup port 8080 must never be exposed through a Kubernetes Service")
         if doc.get("kind") == "StatefulSet" and doc["metadata"].get("name") == "stalwart":
             pod = doc.get("spec", {}).get("template", {}).get("spec", {})
             security = pod.get("securityContext", {})
@@ -70,8 +72,10 @@ for path in sorted(ROOT.glob("*.yaml")):
                 caps = containers[0].get("securityContext", {}).get("capabilities", {})
                 if "NET_BIND_SERVICE" not in caps.get("add", []):
                     errors.append("stalwart: NET_BIND_SERVICE is required for privileged mail listener ports")
-                if containers[0].get("ports") is None or not any(port.get("containerPort") == 443 for port in containers[0]["ports"]):
-                    errors.append("stalwart: HTTPS listener port 443 is required for Web/JMAP")
+                required_ports = {25, 465, 993, 443, 8080}
+                actual_ports = {port.get("containerPort") for port in (containers[0].get("ports") or [])}
+                if not required_ports.issubset(actual_ports):
+                    errors.append("stalwart: SMTP, Submission, IMAPS, HTTPS and private setup listeners are required")
                 mounts = {item.get("mountPath") for item in containers[0].get("volumeMounts", [])}
                 if not {"/etc/stalwart", "/var/lib/stalwart"}.issubset(mounts):
                     errors.append("stalwart: config and mail data must use persistent volumes")
