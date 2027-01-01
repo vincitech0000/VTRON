@@ -28,7 +28,7 @@ The service uses the official `stalwartlabs/stalwart:v1` image and persistent na
 - `stalwart_etc`: `/etc/stalwart`, including the generated configuration.
 - `stalwart_data`: `/var/lib/stalwart`, including mail data and indexes.
 
-Default host mappings are SMTP 25, authenticated SMTP submission 465, IMAPS 993, HTTPS 8443 (container 443), and setup HTTP 8080 bound to host loopback only. Override the `STALWART_*_PORT` variables if a host port is already occupied. In production, publish HTTPS on 443 through the firewall/reverse-proxy design and retain port 25 for inbound server-to-server SMTP. Do not expose the bootstrap/setup listener publicly.
+Development host mappings are SMTP 25, authenticated SMTP submission 465, IMAPS 993, HTTPS 8443 (container 443), and setup HTTP 8080 bound to host loopback only. Override the development `STALWART_*_PORT` variables if a host port is already occupied. Production mappings are defined separately in `docker-compose.production.yml`: Caddy handles the public mail hostname on HTTPS/443, Stalwart publishes SMTP/25, submission/465 and IMAPS/993 directly, and setup HTTP/8080 is bound to host loopback port 8081. The production setup listener is not publicly exposed. See [STALWART_SELF_HOSTED_DEPLOYMENT.md](STALWART_SELF_HOSTED_DEPLOYMENT.md).
 
 ### First-time setup
 
