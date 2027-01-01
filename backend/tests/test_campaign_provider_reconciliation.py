@@ -142,6 +142,7 @@ def test_meta_status_callback_correlates_only_signed_dispatch_attempt(monkeypatc
     assert result["attempt_number"] == 2
     assert registrations[0][3] == "wamid.status.1"
     assert projections[0][0][3] == "delivered"
+    assert projections[0][1]["allow_verified_callback_correction"] is True
     assert audits[0]["evidence_type"] == "signed_meta_status_callback"
 
 
