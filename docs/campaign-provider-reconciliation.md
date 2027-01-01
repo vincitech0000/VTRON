@@ -32,6 +32,8 @@ The future Meta send adapter must call `create_meta_correlation_token(tenant_id,
 
 A valid callback without the opaque token is still accepted as a delivery event, but VYTRON does not guess a dispatch from recipient or timestamp. Invalid signed correlation data is not trusted.
 
+A signed Meta callback is stronger evidence than a prior operator decision based on an incomplete provider lookup. If an operator previously marked the attempt `not_accepted`, a later valid signed callback for the exact token/WAMID may correct that attempt to `accepted`. The correction is recorded as `meta_callback_corrected_operator_rejection` with the previous state in the audit trail. An operator cannot perform this correction manually or override another provider message ID.
+
 ## Operator decisions
 
 Workspace owners and admins can inspect attempts and audit history:
