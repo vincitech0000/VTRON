@@ -289,7 +289,10 @@ def test_queue_event_materializes_before_processing(monkeypatch):
 
 def test_mark_dispatch_terminal_records_failed_outcome_analytics(monkeypatch):
     tenant, campaign_id, dispatch_id = uuid4(), uuid4(), uuid4()
-    session = Session([SimpleNamespace(applied=True), SimpleNamespace(applied=True)])
+    session = Session([
+        SimpleNamespace(applied=True), SimpleNamespace(applied=True),
+        SimpleNamespace(status="failed"), SimpleNamespace(status="failed"),
+    ])
     recorded = []
     monkeypatch.setattr(
         worker, "record_campaign_delivery_event",
@@ -312,7 +315,10 @@ def test_mark_dispatch_terminal_records_failed_outcome_analytics(monkeypatch):
 
 def test_mark_dispatch_terminal_does_not_record_when_authoritative_lwt_loses(monkeypatch):
     tenant, campaign_id, dispatch_id = uuid4(), uuid4(), uuid4()
-    session = Session([SimpleNamespace(applied=False), SimpleNamespace(applied=True)])
+    session = Session([
+        SimpleNamespace(applied=False), SimpleNamespace(applied=True),
+        SimpleNamespace(status="queued"), SimpleNamespace(status="suppressed"),
+    ])
     monkeypatch.setattr(
         worker, "record_campaign_delivery_event",
         lambda *args: pytest.fail("must not record a transition that did not apply"),
@@ -324,3 +330,34 @@ def test_mark_dispatch_terminal_does_not_record_when_authoritative_lwt_loses(mon
     )
 
     assert applied is False
+
+def test_mark_dispatch_terminal_repairs_partial_projection_on_retry(monkeypatch):
+    tenant, campaign_id, dispatch_id = uuid4(), uuid4(), uuid4()
+    # First call commits the by-id row but loses the campaign projection LWT.
+    # The second call must finish the remaining queued projection and only then
+    # report success / emit analytics.
+    session = Session([
+        SimpleNamespace(applied=True), SimpleNamespace(applied=False),
+        SimpleNamespace(status="failed"), SimpleNamespace(status="queued"),
+        SimpleNamespace(applied=False), SimpleNamespace(applied=True),
+        SimpleNamespace(status="failed"), SimpleNamespace(status="failed"),
+    ])
+    recorded = []
+    monkeypatch.setattr(
+        worker, "record_campaign_delivery_event",
+        lambda *args: recorded.append(args),
+    )
+
+    first = worker.mark_dispatch_terminal(
+        session, tenant, campaign_id, dispatch_id, 2, "failed",
+        "provider rejected request", channel="email",
+    )
+    second = worker.mark_dispatch_terminal(
+        session, tenant, campaign_id, dispatch_id, 2, "failed",
+        "provider rejected request", channel="email",
+    )
+
+    assert first is False
+    assert second is True
+    assert len(recorded) == 1
+    assert len(session.calls) == 8
