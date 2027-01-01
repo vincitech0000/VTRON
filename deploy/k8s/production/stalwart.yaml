@@ -11,15 +11,18 @@ spec:
   selector:
     app.kubernetes.io/name: stalwart
   ports:
-    - name: web
-      port: 8080
-      targetPort: web
+    - name: https
+      port: 443
+      targetPort: https
 ---
 apiVersion: v1
 kind: Service
 metadata:
   name: stalwart-web
   namespace: vytron
+  annotations:
+    traefik.ingress.kubernetes.io/service.serversscheme: https
+    traefik.ingress.kubernetes.io/service.serverstransport: vytron-stalwart-upstream@kubernetescrd
   labels:
     app.kubernetes.io/name: stalwart
     app.kubernetes.io/part-of: vytron
@@ -28,9 +31,9 @@ spec:
   selector:
     app.kubernetes.io/name: stalwart
   ports:
-    - name: web
-      port: 8080
-      targetPort: web
+    - name: https
+      port: 443
+      targetPort: https
 ---
 apiVersion: v1
 kind: Service
@@ -121,23 +124,35 @@ spec:
             - name: imaps
               containerPort: 993
               protocol: TCP
-            - name: web
+            - name: https
+              containerPort: 443
+              protocol: TCP
+            - name: setup
               containerPort: 8080
               protocol: TCP
+          # Bootstrap mode serves only port 8080. Allow up to one hour for the
+          # operator to finish the one-time wizard and restart into normal mode.
           startupProbe:
-            tcpSocket:
-              port: web
+            httpGet:
+              path: /healthz/live
+              port: https
+              scheme: HTTPS
             periodSeconds: 5
-            failureThreshold: 36
+            timeoutSeconds: 5
+            failureThreshold: 720
           readinessProbe:
-            tcpSocket:
-              port: web
+            httpGet:
+              path: /healthz/live
+              port: https
+              scheme: HTTPS
             periodSeconds: 10
             timeoutSeconds: 5
             failureThreshold: 3
           livenessProbe:
-            tcpSocket:
-              port: web
+            httpGet:
+              path: /healthz/live
+              port: https
+              scheme: HTTPS
             periodSeconds: 20
             timeoutSeconds: 5
             failureThreshold: 3
