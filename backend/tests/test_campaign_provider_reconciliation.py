@@ -118,7 +118,7 @@ def test_meta_status_callback_correlates_only_signed_dispatch_attempt(monkeypatc
     transitions, registrations, projections, audits = [], [], [], []
     monkeypatch.setattr(
         reconciliation, "_transition_attempt",
-        lambda *args: transitions.append(args) or ("unknown", True),
+        lambda *args, **kwargs: transitions.append((args, kwargs)) or ("unknown", True),
     )
     monkeypatch.setattr(
         reconciliation, "register_provider_message",
@@ -126,7 +126,7 @@ def test_meta_status_callback_correlates_only_signed_dispatch_attempt(monkeypatc
     )
     monkeypatch.setattr(
         reconciliation, "_apply_dispatch_projection",
-        lambda *args: projections.append(args),
+        lambda *args, **kwargs: projections.append((args, kwargs)),
     )
     monkeypatch.setattr(
         reconciliation, "_insert_audit",
@@ -140,7 +140,7 @@ def test_meta_status_callback_correlates_only_signed_dispatch_attempt(monkeypatc
     assert result["dispatch_id"] == str(dispatch)
     assert result["attempt_number"] == 2
     assert registrations[0][3] == "wamid.status.1"
-    assert projections[0][3] == "delivered"
+    assert projections[0][0][3] == "delivered"
     assert audits[0]["evidence_type"] == "signed_meta_status_callback"
 
 
@@ -203,4 +203,47 @@ def test_manual_reconciliation_rejects_padded_provider_message_id():
             evidence_reference="META-123",
             evidence_note="Provider confirmed this message was accepted.",
             provider_message_id=" wamid.padded ",
+        )
+
+
+def test_verified_meta_callback_can_correct_prior_operator_rejection(monkeypatch):
+    tenant, dispatch = uuid4(), uuid4()
+    token = create_meta_correlation_token(tenant, dispatch, 1, "z" * 48)
+    event = SimpleNamespace(
+        provider_event_id="event-correction",
+        provider_message_id="wamid.corrected",
+        event_type="sent",
+        raw_payload={"status": {"biz_opaque_callback_data": token}},
+    )
+    transitions, projections, audits = [], [], []
+    monkeypatch.setattr(
+        reconciliation, "_transition_attempt",
+        lambda *args, **kwargs: transitions.append((args, kwargs)) or ("rejected", True),
+    )
+    monkeypatch.setattr(reconciliation, "register_provider_message", lambda *args: None)
+    monkeypatch.setattr(
+        reconciliation, "_apply_dispatch_projection",
+        lambda *args, **kwargs: projections.append((args, kwargs)),
+    )
+    monkeypatch.setattr(
+        reconciliation, "_insert_audit",
+        lambda session, **kwargs: audits.append(kwargs) or True,
+    )
+    result = reconciliation.correlate_meta_delivery_event(
+        object(), tenant, event, "z" * 48,
+        datetime(2027, 1, 1, tzinfo=timezone.utc),
+    )
+    assert result["projection_status"] == "sent"
+    assert transitions[0][1]["allow_verified_provider_correction"] is True
+    assert projections[0][1]["allow_verified_callback_correction"] is True
+    assert audits[0]["before_state"] == "rejected"
+    assert audits[0]["action"] == "meta_callback_corrected_operator_rejection"
+
+
+def test_manual_operator_path_cannot_override_a_rejected_attempt(monkeypatch):
+    session = SimpleNamespace()
+    with pytest.raises(DispatchBlocked, match="Only started or unknown"):
+        reconciliation._transition_attempt(
+            session, uuid4(), uuid4(), 1, "meta", "accepted", "wamid.1",
+            datetime(2027, 1, 1, tzinfo=timezone.utc),
         )
