@@ -13,6 +13,8 @@ This deployment bundle targets a multi-node K3s cluster with an existing Traefik
 
 ## Mail acceptance test after preflight
 
+Record sanitized evidence in [MAIL_ACCEPTANCE_EVIDENCE_TEMPLATE.md](../../../docs/MAIL_ACCEPTANCE_EVIDENCE_TEMPLATE.md).
+
 After DNS has propagated and Stalwart is Ready, use a controlled external mailbox (not a VYTRON tenant mailbox) to verify the complete mail path:
 
 1. Send a message from an external provider to a test address hosted on Stalwart. Confirm it is accepted, DKIM-signed and visible over IMAPS/JMAP.
