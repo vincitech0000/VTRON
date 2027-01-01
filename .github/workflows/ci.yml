@@ -41,6 +41,7 @@ jobs:
           cp .env.production.example .env.production
           cat > .env <<'EOF'
           VYTRON_DOMAIN=vytron.example
+          STALWART_MAIL_HOST=mail.vytron.example
           ACME_EMAIL=ops@vytron.example
           CASSANDRA_SSL_CA_FILE_HOST=/tmp/cassandra-ca.pem
           KAFKA_SSL_CA_FILE_HOST=/tmp/kafka-ca.pem
@@ -49,6 +50,8 @@ jobs:
           EOF
       - name: Validate production Compose configuration
         run: docker compose --env-file .env -f docker-compose.production.yml config --quiet
+      - name: Validate bundled Stalwart service boundary
+        run: python scripts/validate_stalwart_compose.py
       - name: Build production API and frontend images
         run: docker compose --env-file .env -f docker-compose.production.yml build --pull api frontend
       - name: Verify application containers are non-root
@@ -60,5 +63,6 @@ jobs:
           docker run --rm \
             -e VYTRON_DOMAIN=vytron.example \
             -e ACME_EMAIL=ops@vytron.example \
+            -e STALWART_MAIL_HOST=mail.vytron.example \
             -v "$PWD/ops/Caddyfile:/etc/caddy/Caddyfile:ro" \
             caddy:2-alpine caddy validate --config /etc/caddy/Caddyfile
