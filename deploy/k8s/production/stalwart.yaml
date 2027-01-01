@@ -20,9 +20,6 @@ kind: Service
 metadata:
   name: stalwart-internal
   namespace: vytron
-  annotations:
-    traefik.ingress.kubernetes.io/service.serversscheme: https
-    traefik.ingress.kubernetes.io/service.serverstransport: vytron-stalwart-upstream@kubernetescrd
   labels:
     app.kubernetes.io/name: stalwart
     app.kubernetes.io/part-of: vytron
