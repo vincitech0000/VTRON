@@ -54,11 +54,15 @@ for path in sorted(ROOT.glob("*.yaml")):
                     errors.append("stalwart-mail: expose only SMTP/25, Submission/465 and IMAPS/993")
             if service_name in {"vytron-api", "vytron-frontend", "stalwart-web"} and service_type != "ClusterIP":
                 errors.append(f"{path.name}/{service_name}: web/application Services must stay ClusterIP")
+            if service_name == "stalwart-headless" and service_spec.get("clusterIP") != "None":
+                errors.append("stalwart-headless: StatefulSet governing Service must be headless")
         if doc.get("kind") == "StatefulSet" and doc["metadata"].get("name") == "stalwart":
             pod = doc.get("spec", {}).get("template", {}).get("spec", {})
             security = pod.get("securityContext", {})
             if security.get("runAsUser") != 2000 or security.get("runAsGroup") != 2000:
                 errors.append("stalwart: must run as upstream unprivileged UID/GID 2000")
+            if doc.get("spec", {}).get("serviceName") != "stalwart-headless":
+                errors.append("stalwart: StatefulSet must use its headless governing Service")
             containers = pod.get("containers", [])
             if len(containers) != 1:
                 errors.append("stalwart: expected exactly one server container")
