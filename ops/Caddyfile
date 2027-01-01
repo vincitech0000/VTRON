@@ -25,3 +25,7 @@
         reverse_proxy frontend:3000
     }
 }
+
+{$STALWART_MAIL_HOST} {
+    reverse_proxy stalwart:8080
+}
