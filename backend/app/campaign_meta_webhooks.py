@@ -9,6 +9,7 @@ import os
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import PlainTextResponse
 
 from .campaign_dispatch import DispatchBlocked, reserve_verified_webhook_event
 from .campaign_social_webhooks import (
@@ -41,7 +42,7 @@ def verify_meta_whatsapp_webhook(
         )
     except DispatchBlocked as exc:
         raise HTTPException(403, str(exc)) from exc
-    return int(challenge) if challenge.isdigit() else challenge
+    return PlainTextResponse(challenge)
 
 
 @router.post("/webhooks/meta/whatsapp/{tenant_id}")
