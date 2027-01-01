@@ -27,6 +27,10 @@ from .campaign_send_claims import (
     verify_dispatch_send_claim,
 )
 from .campaign_idempotency_windows import reserve_provider_idempotency_window
+from .campaign_provider_attempts import (
+    begin_provider_send_attempt,
+    finish_provider_send_attempt,
+)
 from .telemetry import record_campaign_delivery_event
 
 
@@ -340,8 +344,38 @@ def send_claimed_campaign_dispatch(
     if not verify_dispatch_send_claim(session, claim, now=now):
         raise DispatchBlocked("Dispatch send claim expired before provider submission")
 
-    result = send_prepared_campaign_dispatch(prepared, adapter)
+    attempt = begin_provider_send_attempt(
+        session,
+        tenant_id,
+        dispatch_id,
+        prepared.attempt_count,
+        prepared.provider,
+        idempotency_key,
+        now=now,
+    )
+    try:
+        result = send_prepared_campaign_dispatch(prepared, adapter)
+    except Exception as exc:
+        # Once the provider call begins, an exception may mean the remote
+        # service accepted the message but the response was lost. Record this
+        # as unknown and require explicit reconciliation; never assume safe retry.
+        finish_provider_send_attempt(
+            session, attempt, "unknown", error_code=type(exc).__name__, now=now
+        )
+        raise DispatchReconciliationError(
+            "Provider send outcome is unknown; reconciliation is required before retry"
+        ) from exc
     if not isinstance(result, ProviderSendResult):
+        finish_provider_send_attempt(
+            session, attempt, "unknown", error_code="invalid_provider_result", now=now
+        )
         raise DispatchReconciliationError("Provider adapter returned an invalid send result")
     _mark_dispatch_provider_accepted(session, prepared, result)
+    if not finish_provider_send_attempt(
+        session, attempt, "accepted",
+        provider_message_id=result.provider_message_id, now=now,
+    ):
+        raise DispatchReconciliationError(
+            "Provider accepted the message but durable attempt journal could not be finalized"
+        )
     return result

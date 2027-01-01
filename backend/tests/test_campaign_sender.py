@@ -181,9 +181,12 @@ def test_claimed_sender_rechecks_lease_preflight_and_records_provider_acceptance
             return SimpleNamespace(one=lambda: next(self.rows, None))
 
     session = Session([
-        SimpleNamespace(applied=True),
-        SimpleNamespace(applied=True),
-        SimpleNamespace(applied=True),
+        SimpleNamespace(applied=True),  # provider idempotency window
+        SimpleNamespace(applied=True),  # durable attempt insert
+        SimpleNamespace(applied=True),  # dispatch-by-id projection
+        SimpleNamespace(applied=True),  # dispatch-by-campaign projection
+        SimpleNamespace(applied=True),  # analytics write
+        SimpleNamespace(applied=True),  # durable attempt finalization
     ])
     result = campaign_sender.send_claimed_campaign_dispatch(
         session, tenant, dispatch_id, claim, adapter,
@@ -193,11 +196,13 @@ def test_claimed_sender_rechecks_lease_preflight_and_records_provider_acceptance
     assert len(verifies) == 3
     assert len(registered) == 1
     assert "campaign_provider_idempotency_windows_by_dispatch" in session.calls[0][0]
-    assert "campaign_dispatch_by_id" in session.calls[1][0]
-    assert "campaign_dispatch_by_campaign" in session.calls[2][0]
-    assert session.calls[1][1][0] == "sent"
-    assert "campaign_delivery_analytics_by_tenant_day" in session.calls[3][0]
-    assert session.calls[3][1][8] == "sent"
+    assert "campaign_dispatch_attempts_by_dispatch" in session.calls[1][0]
+    assert "campaign_dispatch_by_id" in session.calls[2][0]
+    assert "campaign_dispatch_by_campaign" in session.calls[3][0]
+    assert session.calls[2][1][0] == "sent"
+    assert "campaign_delivery_analytics_by_tenant_day" in session.calls[4][0]
+    assert session.calls[4][1][8] == "sent"
+    assert "campaign_dispatch_attempts_by_dispatch" in session.calls[5][0]
 
 
 def test_claimed_sender_rejects_a_claim_for_another_tenant_or_dispatch():
@@ -250,7 +255,11 @@ def test_claimed_sender_rejects_provider_result_without_contract_type(monkeypatc
     adapter = IdempotentAdapter()
     monkeypatch.setattr(campaign_sender, "register_provider_message",
                         lambda *a: pytest.fail("invalid result must not be persisted"))
-    session = Session([SimpleNamespace(applied=True)])
+    session = Session([
+        SimpleNamespace(applied=True),  # provider idempotency window
+        SimpleNamespace(applied=True),  # durable attempt insert
+        SimpleNamespace(applied=True),  # mark invalid provider result unknown
+    ])
     with pytest.raises(DispatchBlocked, match="invalid send result"):
         campaign_sender.send_claimed_campaign_dispatch(
             session, tenant, dispatch_id, claim, adapter

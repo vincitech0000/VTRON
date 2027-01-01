@@ -27,6 +27,8 @@ from .analytics_alerts import router as analytics_alerts_router
 from .consent import router as consent_router
 from .notifications import router as notifications_router
 from .campaign_webhooks import router as campaign_webhooks_router
+from .campaign_provider_reconciliation import router as campaign_provider_reconciliation_router
+from .campaign_meta_webhooks import router as campaign_meta_webhooks_router
 from .stalwart_mail_admin import router as stalwart_mail_admin_router
 from .stalwart_mail_client import router as stalwart_mail_client_router
 from .email_inbox_sync import router as email_inbox_sync_router
@@ -225,6 +227,8 @@ app.include_router(ai_knowledge_router, prefix="/v1")
 app.include_router(campaigns_router, prefix="/v1")
 app.include_router(campaign_provider_config_router, prefix="/v1")
 app.include_router(campaign_webhooks_router, prefix="/v1")
+app.include_router(campaign_provider_reconciliation_router, prefix="/v1")
+app.include_router(campaign_meta_webhooks_router, prefix="/v1")
 app.include_router(campaign_unsubscribe_router, prefix="/v1")
 app.include_router(stalwart_mail_admin_router, prefix="/v1")
 app.include_router(stalwart_mail_client_router, prefix="/v1")
