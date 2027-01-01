@@ -104,6 +104,20 @@ Stalwart terminates HTTPS itself on port 443 using its DNS-01 ACME certificate. 
 
 The two PVCs are retained when the StatefulSet is deleted or scaled down. Use a CSI storage class with durable block storage and tested snapshots. Include both claims in encrypted backups and complete a Stalwart restore drill. One Stalwart replica is a single-writer service, not an HA mail cluster; do not copy its live RocksDB data directory between nodes.
 
+
+### Stalwart backup snapshots
+
+The Stalwart StatefulSet has two persistent claims: `stalwart-etc-stalwart-0` and `stalwart-data-stalwart-0`. Configure and test a CSI `VolumeSnapshotClass` whose snapshots are durable and independently copied off-cluster. The helper below briefly stops mail services so the configuration and RocksDB data snapshots represent one coordinated application-consistent point in time:
+
+```bash
+STALWART_VOLUME_SNAPSHOT_CLASS=<your-tested-snapshot-class> \
+CONFIRM_STALWART_DOWNTIME=YES \
+bash ops/backup/stalwart_volume_snapshots.sh
+```
+
+The script refuses to run without the explicit downtime acknowledgement, checks both PVCs and the snapshot API, waits for both snapshots to become `ReadyToUse`, and restarts Stalwart on exit (including on failure). It does not copy snapshots off-cluster, configure retention, or prove restoreability. Export/copy the snapshots using your CSI provider's supported mechanism, encrypt them, retain them off-site, and perform an isolated restore drill before launch and quarterly. Keep the original snapshot objects until the off-site copies and restore have been verified.
+
+
 ## Prepare Kubernetes Secrets
 
 Create the namespace first. Use a secret manager or protected input files; never commit these files:
