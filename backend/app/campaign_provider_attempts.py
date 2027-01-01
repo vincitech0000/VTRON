@@ -70,4 +70,18 @@ def finish_provider_send_attempt(
         (state, finished, provider_message_id, (error_code or "")[:200],
          attempt.tenant_id, attempt.dispatch_id, attempt.attempt_number, "started"),
     ).one()
-    return bool(getattr(result, "applied", False))
+    if bool(getattr(result, "applied", False)):
+        return True
+    # A verified provider callback may win the race with the sender's HTTP
+    # response. Treat the same accepted WAMID as an idempotent completion.
+    existing = session.execute(
+        "SELECT state,provider_message_id FROM campaign_dispatch_attempts_by_dispatch "
+        "WHERE tenant_id=%s AND dispatch_id=%s AND attempt_number=%s",
+        (attempt.tenant_id, attempt.dispatch_id, attempt.attempt_number),
+    ).one()
+    return bool(
+        existing
+        and str(getattr(existing, "state", "") or "").casefold() == state
+        and (getattr(existing, "provider_message_id", None) or None)
+            == (provider_message_id or None)
+    )
