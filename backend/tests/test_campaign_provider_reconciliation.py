@@ -5,6 +5,7 @@ from uuid import uuid4
 import pytest
 
 from app.campaign_dispatch import DispatchBlocked
+from app import campaign_provider_reconciliation as reconciliation
 from app.campaign_provider_reconciliation import (
     ManualReconciliationInput,
     create_meta_correlation_token,
@@ -23,8 +24,9 @@ def test_meta_correlation_token_binds_tenant_dispatch_and_attempt():
     assert identity.provider == "meta"
     with pytest.raises(DispatchBlocked):
         verify_meta_correlation_token(token, uuid4(), "x" * 48)
+    altered = token[:-1] + ("0" if token[-1] != "0" else "1")
     with pytest.raises(DispatchBlocked):
-        verify_meta_correlation_token(token[:-1] + ("0" if token[-1] != "0" else "1"), tenant, "x" * 48)
+        verify_meta_correlation_token(altered, tenant, "x" * 48)
 
 
 def test_meta_correlation_token_rejects_weak_secret_and_bad_attempt():
@@ -49,6 +51,108 @@ def test_manual_reconciliation_requires_evidence_and_message_id_for_acceptance()
         ManualReconciliationInput(
             **common, decision="not_accepted", provider_message_id="wamid.abc123"
         )
+
+
+def test_manual_reconciliation_records_operator_evidence_and_never_retries(monkeypatch):
+    tenant, dispatch, actor = uuid4(), uuid4(), uuid4()
+    body = ManualReconciliationInput(
+        decision_id=uuid4(), decision="not_accepted",
+        evidence_type="provider_support_case",
+        evidence_reference="SUPPORT-CASE-142",
+        evidence_note="Provider support confirmed no message was accepted.",
+    )
+    transitions, projections, audits = [], [], []
+    monkeypatch.setattr(reconciliation, "_get_attempt_provider", lambda *args: "meta")
+    monkeypatch.setattr(
+        reconciliation, "_transition_attempt",
+        lambda *args: ("unknown", True),
+    )
+    monkeypatch.setattr(
+        reconciliation, "_apply_dispatch_projection",
+        lambda *args, **kwargs: projections.append((args, kwargs)),
+    )
+    monkeypatch.setattr(
+        reconciliation, "_insert_audit",
+        lambda session, **kwargs: audits.append(kwargs) or True,
+    )
+    result = reconciliation.reconcile_attempt_manually(
+        object(), tenant, dispatch, 1, actor, body,
+        datetime(2027, 1, 1, tzinfo=timezone.utc),
+    )
+    assert result["decision"] == "not_accepted"
+    assert result["automatic_retry"] is False
+    assert audits[0]["actor_user_id"] == actor
+    assert audits[0]["evidence_reference"] == "SUPPORT-CASE-142"
+    assert audits[0]["after_state"] == "not_accepted"
+    assert projections[0][0][3] == "failed"
+
+
+def test_manual_acceptance_requires_and_registers_provider_message_id(monkeypatch):
+    tenant, dispatch, actor = uuid4(), uuid4(), uuid4()
+    body = ManualReconciliationInput(
+        decision_id=uuid4(), decision="accepted", provider_message_id="wamid.manual.1",
+        evidence_type="provider_dashboard", evidence_reference="META-EVENT-1",
+        evidence_note="Confirmed accepted in the provider delivery console.",
+    )
+    registrations, audits = [], []
+    monkeypatch.setattr(reconciliation, "_get_attempt_provider", lambda *args: "meta")
+    monkeypatch.setattr(reconciliation, "_transition_attempt", lambda *args: ("unknown", True))
+    monkeypatch.setattr(reconciliation, "register_provider_message", lambda *args: registrations.append(args))
+    monkeypatch.setattr(reconciliation, "_apply_dispatch_projection", lambda *args, **kwargs: None)
+    monkeypatch.setattr(reconciliation, "_insert_audit", lambda session, **kwargs: audits.append(kwargs) or True)
+    result = reconciliation.reconcile_attempt_manually(object(), tenant, dispatch, 1, actor, body)
+    assert result["decision"] == "accepted"
+    assert registrations[0][3] == "wamid.manual.1"
+    assert audits[0]["evidence_type"] == "provider_dashboard"
+
+
+def test_meta_status_callback_correlates_only_signed_dispatch_attempt(monkeypatch):
+    tenant, dispatch = uuid4(), uuid4()
+    token = create_meta_correlation_token(tenant, dispatch, 2, "s" * 48)
+    event = SimpleNamespace(
+        provider_event_id="event-1",
+        provider_message_id="wamid.status.1",
+        event_type="delivered",
+        raw_payload={"status": {"biz_opaque_callback_data": token}},
+    )
+    transitions, registrations, projections, audits = [], [], [], []
+    monkeypatch.setattr(
+        reconciliation, "_transition_attempt",
+        lambda *args: transitions.append(args) or ("unknown", True),
+    )
+    monkeypatch.setattr(
+        reconciliation, "register_provider_message",
+        lambda *args: registrations.append(args),
+    )
+    monkeypatch.setattr(
+        reconciliation, "_apply_dispatch_projection",
+        lambda *args: projections.append(args),
+    )
+    monkeypatch.setattr(
+        reconciliation, "_insert_audit",
+        lambda session, **kwargs: audits.append(kwargs) or True,
+    )
+    result = reconciliation.correlate_meta_delivery_event(
+        object(), tenant, event, "s" * 48,
+        datetime(2027, 1, 1, tzinfo=timezone.utc),
+    )
+    assert result["correlated"] is True
+    assert result["dispatch_id"] == str(dispatch)
+    assert result["attempt_number"] == 2
+    assert registrations[0][3] == "wamid.status.1"
+    assert projections[0][3] == "delivered"
+    assert audits[0]["evidence_type"] == "signed_meta_status_callback"
+
+
+def test_meta_callback_without_opaque_token_is_not_guessed_or_correlated():
+    event = SimpleNamespace(
+        provider_event_id="event-2", provider_message_id="wamid.no-token",
+        event_type="sent", raw_payload={"status": {"id": "wamid.no-token"}},
+    )
+    result = reconciliation.correlate_meta_delivery_event(
+        object(), uuid4(), event, "s" * 48
+    )
+    assert result == {"correlated": False, "reason": "missing_correlation_token"}
 
 
 def test_list_dispatch_attempts_remains_tenant_scoped_and_redacts_idempotency_key():
