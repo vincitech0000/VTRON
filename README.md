@@ -7,7 +7,7 @@ Multi-tenant customer engagement platform. Cassandra is the operational source o
 - Tenant-scoped Cassandra tables for users, contacts, deals, tasks, campaigns, templates, tags, OTP challenges and audit events.
 - First-owner bootstrap protected by an operator secret.
 - PBKDF2-HMAC-SHA256 password hashing; short-lived HMAC-signed bearer tokens.
-- Email OTP login with 10-minute expiry and a five-attempt limit. OTPs are stored as salted hashes; SMTP must be configured. Optional Stalwart mail hosting supports owner-scoped domain verification and mailbox provisioning through the JMAP management API.
+- Email OTP login with 10-minute expiry and a five-attempt limit. OTPs are stored as salted hashes and delivered through SMTP. Production Compose bundles Stalwart for self-hosted transport and mailboxes, including owner-scoped domain verification and mailbox provisioning through the JMAP management API.
 - Tenant-scoped CRUD API for contacts, deals, tasks, campaigns, templates and tags.
 - Cassandra-backed shared inbox: conversation creation/list/detail, status/priority/assignee updates, and chronological message history across WhatsApp, Telegram, email, SMS and webchat channels.
 - Outbound message records are explicitly marked `not_dispatched` until an authorized channel provider adapter is configured; no fake delivery success.
@@ -44,7 +44,7 @@ UPI payment API: Owner `PUT/GET/DELETE /v1/billing/upi/settings`, authenticated 
 Inbox API: `GET/POST /v1/inbox/conversations`, `GET/PATCH /v1/inbox/conversations/{id}`, `GET/POST /v1/inbox/conversations/{id}/messages`. Conversation list queries use a `bucket=YYYY-MM` month and optional `status` filter. Message history is partitioned by tenant and conversation. Provider delivery, inbound webhooks and attachments are not yet connected.
 
 ## Production readiness boundary
-The repository includes a separate production Compose profile, Caddy HTTPS ingress, non-root API/frontend images, Cassandra/Kafka TLS clients, Redis/MinIO integrations, rate limiting, authenticated metrics, refresh-session revocation, route-aware RBAC, invitations, Customer 360 outbox/reconciliation, workflow scheduler/dead letters, and backup/restore tooling. CI verifies the backend tests and frontend production build. This is not a live deployment certification: the target Cassandra/Kafka/Redis/MinIO infrastructure, DNS/TLS, SMTP account, secrets, backup replication and restore drill must be configured and tested on the production environment. Resend Email campaign dispatch is implemented behind explicit tenant configuration and an opt-in sender worker. WhatsApp/Telegram/SMS provider dispatch remains fail-closed pending approved provider integrations and safe idempotency. Dev Compose uses SimpleStrategy/RF=1; never expose it publicly or use it for production records.
+The repository includes a production Compose deployment with bundled Stalwart, Caddy HTTPS ingress, non-root API/frontend images, Cassandra/Kafka TLS clients, Redis/MinIO integrations, rate limiting, authenticated metrics, refresh-session revocation, route-aware RBAC, invitations, Customer 360 outbox/reconciliation, workflow scheduler/dead letters, and backup/restore tooling. CI verifies the backend tests and frontend production build. This is not a live deployment certification: the target Cassandra/Kafka/Redis/MinIO infrastructure, DNS/TLS, SMTP account, secrets, backup replication and restore drill must be configured and tested on the production environment. Resend Email campaign dispatch is implemented behind explicit tenant configuration and an opt-in sender worker. WhatsApp/Telegram/SMS provider dispatch remains fail-closed pending approved provider integrations and safe idempotency. Dev Compose uses SimpleStrategy/RF=1; never expose it publicly or use it for production records.
 
 ## VYTRON brand assets
 
@@ -87,12 +87,12 @@ Campaign sender preflight revalidates active campaign state, dispatch ownership,
 
 ## Stalwart mail hosting
 
-- Optional Docker Compose Stalwart mail service under profile `mail`; existing default Compose startup is unchanged.
+- Development: optional Docker Compose Stalwart mail service under profile `mail`. Production: Stalwart is bundled in `docker-compose.production.yml`, with Caddy web/JMAP routing, SMTP/IMAPS listeners, persistent storage and a private DNS alias. See `docs/STALWART_SELF_HOSTED_DEPLOYMENT.md`.
 - Owner APIs: `GET/POST /v1/mail/domains`, `POST /v1/mail/domains/{domain}/verify`, `GET/POST /v1/mailboxes`, and `PUT /v1/mailboxes/{mailbox_id}/password`.
 - Domains must prove ownership through a DNS TXT challenge before a Stalwart domain is provisioned. Global Cassandra claims prevent two tenants from registering the same domain or mailbox address.
 - Stalwart v0.16+ management is integrated through JMAP at `/jmap/`, using a dedicated server-side API key. Mailbox passwords are sent over verified HTTPS and are never stored in VYTRON Cassandra.
 - Apply `database/stalwart_mail_admin.cql` to existing installations after a verified backup. Fresh installations include the tables in `database/schema.cql`.
-- Domain/mailbox deletion and the tenant-facing mailbox UI are not part of this backend provisioning increment. See `docs/STALWART_MAIL_ADMIN.md` for the API and security model and `docs/EMAIL_STALWART.md` for Docker, DNS and transport setup.
+- Domain/mailbox deletion and the tenant-facing mailbox UI are not part of this backend provisioning increment. See `docs/STALWART_MAIL_ADMIN.md` for the API and security model and `docs/EMAIL_STALWART.md` for Docker, DNS and transport setup. Production Stalwart is bundled; the live mail hostname, DNS, TLS and SMTP account still require deployment configuration in `docs/STALWART_SELF_HOSTED_DEPLOYMENT.md`.
 
 
 ## VYTRON Mail workspace
