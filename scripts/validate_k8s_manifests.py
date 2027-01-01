@@ -56,6 +56,10 @@ for path in sorted(ROOT.glob("*.yaml")):
                 errors.append(f"{path.name}/{service_name}: web/application Services must stay ClusterIP")
             if service_name == "stalwart-headless" and service_spec.get("clusterIP") != "None":
                 errors.append("stalwart-headless: StatefulSet governing Service must be headless")
+        if doc.get("kind") == "ServersTransport" and doc["metadata"].get("name") == "stalwart-upstream":
+            transport = doc.get("spec", {})
+            if transport.get("serverName") != "mail.example.com" or transport.get("insecureSkipVerify") is True:
+                errors.append("stalwart-upstream: TLS must verify the Stalwart hostname and certificate")
         if doc.get("kind") == "StatefulSet" and doc["metadata"].get("name") == "stalwart":
             pod = doc.get("spec", {}).get("template", {}).get("spec", {})
             security = pod.get("securityContext", {})
@@ -70,6 +74,8 @@ for path in sorted(ROOT.glob("*.yaml")):
                 caps = containers[0].get("securityContext", {}).get("capabilities", {})
                 if "NET_BIND_SERVICE" not in caps.get("add", []):
                     errors.append("stalwart: NET_BIND_SERVICE is required for privileged mail listener ports")
+                if containers[0].get("ports") is None or not any(port.get("containerPort") == 443 for port in containers[0]["ports"]):
+                    errors.append("stalwart: HTTPS listener port 443 is required for Web/JMAP")
                 mounts = {item.get("mountPath") for item in containers[0].get("volumeMounts", [])}
                 if not {"/etc/stalwart", "/var/lib/stalwart"}.issubset(mounts):
                     errors.append("stalwart: config and mail data must use persistent volumes")
@@ -90,8 +96,8 @@ for path in sorted(ROOT.glob("*.yaml")):
                 errors.append("stalwart-web ingress must route mail.example.com")
             if not any("mail.example.com" in item.get("hosts", []) and item.get("secretName") == "vytron-mail-tls" for item in tls):
                 errors.append("stalwart-web ingress must use the dedicated vytron-mail-tls Secret")
-            if not any(item.get("backend", {}).get("service", {}).get("name") == "stalwart-web" and item.get("backend", {}).get("service", {}).get("port", {}).get("number") == 8080 for item in paths):
-                errors.append("stalwart-web ingress must route to the private Stalwart web/JMAP Service on 8080")
+            if not any(item.get("backend", {}).get("service", {}).get("name") == "stalwart-web" and item.get("backend", {}).get("service", {}).get("port", {}).get("number") == 443 for item in paths):
+                errors.append("stalwart-web ingress must route to the private Stalwart HTTPS Service on 443")
         if doc.get("kind") == "Ingress" and doc.get("metadata", {}).get("name") == "vytron-app":
             paths = {
                 item.get("path"): item.get("backend", {}).get("service", {}).get("name")
@@ -105,6 +111,11 @@ kustomization = documents.get("kustomization.yaml", [{}])[0]
 for resource in kustomization.get("resources", []):
     if not (ROOT / resource).exists():
         errors.append(f"kustomization.yaml references missing resource: {resource}")
+stalwart_web = next((doc for doc in documents.get("stalwart.yaml", []) if doc.get("kind") == "Service" and doc.get("metadata", {}).get("name") == "stalwart-web"), {})
+if stalwart_web.get("metadata", {}).get("annotations", {}).get("traefik.ingress.kubernetes.io/service.serversscheme") != "https":
+    errors.append("stalwart-web Service must use HTTPS to the Stalwart backend")
+if stalwart_web.get("metadata", {}).get("annotations", {}).get("traefik.ingress.kubernetes.io/service.serverstransport") != "vytron-stalwart-upstream@kubernetescrd":
+    errors.append("stalwart-web Service must use the hostname-validating ServersTransport")
 if "stalwart.yaml" not in kustomization.get("resources", []):
     errors.append("kustomization.yaml must include the bundled Stalwart StatefulSet and Services")
 if "ingress.yaml" in kustomization.get("resources", []):
